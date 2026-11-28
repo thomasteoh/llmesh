@@ -173,6 +173,7 @@ func setupTestStack(t *testing.T) *testStack {
 	mux.HandleFunc("/v1/models/slots", apiHandler.ModelSlots())
 	mux.HandleFunc("/v1/chat/completions", apiHandler.OpenAI())
 	mux.HandleFunc("/v1/messages", apiHandler.Anthropic())
+	mux.HandleFunc("/v1/messages/count_tokens", apiHandler.AnthropicCountTokens())
 	mux.HandleFunc("/v1/responses", apiHandler.Responses())
 	mux.HandleFunc("/ws/client", func(w http.ResponseWriter, r *http.Request) {
 		token := api.ExtractBearer(r)
@@ -1412,7 +1413,7 @@ func TestE2E_OpenAISSEChunk(t *testing.T) {
 
 // TestE2E_OpenAIFullResponse verifies full response translation.
 func TestE2E_OpenAIFullResponse(t *testing.T) {
-	resp := translate.OpenAIFullResponse("test-req-3", "llama3", "full response", "stop", nil, nil)
+	resp := translate.OpenAIFullResponse("test-req-3", "llama3", "full response", "", "stop", nil, nil)
 	b, _ := json.Marshal(resp)
 	var parsed map[string]any
 	json.Unmarshal(b, &parsed)
@@ -1815,7 +1816,7 @@ func TestE2E_TranslateAnthropicInbound(t *testing.T) {
 
 // TestE2E_TranslateOpenAIFullResponse verifies full response generation.
 func TestE2E_TranslateOpenAIFullResponse(t *testing.T) {
-	resp := translate.OpenAIFullResponse("resp-1", "llama3", "test answer", "stop", nil, nil)
+	resp := translate.OpenAIFullResponse("resp-1", "llama3", "test answer", "", "stop", nil, nil)
 	b, _ := json.Marshal(resp)
 	var parsed map[string]any
 	json.Unmarshal(b, &parsed)
@@ -1842,7 +1843,7 @@ func TestE2E_TranslateOpenAIFullResponse(t *testing.T) {
 
 // TestE2E_TranslateAnthropicFullResponse verifies Anthropic response generation.
 func TestE2E_TranslateAnthropicFullResponse(t *testing.T) {
-	resp := translate.AnthropicFullResponse("resp-2", "claude-3", "anthropic answer", "stop", nil, nil)
+	resp := translate.AnthropicFullResponse("resp-2", "claude-3", "anthropic answer", "", "stop", nil, nil)
 	b, _ := json.Marshal(resp)
 	var parsed map[string]any
 	json.Unmarshal(b, &parsed)

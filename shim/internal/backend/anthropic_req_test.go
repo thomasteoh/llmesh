@@ -3,6 +3,7 @@ package backend
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"llmesh/pkg/types"
@@ -112,5 +113,23 @@ func TestApplyAuth_AnthropicVersion(t *testing.T) {
 	applyAuth(r, &Spec{Format: "openai"})
 	if r.Header.Get("anthropic-version") != "" {
 		t.Error("anthropic-version sent to an openai upstream")
+	}
+}
+
+func TestReadAnthropicStream_CacheUsage(t *testing.T) {
+	stream := "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":70,\"cache_creation_input_tokens\":20}}}\n\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	var last Chunk
+	if err := readAnthropicStream(strings.NewReader(stream), func(c Chunk) { last = c }); err != nil {
+		t.Fatal(err)
+	}
+	u := last.Usage
+	if u == nil || u.PromptTokens != 100 || u.CacheReadTokens != 70 || u.CacheCreationTokens != 20 || u.TotalTokens != 105 {
+		t.Errorf("usage = %+v; PromptTokens must include the cached parts", u)
+	}
+	if last.FinishReason != "stop" {
+		t.Errorf("finish = %q", last.FinishReason)
 	}
 }

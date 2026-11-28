@@ -352,10 +352,21 @@ func readOpenAIStream(body io.Reader, fn ChunkFunc) error {
 	return nil
 }
 
+// anthropicUsage is the usage object of Anthropic's message_start and
+// message_delta events.
+type anthropicUsage struct {
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+}
+
 func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 	finishReason := "stop"
 	doneEmitted := false
-	var promptTokens int
+	// Anthropic counts uncached, cache-read and cache-written input apart;
+	// UsageInfo's PromptTokens is all three, with the cached parts broken out.
+	var inputTokens, cacheRead, cacheCreation int
 	var usage *types.UsageInfo
 	// Track the currently-open tool_use content block (Anthropic streams tool
 	// calls as content_block_start → input_json_delta* → content_block_stop);
@@ -375,9 +386,7 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 		var ev struct {
 			Type    string `json:"type"`
 			Message *struct {
-				Usage *struct {
-					InputTokens int `json:"input_tokens"`
-				} `json:"usage"`
+				Usage *anthropicUsage `json:"usage"`
 			} `json:"message"`
 			ContentBlock *struct {
 				Type string `json:"type"`
@@ -391,9 +400,7 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
-			Usage *struct {
-				OutputTokens int `json:"output_tokens"`
-			} `json:"usage"`
+			Usage *anthropicUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			continue
@@ -401,7 +408,8 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 		switch ev.Type {
 		case "message_start":
 			if ev.Message != nil && ev.Message.Usage != nil {
-				promptTokens = ev.Message.Usage.InputTokens
+				u := ev.Message.Usage
+				inputTokens, cacheRead, cacheCreation = u.InputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens
 			}
 		case "content_block_start":
 			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
@@ -442,12 +450,19 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
 				finishReason = openAIFinishReason(ev.Delta.StopReason)
 			}
-			if ev.Usage != nil && ev.Usage.OutputTokens > 0 {
-				completionTokens := ev.Usage.OutputTokens
+			if u := ev.Usage; u != nil && u.OutputTokens > 0 {
+				// message_delta counts are cumulative, and the API may
+				// repeat the input counts here; take the larger of each.
+				inputTokens = max(inputTokens, u.InputTokens)
+				cacheRead = max(cacheRead, u.CacheReadInputTokens)
+				cacheCreation = max(cacheCreation, u.CacheCreationInputTokens)
+				prompt := inputTokens + cacheRead + cacheCreation
 				usage = &types.UsageInfo{
-					PromptTokens:     promptTokens,
-					CompletionTokens: completionTokens,
-					TotalTokens:      promptTokens + completionTokens,
+					PromptTokens:        prompt,
+					CompletionTokens:    u.OutputTokens,
+					TotalTokens:         prompt + u.OutputTokens,
+					CacheReadTokens:     cacheRead,
+					CacheCreationTokens: cacheCreation,
 				}
 			}
 		case "message_stop":

@@ -354,6 +354,7 @@ func main() {
 	mux.HandleFunc("/v1/models/slots", apiHandler.ModelSlots())
 	mux.HandleFunc("/v1/chat/completions", apiHandler.OpenAI())
 	mux.HandleFunc("/v1/messages", apiHandler.Anthropic())
+	mux.HandleFunc("/v1/messages/count_tokens", apiHandler.AnthropicCountTokens())
 	mux.HandleFunc("/v1/responses", apiHandler.Responses())
 	mux.HandleFunc("/ws/client", func(w http.ResponseWriter, r *http.Request) {
 		token := api.ExtractBearer(r)
