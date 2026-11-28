@@ -6,7 +6,7 @@ COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X main.version=${VERSION}" -o /client ./client/cmd/client/
 
-FROM alpine:3.19
+FROM alpine:3.24
 RUN apk add --no-cache ca-certificates man-db less
 COPY --from=builder /client /client
 COPY client/man/llmesh-client.1 /usr/share/man/man1/llmesh-client.1
