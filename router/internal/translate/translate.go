@@ -268,12 +268,13 @@ type AnthropicStreamer struct {
 	thinkingOpen bool
 	textOpen     bool
 	index        int
-	tools        ToolCalls
+	tools        toolStream
+	sawTools     bool
 }
 
 // NewAnthropicStreamer returns a streamer for the given request and model.
 func NewAnthropicStreamer(requestID, model string) *AnthropicStreamer {
-	return &AnthropicStreamer{requestID: requestID, model: model}
+	return &AnthropicStreamer{requestID: requestID, model: model, tools: newToolStream()}
 }
 
 func sseEvent(name string, payload any) string {
@@ -301,103 +302,104 @@ func (s *AnthropicStreamer) start() []string {
 	})}
 }
 
-// Delta returns the events for one chunk of streamed output. Tool-call deltas are
-// assembled and flushed as tool_use blocks by Done.
+// Delta returns the events for one chunk of streamed output. Each tool call
+// becomes a tool_use block as soon as its name arrives, and its arguments
+// stream as input_json_delta, so a caller sees a long call being written.
+// Blocks never overlap: starting one closes the one before.
 func (s *AnthropicStreamer) Delta(chunk types.ChunkMsg) []string {
 	var out []string
 	out = append(out, s.start()...)
-	s.tools.Add(chunk.ToolCallsDelta)
 	// Reasoning becomes a thinking block, which is where an Anthropic client
 	// expects a model's chain of thought. Anthropic orders thinking before the
 	// answer, and so does every backend that separates the two, so the block
 	// closes as soon as answer text starts rather than interleaving.
-	if chunk.ReasoningDelta != "" {
-		if !s.thinkingOpen && !s.textOpen {
+	if chunk.ReasoningDelta != "" && !s.textOpen {
+		if !s.thinkingOpen {
+			out = append(out, s.closeBlocks()...)
 			s.thinkingOpen = true
-			out = append(out, sseEvent("content_block_start", map[string]any{
-				"type":          "content_block_start",
-				"index":         s.index,
-				"content_block": map[string]any{"type": "thinking", "thinking": ""},
-			}))
+			out = append(out, s.blockStart(map[string]any{"type": "thinking", "thinking": ""}))
 		}
-		if s.thinkingOpen {
-			out = append(out, sseEvent("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": s.index,
-				"delta": map[string]any{"type": "thinking_delta", "thinking": chunk.ReasoningDelta},
-			}))
+		out = append(out, s.blockDelta(map[string]any{"type": "thinking_delta", "thinking": chunk.ReasoningDelta}))
+	}
+	if chunk.Delta != "" {
+		if !s.textOpen {
+			out = append(out, s.closeBlocks()...)
+			s.textOpen = true
+			out = append(out, s.blockStart(map[string]any{"type": "text", "text": ""}))
 		}
+		out = append(out, s.blockDelta(map[string]any{"type": "text_delta", "text": chunk.Delta}))
 	}
-	if chunk.Delta == "" {
-		return out
-	}
-	if s.thinkingOpen {
-		out = append(out, s.closeThinking()...)
-	}
-	if !s.textOpen {
-		s.textOpen = true
-		out = append(out, sseEvent("content_block_start", map[string]any{
-			"type":          "content_block_start",
-			"index":         s.index,
-			"content_block": map[string]any{"type": "text", "text": ""},
-		}))
-	}
-	out = append(out, sseEvent("content_block_delta", map[string]any{
-		"type":  "content_block_delta",
-		"index": s.index,
-		"delta": map[string]any{"type": "text_delta", "text": chunk.Delta},
-	}))
-	return out
+	return append(out, s.toolEvents(s.tools.add(chunk.ToolCallsDelta))...)
 }
 
-// closeThinking emits the content_block_stop for an open thinking block and
-// advances the block index. Safe to call only while thinkingOpen.
-func (s *AnthropicStreamer) closeThinking() []string {
-	s.thinkingOpen = false
-	out := []string{sseEvent("content_block_stop", map[string]any{
-		"type": "content_block_stop", "index": s.index,
-	})}
+func (s *AnthropicStreamer) blockStart(block map[string]any) string {
+	return sseEvent("content_block_start", map[string]any{
+		"type": "content_block_start", "index": s.index, "content_block": block,
+	})
+}
+
+func (s *AnthropicStreamer) blockDelta(delta map[string]any) string {
+	return sseEvent("content_block_delta", map[string]any{
+		"type": "content_block_delta", "index": s.index, "delta": delta,
+	})
+}
+
+func (s *AnthropicStreamer) blockStop() string {
+	out := sseEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": s.index})
 	s.index++
 	return out
 }
 
-// Done returns the closing events: any pending content_block_stop, tool_use
-// blocks flushed from buffered tool-call deltas, then message_delta and
-// message_stop. usage may be nil.
+// closeBlocks closes whichever block is open.
+func (s *AnthropicStreamer) closeBlocks() []string {
+	switch {
+	case s.thinkingOpen:
+		s.thinkingOpen = false
+		return []string{s.blockStop()}
+	case s.textOpen:
+		s.textOpen = false
+		return []string{s.blockStop()}
+	case s.tools.open():
+		return s.toolEvents(s.tools.closeOpen())
+	}
+	return nil
+}
+
+func (s *AnthropicStreamer) toolEvents(steps []toolStep) []string {
+	var out []string
+	for _, st := range steps {
+		switch st.kind {
+		case 'o':
+			s.sawTools = true
+			if s.thinkingOpen || s.textOpen {
+				out = append(out, s.closeBlocks()...)
+			}
+			out = append(out, s.blockStart(map[string]any{
+				"type": "tool_use", "id": st.call.ID, "name": st.call.Name, "input": map[string]any{},
+			}))
+		case 'a':
+			out = append(out, s.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": st.args}))
+		case 'c':
+			out = append(out, s.blockStop())
+		}
+	}
+	return out
+}
+
+// Done returns the closing events: the open block's content_block_stop, any
+// tool call not yet sent, then message_delta and message_stop. usage may be nil.
 func (s *AnthropicStreamer) Done(finishReason string, usage *types.UsageInfo) []string {
 	var out []string
 	out = append(out, s.start()...) // ensure message_start even for empty output
-	if s.thinkingOpen {
-		// A model that thought and then went straight to tool calls, or was cut
-		// off mid-thought, leaves this block open.
-		out = append(out, s.closeThinking()...)
+	if s.thinkingOpen || s.textOpen {
+		// A model cut off mid-thought, or one that finished its answer,
+		// leaves its block open.
+		out = append(out, s.closeBlocks()...)
 	}
-	if s.textOpen {
-		out = append(out, sseEvent("content_block_stop", map[string]any{
-			"type": "content_block_stop", "index": s.index,
-		}))
-		s.textOpen = false
-		s.index++
-	}
+	out = append(out, s.toolEvents(s.tools.finish())...)
 	stopReason := anthropicStopReason(finishReason)
-	for _, tc := range s.tools.Calls() {
+	if s.sawTools {
 		stopReason = "tool_use"
-		out = append(out, sseEvent("content_block_start", map[string]any{
-			"type":          "content_block_start",
-			"index":         s.index,
-			"content_block": map[string]any{"type": "tool_use", "id": tc.ID, "name": tc.Name, "input": map[string]any{}},
-		}))
-		if tc.Args != "" {
-			out = append(out, sseEvent("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": s.index,
-				"delta": map[string]any{"type": "input_json_delta", "partial_json": tc.Args},
-			}))
-		}
-		out = append(out, sseEvent("content_block_stop", map[string]any{
-			"type": "content_block_stop", "index": s.index,
-		}))
-		s.index++
 	}
 	messageDelta := map[string]any{
 		"type":  "message_delta",

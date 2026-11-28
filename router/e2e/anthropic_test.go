@@ -65,3 +65,37 @@ func TestE2E_AnthropicCountTokens(t *testing.T) {
 		t.Errorf("unconvertible body: status %d, want 400", status)
 	}
 }
+
+// Errors on the Anthropic endpoints come back in Anthropic's shape, with the
+// type its SDKs map to exception classes.
+func TestE2E_AnthropicErrorShape(t *testing.T) {
+	s := setupTestStack(t)
+	key := map[string]string{"x-api-key": s.APIKey}
+	cases := []struct {
+		name, path, body string
+		header           map[string]string
+		status           int
+		errType          string
+	}{
+		{"bad key", "/v1/messages", `{}`, map[string]string{"x-api-key": "sk-no"}, 401, "authentication_error"},
+		{"unconvertible", "/v1/messages", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document"}]}]}`, key, 400, "invalid_request_error"},
+		{"count bad key", "/v1/messages/count_tokens", `{}`, nil, 401, "authentication_error"},
+	}
+	for _, c := range cases {
+		status, b := postAnthropic(t, s.URL, c.path, c.body, c.header)
+		var got struct {
+			Type  string `json:"type"`
+			Error struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Errorf("%s: body %q: %v", c.name, b, err)
+			continue
+		}
+		if status != c.status || got.Type != "error" || got.Error.Type != c.errType || got.Error.Message == "" {
+			t.Errorf("%s: %d %s; want %d with error type %s", c.name, status, b, c.status, c.errType)
+		}
+	}
+}

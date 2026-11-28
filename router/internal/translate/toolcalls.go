@@ -85,11 +85,103 @@ func (a *ToolCalls) Len() int { return len(a.calls) }
 // given one, since Anthropic and Responses callers need an id to answer it.
 func (a *ToolCalls) Calls() []toolCall {
 	for i := range a.calls {
-		if a.calls[i].ID == "" {
-			a.calls[i].ID = "call_" + uuid.NewString()[:24]
-		}
+		a.ensureID(i)
 	}
 	return a.calls
+}
+
+func (a *ToolCalls) ensureID(i int) {
+	if a.calls[i].ID == "" {
+		a.calls[i].ID = "call_" + uuid.NewString()[:24]
+	}
+}
+
+// toolStep is one thing a streamer emits for a tool call: open it, append
+// to its arguments, or close it.
+type toolStep struct {
+	kind byte // 'o' open, 'a' arguments, 'c' close
+	pos  int  // the call's position, 0-based in arrival order
+	call toolCall
+	args string // for 'a': the argument text to append
+}
+
+// toolStream emits tool calls while they are still arriving, one at a time:
+// a call opens once its name is known, streams its arguments as they come,
+// and closes when the next call opens or the response ends. Anthropic and
+// Responses callers see a call being written instead of waiting for the end.
+//
+// Backends send calls one after another (all of call 0, then call 1), which
+// is what this relies on: arguments for a call that has already closed cannot
+// be sent, so a backend that interleaved calls would leave the earlier one
+// short. None of llama.cpp, vLLM, OpenAI or the shim does.
+type toolStream struct {
+	calls ToolCalls
+	cur   int // position of the open call; -1 when none is open
+	next  int // calls before next have been opened
+	sent  int // bytes of the open call's arguments already emitted
+}
+
+func newToolStream() toolStream { return toolStream{cur: -1} }
+
+// open reports whether a call is open, so a streamer can close it before
+// starting a different kind of block.
+func (t *toolStream) open() bool { return t.cur >= 0 }
+
+// add merges a tool_calls delta and returns the steps it makes possible.
+func (t *toolStream) add(raw json.RawMessage) []toolStep {
+	if len(raw) == 0 {
+		return nil
+	}
+	t.calls.Add(raw)
+	steps := t.flush()
+	for t.next < len(t.calls.calls) && t.calls.calls[t.next].Name != "" {
+		steps = append(steps, t.openNext()...)
+	}
+	return steps
+}
+
+// closeOpen closes the open call, if any, after sending the rest of its
+// arguments.
+func (t *toolStream) closeOpen() []toolStep {
+	if t.cur < 0 {
+		return nil
+	}
+	steps := append(t.flush(), toolStep{kind: 'c', pos: t.cur, call: t.calls.calls[t.cur]})
+	t.cur = -1
+	return steps
+}
+
+// finish opens and closes whatever is left: the open call, and any call
+// whose name never arrived.
+func (t *toolStream) finish() []toolStep {
+	var steps []toolStep
+	for t.next < len(t.calls.calls) {
+		steps = append(steps, t.openNext()...)
+	}
+	return append(steps, t.closeOpen()...)
+}
+
+func (t *toolStream) openNext() []toolStep {
+	steps := t.closeOpen()
+	t.cur, t.sent = t.next, 0
+	t.next++
+	t.calls.ensureID(t.cur)
+	steps = append(steps, toolStep{kind: 'o', pos: t.cur, call: t.calls.calls[t.cur]})
+	return append(steps, t.flush()...)
+}
+
+// flush sends the open call's arguments that have arrived since last time.
+func (t *toolStream) flush() []toolStep {
+	if t.cur < 0 {
+		return nil
+	}
+	c := t.calls.calls[t.cur]
+	if len(c.Args) <= t.sent {
+		return nil
+	}
+	step := toolStep{kind: 'a', pos: t.cur, call: c, args: c.Args[t.sent:]}
+	t.sent = len(c.Args)
+	return []toolStep{step}
 }
 
 // JSON renders the assembled calls as an OpenAI message tool_calls array, or

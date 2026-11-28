@@ -1056,7 +1056,9 @@ func (h *Handler) OpenAI() http.HandlerFunc {
 
 func (h *Handler) Anthropic() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		h.enqueue(w, r, translate.AnthropicInbound)
+		withAnthropicErrors(w, func(w http.ResponseWriter) {
+			h.enqueue(w, r, translate.AnthropicInbound)
+		})
 	}
 }
 
@@ -1067,53 +1069,57 @@ func (h *Handler) Anthropic() http.HandlerFunc {
 // are counted at about four bytes a token.
 func (h *Handler) AnthropicCountTokens() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		key := ExtractAPIKey(r)
-		if key == "" || !h.Keys.ValidAPIKey(key) {
-			unauthorised(w)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBytes())
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			badRequest(w, "request body too large or unreadable")
-			return
-		}
-		req, err := translate.AnthropicInbound(body)
-		if err != nil {
-			badRequest(w, err.Error())
-			return
-		}
-		// Counting is part of the messages API, so a key scoped away from
-		// /v1/messages, or from this model, may not count either.
-		if h.Access != nil {
-			var aliases map[string][]string
-			if h.Aliases != nil {
-				aliases = h.Aliases.AliasMap()
-			}
-			candidates := h.modelCandidates(req.Model, aliases)
-			if len(candidates) == 0 {
-				// No worker serves it right now. Counting needs none, so
-				// judge the name as asked rather than refuse outright.
-				candidates = []string{req.Model}
-			}
-			if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
-				b, _ := json.Marshal(fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				fmt.Fprintf(w, `{"error":{"message":%s,"type":"permission_error"}}`+"\n", b)
-				return
-			}
-		}
-		wordCount, _ := analyzeMessages(req)
-		tokens := types.EstimateTokens(wordCount, 0) + len(req.Tools)/4
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]int{"input_tokens": tokens})
+		withAnthropicErrors(w, func(w http.ResponseWriter) { h.countTokens(w, r) })
 	}
+}
+
+func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	key := ExtractAPIKey(r)
+	if key == "" || !h.Keys.ValidAPIKey(key) {
+		unauthorised(w)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBytes())
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		badRequest(w, "request body too large or unreadable")
+		return
+	}
+	req, err := translate.AnthropicInbound(body)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	// Counting is part of the messages API, so a key scoped away from
+	// /v1/messages, or from this model, may not count either.
+	if h.Access != nil {
+		var aliases map[string][]string
+		if h.Aliases != nil {
+			aliases = h.Aliases.AliasMap()
+		}
+		candidates := h.modelCandidates(req.Model, aliases)
+		if len(candidates) == 0 {
+			// No worker serves it right now. Counting needs none, so
+			// judge the name as asked rather than refuse outright.
+			candidates = []string{req.Model}
+		}
+		if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
+			b, _ := json.Marshal(fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprintf(w, `{"error":{"message":%s,"type":"permission_error"}}`+"\n", b)
+			return
+		}
+	}
+	wordCount, _ := analyzeMessages(req)
+	tokens := types.EstimateTokens(wordCount, 0) + len(req.Tools)/4
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int{"input_tokens": tokens})
 }
 
 func (h *Handler) Responses() http.HandlerFunc {

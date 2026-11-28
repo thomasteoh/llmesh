@@ -257,32 +257,70 @@ func TestToolCalls_AssemblesStreamedFragments(t *testing.T) {
 	}
 }
 
-func TestAnthropicStreamer_AssemblesStreamedToolCalls(t *testing.T) {
+func TestAnthropicStreamer_StreamsToolCallsAsTheyArrive(t *testing.T) {
 	s := NewAnthropicStreamer("r", "m")
 	var events []string
-	for _, d := range llamaToolDeltas {
+	events = append(events, s.Delta(types.ChunkMsg{ReasoningDelta: "hmm"})...)
+	events = append(events, s.Delta(types.ChunkMsg{Delta: "Checking."})...)
+	// The first call's block must open on its first delta, before the rest
+	// of its arguments exist.
+	first := s.Delta(types.ChunkMsg{ToolCallsDelta: json.RawMessage(llamaToolDeltas[0])})
+	if len(first) == 0 || !strings.Contains(strings.Join(first, ""), `"tool_use"`) {
+		t.Fatalf("no tool_use block on the first tool delta: %q", first)
+	}
+	events = append(events, first...)
+	for _, d := range llamaToolDeltas[1:] {
 		events = append(events, s.Delta(types.ChunkMsg{ToolCallsDelta: json.RawMessage(d)})...)
 	}
 	events = append(events, s.Done("tool_calls", nil)...)
-	var names, args []string
+
+	type block struct {
+		kind, name, args string
+		stopped          bool
+	}
+	var blocks []*block
+	open := -1
+	var stop string
 	for _, e := range events {
 		name, p := parseSSE(t, e)
-		if name == "content_block_start" {
-			if cb := p["content_block"].(map[string]any); cb["type"] == "tool_use" {
-				names = append(names, cb["name"].(string))
+		switch name {
+		case "content_block_start":
+			if open != -1 {
+				t.Fatalf("block %v started while block %d is open", p["index"], open)
 			}
-		}
-		if name == "content_block_delta" {
+			open = int(p["index"].(float64))
+			if open != len(blocks) {
+				t.Fatalf("block index %d, want %d", open, len(blocks))
+			}
+			cb := p["content_block"].(map[string]any)
+			b := &block{kind: cb["type"].(string)}
+			if n, ok := cb["name"].(string); ok {
+				b.name = n
+			}
+			blocks = append(blocks, b)
+		case "content_block_delta":
 			if d := p["delta"].(map[string]any); d["type"] == "input_json_delta" {
-				args = append(args, d["partial_json"].(string))
+				blocks[open].args += d["partial_json"].(string)
 			}
+		case "content_block_stop":
+			blocks[open].stopped = true
+			open = -1
+		case "message_delta":
+			stop = p["delta"].(map[string]any)["stop_reason"].(string)
 		}
 	}
-	if strings.Join(names, ",") != "get_weather,get_time" {
-		t.Errorf("tool_use names = %v", names)
+	if len(blocks) != 4 {
+		t.Fatalf("got %d blocks, want thinking, text, two tool_use", len(blocks))
 	}
-	if len(args) != 2 || args[0] != `{"city":"Paris"}` {
-		t.Errorf("tool_use inputs = %q; want the whole argument string, not its last fragment", args)
+	want := []block{{"thinking", "", "", true}, {"text", "", "", true},
+		{"tool_use", "get_weather", `{"city":"Paris"}`, true}, {"tool_use", "get_time", "{}", true}}
+	for i, w := range want {
+		if *blocks[i] != w {
+			t.Errorf("block %d = %+v, want %+v", i, *blocks[i], w)
+		}
+	}
+	if stop != "tool_use" {
+		t.Errorf("stop_reason = %q", stop)
 	}
 }
 
@@ -317,7 +355,9 @@ func TestResponsesStreamer_EventSequence(t *testing.T) {
 		"response.output_item.added", "response.content_part.added", "response.output_text.delta",
 		"response.output_text.delta",
 		"response.output_text.done", "response.content_part.done", "response.output_item.done",
-		"response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.output_item.done",
+		// The first call's arguments arrive in two pieces and stream as two deltas.
+		"response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.delta",
+		"response.function_call_arguments.done", "response.output_item.done",
 		"response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.output_item.done",
 		"response.completed",
 	}
@@ -410,5 +450,44 @@ func TestAnthropicUsage_InputExcludesCachedTokens(t *testing.T) {
 	// before the worker reported it.
 	if delta["input_tokens"] != float64(10) || delta["output_tokens"] != float64(5) {
 		t.Errorf("message_delta usage = %v", delta)
+	}
+}
+
+func TestAnthropicInbound_ThinkingSwitch(t *testing.T) {
+	for typ, want := range map[string]string{
+		"enabled":  `{"enable_thinking":true}`,
+		"adaptive": `{"enable_thinking":true}`,
+		"disabled": `{"enable_thinking":false}`,
+	} {
+		req, err := AnthropicInbound([]byte(`{"model":"m","max_tokens":1,"messages":[],"thinking":{"type":"` + typ + `","budget_tokens":1024}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJSON(t, typ, req.Params["chat_template_kwargs"], want)
+	}
+	req, _ := AnthropicInbound([]byte(`{"model":"m","max_tokens":1,"messages":[]}`))
+	if _, ok := req.Params["chat_template_kwargs"]; ok {
+		t.Error("chat_template_kwargs set without a thinking setting")
+	}
+}
+
+func TestToolStream_LateNameAndFinish(t *testing.T) {
+	ts := newToolStream()
+	// No name yet: nothing can open.
+	if steps := ts.add(json.RawMessage(`[{"index":0,"function":{"arguments":"{\"a\""}}]`)); len(steps) != 0 {
+		t.Fatalf("steps before the name arrived: %+v", steps)
+	}
+	steps := ts.add(json.RawMessage(`[{"index":0,"id":"c","function":{"name":"f","arguments":":1}"}}]`))
+	if len(steps) != 2 || steps[0].kind != 'o' || steps[1].kind != 'a' || steps[1].args != `{"a":1}` {
+		t.Fatalf("steps = %+v; want open, then the arguments buffered so far", steps)
+	}
+	// A call whose name never comes is still sent at the end.
+	ts.add(json.RawMessage(`[{"index":1,"function":{"arguments":"{}"}}]`))
+	var kinds []byte
+	for _, st := range ts.finish() {
+		kinds = append(kinds, st.kind)
+	}
+	if string(kinds) != "coac" {
+		t.Errorf("finish steps = %q, want close, open, args, close", kinds)
 	}
 }
