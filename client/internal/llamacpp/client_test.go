@@ -242,3 +242,25 @@ func TestInfer_TimingsWithoutUsageAreDropped(t *testing.T) {
 		t.Fatalf("a usage object was synthesised to carry timings: %+v", usage)
 	}
 }
+
+func TestWithParams_AddsButNeverOverrides(t *testing.T) {
+	body := inferRequest{Model: "m", ChatTemplate: "worker-template", CachePrompt: true}
+	data, err := withParams(body, map[string]json.RawMessage{
+		"response_format": json.RawMessage(`{"type":"json_object"}`),
+		"chat_template":   json.RawMessage(`"caller-template"`),
+		"cache_prompt":    json.RawMessage(`false`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if string(m["response_format"]) != `{"type":"json_object"}` {
+		t.Errorf("response_format = %s", m["response_format"])
+	}
+	if string(m["chat_template"]) != `"worker-template"` || string(m["cache_prompt"]) != `true` {
+		t.Errorf("worker settings overridden: chat_template=%s cache_prompt=%s", m["chat_template"], m["cache_prompt"])
+	}
+}

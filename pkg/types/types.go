@@ -81,8 +81,10 @@ func PriorityFromString(s string) Priority {
 	}
 }
 
-// Message is a normalised role/content pair used internally.
-// Content is json.RawMessage to preserve tool_use/tool_result blocks without stripping.
+// Message is one turn in OpenAI chat-completions shape, which is the router's
+// internal form whatever API the caller used: ingress converts Anthropic and
+// Responses requests into it. Content is a JSON string or an array of OpenAI
+// content parts (text, image_url, input_audio).
 type Message struct {
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content,omitempty"`
@@ -128,6 +130,12 @@ type InferenceRequest struct {
 	// resolves to one of them, so a caller permitted one target of an alias
 	// cannot be dispatched to another. nil means unrestricted.
 	AllowedModels []string `json:"allowed_models,omitempty"`
+	// Params holds the optional generation settings that have no field of
+	// their own (response_format, seed, penalties, top_k, ...), keyed by their
+	// OpenAI chat-completions name. Ingress fills it from an allowlist, so a
+	// caller cannot reach backend settings the worker owns (chat_template,
+	// cache_prompt); workers copy it into the backend request body.
+	Params map[string]json.RawMessage `json:"params,omitempty"`
 }
 
 // ModelAllowed reports whether the request may run on a concrete model.

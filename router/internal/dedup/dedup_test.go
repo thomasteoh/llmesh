@@ -50,3 +50,14 @@ func TestContentHash_DistinctRequestsDiffer(t *testing.T) {
 		t.Error("different content must not collide under normalisation")
 	}
 }
+
+func TestContentHash_ParamsDistinguishRequests(t *testing.T) {
+	base := func() *types.InferenceRequest {
+		return &types.InferenceRequest{Model: "m", Messages: []types.Message{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
+	}
+	a, b := base(), base()
+	b.Params = map[string]json.RawMessage{"response_format": json.RawMessage(`{"type":"json_object"}`)}
+	if ContentHash(a) == ContentHash(b) {
+		t.Error("requests differing in response_format hash the same, so they would share an answer")
+	}
+}

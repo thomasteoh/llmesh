@@ -100,7 +100,7 @@ func TestAnthropicInbound_ToolUse(t *testing.T) {
 			{"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"location": "Paris"}}]},
 			{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "22C"}]}
 		],
-		"tools": [{"name": "get_weather", "description": "Get weather", "input_schema": {}}],
+		"tools": [{"name": "get_weather", "description": "Get weather", "input_schema": {"type": "object"}}],
 		"max_tokens": 200
 	}`
 	req, err := AnthropicInbound([]byte(body))
@@ -108,20 +108,17 @@ func TestAnthropicInbound_ToolUse(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(req.Messages) != 3 {
-		t.Fatalf("expected 3 messages, got %d", len(req.Messages))
+		t.Fatalf("expected 3 messages, got %d: %+v", len(req.Messages), req.Messages)
 	}
-	// assistant content must be the raw array (tool_use block preserved)
-	var assistantContent []map[string]any
-	if err := json.Unmarshal(req.Messages[1].Content, &assistantContent); err != nil {
-		t.Fatalf("assistant content not valid JSON array: %v", err)
+	// tool_use becomes the assistant message's tool_calls.
+	wantJSON(t, "assistant tool_calls", req.Messages[1].ToolCalls,
+		`[{"id":"toolu_1","type":"function","function":{"name":"get_weather","arguments":"{\"location\": \"Paris\"}"}}]`)
+	// tool_result becomes a tool message answering that call.
+	if m := req.Messages[2]; m.Role != "tool" || m.ToolCallID != "toolu_1" || string(m.Content) != `"22C"` {
+		t.Errorf("tool result message = %+v", m)
 	}
-	if assistantContent[0]["type"] != "tool_use" {
-		t.Errorf("tool_use block stripped from assistant content")
-	}
-	// tools must be forwarded
-	if len(req.Tools) == 0 {
-		t.Error("tools stripped from request")
-	}
+	wantJSON(t, "tools", req.Tools,
+		`[{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object"}}}]`)
 }
 
 func TestResponsesInbound_StringInput(t *testing.T) {
@@ -334,12 +331,9 @@ func TestInbound_MultimodalPassthrough(t *testing.T) {
 		if len(req.Messages) != 1 {
 			t.Fatalf("got %d messages, want 1", len(req.Messages))
 		}
-		c := string(req.Messages[0].Content)
-		for _, sub := range []string{`"type":"image"`, `"media_type":"image/jpeg"`, `"data":"/9j/4AAQSk"`} {
-			if !strings.Contains(c, sub) {
-				t.Errorf("anthropic image content missing %q: %s", sub, c)
-			}
-		}
+		// Converted to the OpenAI image_url part llama.cpp reads.
+		wantJSON(t, "content", req.Messages[0].Content,
+			`[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/4AAQSk"}}]`)
 	})
 }
 
@@ -413,7 +407,7 @@ func TestUsageCacheSurfacing(t *testing.T) {
 
 	t.Run("responses full response nests cached_tokens", func(t *testing.T) {
 		usage := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CacheReadTokens: 90}
-		resp := OpenAIResponsesFullResponse("req-1", "m", "hi", usage)
+		resp := OpenAIResponsesFullResponse("req-1", "m", "hi", "stop", nil, usage)
 		u := resp["usage"].(map[string]any)
 		details, ok := u["input_tokens_details"].(map[string]any)
 		if !ok || details["cached_tokens"] != 90 {
@@ -435,7 +429,7 @@ func TestUsageRendering_DoesNotLeakBackendTimings(t *testing.T) {
 	responses := map[string]any{
 		"openai":           OpenAIFullResponse("id", "m", "hi", "stop", nil, usage),
 		"anthropic":        AnthropicFullResponse("id", "m", "hi", "stop", nil, usage),
-		"openai-responses": OpenAIResponsesFullResponse("id", "m", "hi", usage),
+		"openai-responses": OpenAIResponsesFullResponse("id", "m", "hi", "stop", nil, usage),
 	}
 	for name, resp := range responses {
 		b, err := json.Marshal(resp)
