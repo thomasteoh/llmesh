@@ -168,54 +168,10 @@ func buildOpenAIBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
 	if len(req.ToolChoice) > 0 {
 		body["tool_choice"] = req.ToolChoice
 	}
-	return json.Marshal(body)
-}
-
-// anthropicMessage only includes the fields Anthropic's API expects.
-type anthropicMessage struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
-}
-
-func buildAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
-	var systemContent json.RawMessage
-	var msgs []anthropicMessage
-	for _, m := range req.Messages {
-		if m.Role == "system" {
-			systemContent = m.Content
-			continue
+	for k, v := range req.Params {
+		if _, set := body[k]; !set {
+			body[k] = v
 		}
-		msgs = append(msgs, anthropicMessage{Role: m.Role, Content: m.Content})
-	}
-
-	maxTokens := req.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = 4096
-	}
-
-	body := map[string]any{
-		"model":      req.Model,
-		"messages":   msgs,
-		"max_tokens": maxTokens,
-		"stream":     stream,
-	}
-	if len(systemContent) > 0 {
-		body["system"] = systemContent
-	}
-	if req.Temperature != nil {
-		body["temperature"] = *req.Temperature
-	}
-	if req.TopP != nil {
-		body["top_p"] = *req.TopP
-	}
-	if len(req.Stop) > 0 {
-		body["stop_sequences"] = req.Stop
-	}
-	if len(req.Tools) > 0 {
-		body["tools"] = req.Tools
-	}
-	if len(req.ToolChoice) > 0 {
-		body["tool_choice"] = req.ToolChoice
 	}
 	return json.Marshal(body)
 }
@@ -282,10 +238,7 @@ func parseAnthropicBatch(out []byte) (BatchResult, error) {
 			parts = append(parts, c.Text)
 		}
 	}
-	fr := r.StopReason
-	if fr == "" {
-		fr = "stop"
-	}
+	fr := openAIFinishReason(r.StopReason)
 	var toolJSON json.RawMessage
 	if len(tools) > 0 {
 		toolJSON, _ = json.Marshal(tools)
@@ -487,7 +440,7 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 			}
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
-				finishReason = ev.Delta.StopReason
+				finishReason = openAIFinishReason(ev.Delta.StopReason)
 			}
 			if ev.Usage != nil && ev.Usage.OutputTokens > 0 {
 				completionTokens := ev.Usage.OutputTokens
@@ -514,6 +467,9 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 func applyAuth(req *http.Request, spec *Spec) {
+	if spec.Format == "anthropic" {
+		req.Header.Set("anthropic-version", anthropicVersion)
+	}
 	switch spec.AuthType {
 	case "bearer":
 		req.Header.Set("Authorization", "Bearer "+spec.AuthValue)
