@@ -19,26 +19,40 @@ type openAIMessage struct {
 }
 
 type openAIRequest struct {
-	Model       string          `json:"model"`
-	Messages    []openAIMessage `json:"messages"`
-	MaxTokens   int             `json:"max_tokens"`
-	Temperature *float64        `json:"temperature"`
-	TopP        *float64        `json:"top_p"`
-	Stop        json.RawMessage `json:"stop"`
-	Stream      bool            `json:"stream"`
-	Tools       json.RawMessage `json:"tools,omitempty"`
-	ToolChoice  json.RawMessage `json:"tool_choice,omitempty"`
+	Model               string          `json:"model"`
+	Messages            []openAIMessage `json:"messages"`
+	MaxTokens           int             `json:"max_tokens"`
+	MaxCompletionTokens int             `json:"max_completion_tokens"`
+	Temperature         *float64        `json:"temperature"`
+	TopP                *float64        `json:"top_p"`
+	Stop                json.RawMessage `json:"stop"`
+	Stream              bool            `json:"stream"`
+	Tools               json.RawMessage `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
 }
 
 // OpenAIInbound converts an OpenAI chat completions body to an InferenceRequest.
+// The internal form is this API's, so messages pass through as they are,
+// except that the newer "developer" role becomes "system", which every
+// backend accepts.
 func OpenAIInbound(body []byte) (*types.InferenceRequest, error) {
 	var r openAIRequest
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, fmt.Errorf("openai parse: %w", err)
 	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(body, &all); err != nil {
+		return nil, fmt.Errorf("openai parse: %w", err)
+	}
+	maxTokens := r.MaxTokens
+	if maxTokens == 0 {
+		// Current OpenAI SDKs send max_completion_tokens; max_tokens is
+		// deprecated there but is what llama.cpp and the shim read.
+		maxTokens = r.MaxCompletionTokens
+	}
 	req := &types.InferenceRequest{
 		Model:       r.Model,
-		MaxTokens:   r.MaxTokens,
+		MaxTokens:   maxTokens,
 		Temperature: r.Temperature,
 		TopP:        r.TopP,
 		Stop:        parseStop(r.Stop),
@@ -46,10 +60,15 @@ func OpenAIInbound(body []byte) (*types.InferenceRequest, error) {
 		SourceFmt:   "openai",
 		Tools:       r.Tools,
 		ToolChoice:  r.ToolChoice,
+		Params:      collectParams(all),
 	}
 	for _, m := range r.Messages {
+		role := m.Role
+		if role == "developer" {
+			role = "system"
+		}
 		req.Messages = append(req.Messages, types.Message{
-			Role:       m.Role,
+			Role:       role,
 			Content:    m.Content,
 			ToolCalls:  m.ToolCalls,
 			ToolCallID: m.ToolCallID,
@@ -77,89 +96,6 @@ func parseStop(raw json.RawMessage) []string {
 		return many
 	}
 	return nil
-}
-
-type anthropicMessage struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
-}
-
-type anthropicRequest struct {
-	Model         string             `json:"model"`
-	System        json.RawMessage    `json:"system,omitempty"`
-	Messages      []anthropicMessage `json:"messages"`
-	MaxTokens     int                `json:"max_tokens"`
-	Temperature   *float64           `json:"temperature"`
-	TopP          *float64           `json:"top_p"`
-	StopSequences []string           `json:"stop_sequences,omitempty"`
-	Stream        bool               `json:"stream"`
-	Tools         json.RawMessage    `json:"tools,omitempty"`
-	ToolChoice    json.RawMessage    `json:"tool_choice,omitempty"`
-}
-
-// AnthropicInbound converts an Anthropic messages body to an InferenceRequest.
-func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
-	var r anthropicRequest
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, fmt.Errorf("anthropic parse: %w", err)
-	}
-	req := &types.InferenceRequest{
-		Model:       r.Model,
-		MaxTokens:   r.MaxTokens,
-		Temperature: r.Temperature,
-		TopP:        r.TopP,
-		Stop:        r.StopSequences,
-		Stream:      r.Stream,
-		SourceFmt:   "anthropic",
-		Tools:       r.Tools,
-		ToolChoice:  r.ToolChoice,
-	}
-	if len(r.System) > 0 && string(r.System) != "null" {
-		req.Messages = append(req.Messages, types.Message{Role: "system", Content: r.System})
-	}
-	for _, m := range r.Messages {
-		req.Messages = append(req.Messages, types.Message{Role: m.Role, Content: m.Content})
-	}
-	return req, nil
-}
-
-type responsesRequest struct {
-	Model           string          `json:"model"`
-	Input           json.RawMessage `json:"input"`
-	MaxOutputTokens int             `json:"max_output_tokens"`
-	Stream          bool            `json:"stream"`
-}
-
-// ResponsesInbound converts an OpenAI Responses API body to an InferenceRequest.
-func ResponsesInbound(body []byte) (*types.InferenceRequest, error) {
-	var r responsesRequest
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, fmt.Errorf("responses parse: %w", err)
-	}
-	req := &types.InferenceRequest{
-		Model:     r.Model,
-		MaxTokens: r.MaxOutputTokens,
-		Stream:    r.Stream,
-		SourceFmt: "openai-responses",
-	}
-	// Input is either a plain string or an array of message objects.
-	var inputStr string
-	if err := json.Unmarshal(r.Input, &inputStr); err == nil {
-		// r.Input is already a JSON string literal — use directly as content.
-		req.Messages = []types.Message{{Role: "user", Content: r.Input}}
-	} else {
-		var msgs []struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
-		}
-		if err := json.Unmarshal(r.Input, &msgs); err != nil {
-			return nil, fmt.Errorf("responses input parse: %w", err)
-		}
-		for _, m := range msgs {
-			req.Messages = append(req.Messages, types.Message{Role: m.Role, Content: m.Content})
-		}
-	}
-	return req, nil
 }
 
 // mustMarshal marshals v to JSON and panics if it fails.
@@ -307,37 +243,6 @@ func anthropicStopReason(finishReason string) string {
 	}
 }
 
-// toolCall is a decoded OpenAI-format tool call.
-type toolCall struct {
-	ID   string
-	Name string
-	Args string // raw JSON arguments string
-}
-
-// parseOpenAIToolCalls decodes the OpenAI tool_calls array (as produced by the
-// worker) into a flat slice. Malformed input yields nil rather than an error;
-// the caller treats "no tool calls" as the safe default.
-func parseOpenAIToolCalls(raw json.RawMessage) []toolCall {
-	if len(raw) == 0 {
-		return nil
-	}
-	var arr []struct {
-		ID       string `json:"id"`
-		Function struct {
-			Name      string `json:"name"`
-			Arguments string `json:"arguments"`
-		} `json:"function"`
-	}
-	if err := json.Unmarshal(raw, &arr); err != nil {
-		return nil
-	}
-	out := make([]toolCall, 0, len(arr))
-	for _, c := range arr {
-		out = append(out, toolCall{ID: c.ID, Name: c.Function.Name, Args: c.Function.Arguments})
-	}
-	return out
-}
-
 // AnthropicStreamer emits a spec-compliant Anthropic message stream: named
 // events (event: line + data: line) covering message_start, content_block_start,
 // content_block_delta, content_block_stop, message_delta, and message_stop, with
@@ -351,7 +256,7 @@ type AnthropicStreamer struct {
 	thinkingOpen bool
 	textOpen     bool
 	index        int
-	toolBuf      []byte // accumulated tool_calls delta bytes (last non-empty wins)
+	tools        ToolCalls
 }
 
 // NewAnthropicStreamer returns a streamer for the given request and model.
@@ -385,13 +290,11 @@ func (s *AnthropicStreamer) start() []string {
 }
 
 // Delta returns the events for one chunk of streamed output. Tool-call deltas are
-// buffered and flushed as a tool_use block by Done.
+// assembled and flushed as tool_use blocks by Done.
 func (s *AnthropicStreamer) Delta(chunk types.ChunkMsg) []string {
 	var out []string
 	out = append(out, s.start()...)
-	if len(chunk.ToolCallsDelta) > 0 {
-		s.toolBuf = append(s.toolBuf[:0], chunk.ToolCallsDelta...)
-	}
+	s.tools.Add(chunk.ToolCallsDelta)
 	// Reasoning becomes a thinking block, which is where an Anthropic client
 	// expects a model's chain of thought. Anthropic orders thinking before the
 	// answer, and so does every backend that separates the two, so the block
@@ -465,7 +368,7 @@ func (s *AnthropicStreamer) Done(finishReason string, usage *types.UsageInfo) []
 		s.index++
 	}
 	stopReason := anthropicStopReason(finishReason)
-	for _, tc := range parseOpenAIToolCalls(s.toolBuf) {
+	for _, tc := range s.tools.Calls() {
 		stopReason = "tool_use"
 		out = append(out, sseEvent("content_block_start", map[string]any{
 			"type":          "content_block_start",
@@ -548,60 +451,6 @@ func AnthropicFullResponse(requestID, model, content, finishReason string, toolC
 	}
 	if usage != nil {
 		resp["usage"] = anthropicUsage(usage)
-	}
-	return resp
-}
-
-// OpenAIResponsesSSEChunk formats a ChunkMsg as an OpenAI Responses API SSE line.
-func OpenAIResponsesSSEChunk(requestID string, chunk types.ChunkMsg) string {
-	payload := map[string]any{
-		"type":  "response.output_text.delta",
-		"delta": chunk.Delta,
-	}
-	return "data: " + string(mustMarshal(payload))
-}
-
-// OpenAIResponsesSSEDone returns the terminal SSE event for OpenAI Responses API streaming.
-func OpenAIResponsesSSEDone() string {
-	return "data: " + string(mustMarshal(map[string]any{"type": "response.completed"}))
-}
-
-// OpenAIResponsesSSEError returns a Responses API failure event for a mid-stream error.
-func OpenAIResponsesSSEError(message string) string {
-	return "data: " + string(mustMarshal(map[string]any{
-		"type":  "response.failed",
-		"error": map[string]any{"message": message, "type": "server_error"},
-	}))
-}
-
-// OpenAIResponsesFullResponse assembles a complete non-streaming Responses API response.
-func OpenAIResponsesFullResponse(requestID, model, content string, usage *types.UsageInfo) map[string]any {
-	resp := map[string]any{
-		"id":         requestID,
-		"object":     "response",
-		"created_at": nowUnix(),
-		"model":      model,
-		"status":     "completed",
-		"output": []map[string]any{
-			{
-				"id":      "msg_" + requestID,
-				"type":    "message",
-				"role":    "assistant",
-				"status":  "completed",
-				"content": []map[string]any{{"type": "output_text", "text": content}},
-			},
-		},
-	}
-	if usage != nil {
-		u := map[string]any{
-			"input_tokens":  usage.PromptTokens,
-			"output_tokens": usage.CompletionTokens,
-			"total_tokens":  usage.TotalTokens,
-		}
-		if usage.CacheReadTokens > 0 {
-			u["input_tokens_details"] = map[string]any{"cached_tokens": usage.CacheReadTokens}
-		}
-		resp["usage"] = u
 	}
 	return resp
 }

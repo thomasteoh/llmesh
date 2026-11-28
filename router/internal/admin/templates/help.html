@@ -161,6 +161,7 @@ client = OpenAI(base_url="https://{{.Host}}/v1", api_key="sk-yourkey")</div>
       <div class="docs-label">Python SDK</div>
       <div class="docs-code">import anthropic
 client = anthropic.Anthropic(base_url="https://{{.Host}}", api_key="sk-yourkey")</div>
+      <p class="docs-p">Requests are converted to the OpenAI chat format the workers run, and answers converted back. Text, images, tools, <mono>tool_use</mono> and <mono>tool_result</mono> blocks all carry over. Earlier turns' <mono>thinking</mono> blocks are dropped, and <mono>cache_control</mono> markers are not forwarded. Server tools (web search, code execution) and document blocks are rejected with a 400 that names them.</p>
     </div>
 
     {{/* ── Responses API ──────────────────────────────────────── */}}
@@ -170,6 +171,7 @@ client = anthropic.Anthropic(base_url="https://{{.Host}}", api_key="sk-yourkey")
       <div class="docs-code">POST /v1/responses</div>
       <div class="docs-label">Authentication</div>
       <div class="docs-code">Authorization: Bearer sk-yourkey</div>
+      <p class="docs-p">Supports <mono>instructions</mono>, message, <mono>function_call</mono> and <mono>function_call_output</mono> input items, function tools, <mono>text.format</mono> (JSON schema), and <mono>reasoning.effort</mono>. The router stores no responses, so send the whole conversation each turn (as <mono>store: false</mono> clients do); <mono>previous_response_id</mono> is rejected. Built-in tools such as web or file search are not available.</p>
     </div>
 
     {{/* ── Client config ──────────────────────────────────────── */}}
@@ -232,7 +234,8 @@ models:
       type: http
       url: "https://api.anthropic.com"
       format: anthropic
-      auth_type: bearer
+      auth_type: header
+      auth_header: x-api-key
       auth_value: "${ANTHROPIC_API_KEY}"
 
   # Shell command adapter
@@ -419,8 +422,8 @@ flowchart LR
     {{/* ── Tool calling ───────────────────────────────────────── */}}
     <div class="docs-section" id="tool-calling">
       <div class="docs-title">Tool calling</div>
-      <div class="docs-subtitle">Function/tool calls passed through to llama.cpp</div>
-      <p class="docs-p">Tool definitions, tool calls, and tool results are passed through the full request pipeline without modification. The router preserves the raw JSON structure of <mono>tools</mono>, <mono>tool_calls</mono>, and <mono>tool_result</mono> content blocks at every stage.</p>
+      <div class="docs-subtitle">Function/tool calls in any of the three API formats</div>
+      <p class="docs-p">Workers run requests in OpenAI chat format. Anthropic <mono>tools</mono>, <mono>tool_use</mono> and <mono>tool_result</mono>, and Responses <mono>function_call</mono> items, are converted to OpenAI <mono>tools</mono>, <mono>tool_calls</mono> and <mono>tool</mono> messages on the way in, and the model's tool calls are converted back to the caller's format on the way out.</p>
       <div class="docs-label">OpenAI format</div>
       <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
   -H "Authorization: Bearer sk-yourkey" \
@@ -478,7 +481,7 @@ flowchart LR
     A1 --> B{llmesh router}
     A2 --> B
 
-    B -->|preserves raw JSON| C[InferenceRequest<br/>json.RawMessage]
+    B -->|converts to OpenAI shape| C[InferenceRequest<br/>OpenAI chat]
     C --> D[queue + dispatch]
     D --> E[Client → llama.cpp]
 

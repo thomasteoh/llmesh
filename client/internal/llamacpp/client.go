@@ -109,6 +109,26 @@ type inferRequest struct {
 	TimingsPerToken bool `json:"timings_per_token"`
 }
 
+// withParams marshals body with the request's extra settings added at the top
+// level. A setting never replaces a field body already has, so the worker's
+// own choices (chat_template, cache_prompt, stream_options) always stand.
+func withParams(body inferRequest, params map[string]json.RawMessage) ([]byte, error) {
+	data, err := json.Marshal(body)
+	if err != nil || len(params) == 0 {
+		return data, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, err
+	}
+	for k, v := range params {
+		if _, set := m[k]; !set {
+			m[k] = v
+		}
+	}
+	return json.Marshal(m)
+}
+
 type inferUsage struct {
 	PromptTokens        int `json:"prompt_tokens"`
 	CompletionTokens    int `json:"completion_tokens"`
@@ -399,7 +419,7 @@ func (c *Client) Infer(ctx context.Context, req types.InferenceRequest, chatTemp
 	if req.Stream {
 		body.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
-	data, err := json.Marshal(body)
+	data, err := withParams(body, req.Params)
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}

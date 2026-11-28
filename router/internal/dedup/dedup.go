@@ -335,6 +335,10 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		Stop        []string        `json:"stop,omitempty"`
 		Tools       json.RawMessage `json:"tools,omitempty"`
 		ToolChoice  json.RawMessage `json:"tool_choice,omitempty"`
+		// Params changes the output (response_format, seed, ...), so two
+		// requests differing only there must not share one answer. Map keys
+		// marshal sorted, so the hash does not depend on their order.
+		Params map[string]json.RawMessage `json:"params,omitempty"`
 	}
 	messages := req.Messages
 	tools := req.Tools
@@ -358,6 +362,7 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		Stop:        req.Stop,
 		Tools:       tools,
 		ToolChoice:  toolChoice,
+		Params:      req.Params,
 	})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

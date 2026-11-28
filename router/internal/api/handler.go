@@ -693,9 +693,17 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 
 	// Anthropic streaming uses a stateful encoder to emit the required named
 	// event lifecycle (message_start → content_block_* → message_delta → stop).
+	// The Responses API likewise needs its item and event sequence tracked.
 	var anthropicStreamer *translate.AnthropicStreamer
-	if req.SourceFmt == "anthropic" {
+	var responsesStreamer *translate.ResponsesStreamer
+	switch req.SourceFmt {
+	case "anthropic":
 		anthropicStreamer = translate.NewAnthropicStreamer(req.ID, req.Model)
+	case "openai-responses":
+		responsesStreamer = translate.NewResponsesStreamer(req.ID, req.Model)
+	}
+	streamError := func(message string) {
+		h.writeStreamError(w, flusher, req, responsesStreamer, message)
 	}
 
 	// Phase 1 — queue + TTFT timer: covers queue wait, prompt evaluation, and
@@ -741,7 +749,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				// that ended without completing). Emit a terminal error rather
 				// than letting the stream stop silently mid-response.
 				apiLogger().Warn("api: stream ended without completion", "request_id", req.ID)
-				h.writeStreamError(w, flusher, req, "response ended unexpectedly")
+				streamError("response ended unexpectedly")
 				return
 			}
 			if !started {
@@ -766,7 +774,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, firstTokenAt, true, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
-				h.writeStreamError(w, flusher, req, chunk.Error)
+				streamError(chunk.Error)
 				return
 			}
 			switch req.SourceFmt {
@@ -787,14 +795,18 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 					return
 				}
 			case "openai-responses":
-				if chunk.Delta != "" {
-					writeSSE(w, translate.OpenAIResponsesSSEChunk(req.ID, chunk))
+				if events := responsesStreamer.Delta(chunk); len(events) > 0 {
+					for _, l := range events {
+						writeSSE(w, l)
+					}
 					flusher.Flush()
 				}
 				if chunk.Done {
 					logRequestDone(req, chunk.Usage, firstTokenAt, true, chunk.FinishReason, servedModel)
 					h.recordStats(req, chunk.Usage, servedModel)
-					writeSSE(w, translate.OpenAIResponsesSSEDone())
+					for _, l := range responsesStreamer.Done(chunk.FinishReason, chunk.Usage) {
+						writeSSE(w, l)
+					}
 					flusher.Flush()
 					return
 				}
@@ -835,12 +847,12 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 		case <-queueTimer.C:
 			apiLogger().Error("api: stream timeout", "request_id", req.ID, "timeout", ttft.String())
 			h.cancelRequest(req.ID)
-			h.writeStreamError(w, flusher, req, "request timed out waiting for a worker")
+			streamError("request timed out waiting for a worker")
 			return
 		case <-activityTimer.C:
 			apiLogger().Warn("api: stream worker silent", "request_id", req.ID, "timeout", activity.String())
 			h.cancelRequest(req.ID)
-			h.writeStreamError(w, flusher, req, "worker stopped responding")
+			streamError("worker stopped responding")
 			return
 		case <-r.Context().Done():
 			if onDisconnect != nil && onDisconnect() {
@@ -860,7 +872,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 	defer timeout.Stop()
 
 	var sb strings.Builder
-	var toolCalls json.RawMessage
+	var toolCalls translate.ToolCalls
 	var usage *types.UsageInfo
 	finishReason := "stop"
 	// See streamResponse: the concrete model behind req.Model, per attempt.
@@ -889,9 +901,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			// handleBatch both send. Finalising first dropped that content and
 			// returned an empty message with a full token count.
 			sb.WriteString(chunk.Delta)
-			if len(chunk.ToolCallsDelta) > 0 {
-				toolCalls = chunk.ToolCallsDelta
-			}
+			toolCalls.Add(chunk.ToolCallsDelta)
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, time.Time{}, false, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
@@ -905,7 +915,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				if chunk.Usage != nil {
 					usage = chunk.Usage
 				}
-				h.writeBatch(w, req, sb.String(), finishReason, toolCalls, usage, servedModel)
+				h.writeBatch(w, req, sb.String(), finishReason, toolCalls.JSON(), usage, servedModel)
 				return
 			}
 		case <-timeout.C:
@@ -924,7 +934,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 					}
 				}
 				sb.Reset()
-				toolCalls = nil
+				toolCalls.Reset()
 				usage = nil
 				finishReason = "stop"
 				servedModel = ""
@@ -963,7 +973,7 @@ func (h *Handler) writeBatch(w http.ResponseWriter, req *types.InferenceRequest,
 	case "anthropic":
 		resp = translate.AnthropicFullResponse(req.ID, req.Model, content, finishReason, toolCalls, usage)
 	case "openai-responses":
-		resp = translate.OpenAIResponsesFullResponse(req.ID, req.Model, content, usage)
+		resp = translate.OpenAIResponsesFullResponse(req.ID, req.Model, content, finishReason, toolCalls, usage)
 	default:
 		resp = translate.OpenAIFullResponse(req.ID, req.Model, content, finishReason, toolCalls, usage)
 	}
@@ -1214,12 +1224,20 @@ func writeSSE(w io.Writer, payload string) {
 // response, an HTTP error status can no longer be sent, so a timeout or
 // abnormal close must be surfaced as an in-band error event followed by the
 // stream terminator — otherwise the client sees a stream that just stops.
-func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types.InferenceRequest, message string) {
+//
+// rs is the request's Responses streamer, nil for other formats: a Responses
+// failure event carries the output so far and continues its sequence numbers.
+func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types.InferenceRequest, rs *translate.ResponsesStreamer, message string) {
 	switch req.SourceFmt {
 	case "anthropic":
 		writeSSE(w, translate.AnthropicErrorEvent(message))
 	case "openai-responses":
-		writeSSE(w, translate.OpenAIResponsesSSEError(message))
+		if rs == nil {
+			rs = translate.NewResponsesStreamer(req.ID, req.Model)
+		}
+		for _, l := range rs.Error(message) {
+			writeSSE(w, l)
+		}
 	default:
 		writeSSE(w, translate.OpenAISSEError(message))
 		writeSSE(w, translate.OpenAISSEDone())
