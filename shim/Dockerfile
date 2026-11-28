@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /shim \
     ./shim/cmd/shim/
 
-FROM alpine:3.19
+FROM alpine:3.24
 RUN apk add --no-cache ca-certificates
 COPY --from=builder /shim /shim
 # Run as an unprivileged user; the shim mounts config read-only and writes no
