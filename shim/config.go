@@ -33,6 +33,13 @@ type BackendConfig struct {
 	AuthHeader string `yaml:"auth_header"` // header name when auth_type=header
 	AuthValue  string `yaml:"auth_value"`  // value; ${VAR} expanded from environment
 	Command    string `yaml:"command"`     // shell command; type=command only; ${VAR} expanded
+	// Native, for format=anthropic, sends Anthropic callers' requests to the
+	// upstream as they were sent instead of the router's conversion, and
+	// their responses back the same way. That keeps what the conversion
+	// loses (cache_control, thinking signatures, documents, server tools,
+	// anthropic-beta features), and also lets callers use server tools such
+	// as web search, which the upstream bills to this shim's key.
+	Native bool `yaml:"native"`
 }
 
 // LoadConfig reads and validates the YAML config at path.
@@ -88,6 +95,9 @@ func (c *Config) validate() error {
 			}
 			if m.Backend.Format != "openai" && m.Backend.Format != "anthropic" {
 				return fmt.Errorf("config: model %q: backend.format must be \"openai\" or \"anthropic\"", m.Name)
+			}
+			if m.Backend.Native && m.Backend.Format != "anthropic" {
+				return fmt.Errorf("config: model %q: backend.native needs format \"anthropic\"", m.Name)
 			}
 			switch m.Backend.AuthType {
 			case "", "none", "bearer":

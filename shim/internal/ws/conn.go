@@ -47,7 +47,11 @@ type shimModelProvider struct {
 func (p *shimModelProvider) Models(_ context.Context) ([]types.ModelInfo, int) {
 	models := make([]types.ModelInfo, 0, len(p.cfg.Models))
 	for _, m := range p.cfg.Models {
-		models = append(models, types.ModelInfo{Name: m.Name, ContextSize: m.ContextSize})
+		info := types.ModelInfo{Name: m.Name, ContextSize: m.ContextSize}
+		if m.Backend.Type == "http" && m.Backend.Native {
+			info.Native = []string{types.NativeFormatAnthropic}
+		}
+		models = append(models, info)
 	}
 	return models, 0
 }
@@ -91,5 +95,6 @@ func specFromBackend(bc *shimPkg.BackendConfig) *backend.Spec {
 		AuthHeader: bc.AuthHeader,
 		AuthValue:  bc.AuthValue,
 		Command:    bc.Command,
+		Native:     bc.Native,
 	}
 }

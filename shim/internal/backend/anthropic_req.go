@@ -3,6 +3,7 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"llmesh/pkg/types"
@@ -22,6 +23,52 @@ type anthropicBlock map[string]any
 type anthropicMessage struct {
 	Role    string           `json:"role"`
 	Content []anthropicBlock `json:"content"`
+}
+
+// sendsNative reports whether req goes to spec's upstream as the caller sent
+// it: the model is configured native and the router sent the caller's body.
+func sendsNative(spec *Spec, req *types.InferenceRequest) bool {
+	return spec.Native && spec.Format == "anthropic" &&
+		req.Native != nil && req.Native.Format == types.NativeFormatAnthropic
+}
+
+// anthropicRequestBody is the body for an Anthropic upstream: the caller's
+// own when sent natively, otherwise built from the converted messages.
+func anthropicRequestBody(spec *Spec, req *types.InferenceRequest, stream bool) ([]byte, error) {
+	if sendsNative(spec, req) {
+		return nativeAnthropicBody(req, stream)
+	}
+	if req.Native != nil && req.Native.Required {
+		// The router only sends these to models configured native; a
+		// mismatch means the config changed under a queued request.
+		return nil, fmt.Errorf("this model is not configured to take Anthropic requests as sent")
+	}
+	return buildAnthropicBody(req, stream)
+}
+
+// nativeAnthropicBody is the caller's body with the two fields the router
+// decides set from the job: model, which may have been an alias, and stream.
+func nativeAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(req.Native.Body, &body); err != nil {
+		return nil, fmt.Errorf("native body: %w", err)
+	}
+	body["model"] = mustJSON(req.Model)
+	body["stream"] = mustJSON(stream)
+	return json.Marshal(body)
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+// setBeta forwards the caller's anthropic-beta features with a native body,
+// which may depend on them. A converted body uses none.
+func setBeta(r *http.Request, req *types.InferenceRequest, native bool) {
+	if native && len(req.Native.Beta) > 0 {
+		r.Header.Set("anthropic-beta", strings.Join(req.Native.Beta, ","))
+	}
 }
 
 func buildAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error) {

@@ -45,6 +45,7 @@ type Spec struct {
 	AuthHeader string
 	AuthValue  string
 	Command    string // type=command only
+	Native     bool   // format=anthropic: take Anthropic callers' bodies verbatim
 }
 
 // Chunk is one unit of streamed output from a backend. ToolCalls carries any
@@ -60,6 +61,9 @@ type Chunk struct {
 	FinishReason string
 	Done         bool
 	Usage        *types.UsageInfo
+	// Native is the upstream's SSE events behind this chunk, when the
+	// request was sent natively (types.ChunkMsg.Native).
+	Native string
 }
 
 // ChunkFunc is called for each streaming chunk. On normal completion it is
@@ -90,6 +94,10 @@ type BatchResult struct {
 	Reasoning    string
 	ToolCalls    json.RawMessage
 	FinishReason string
+	Usage        *types.UsageInfo
+	// Native is the upstream's response body, when the request was sent
+	// natively (types.ChunkMsg.NativeBody).
+	Native json.RawMessage
 }
 
 // RunBatch executes spec for req and returns the full response.
