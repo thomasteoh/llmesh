@@ -3,6 +3,7 @@ package types
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -136,6 +137,46 @@ type InferenceRequest struct {
 	// caller cannot reach backend settings the worker owns (chat_template,
 	// cache_prompt); workers copy it into the backend request body.
 	Params map[string]json.RawMessage `json:"params,omitempty"`
+	// Native is the caller's request as it was sent, for a worker whose
+	// model takes that API format verbatim (ModelInfo.Native). The scheduler
+	// sends a worker either Native or the converted Messages, never both.
+	Native *NativeRequest `json:"native,omitempty"`
+}
+
+// NativeFormatAnthropic is the Anthropic Messages API, in NativeRequest.Format
+// and ModelInfo.Native.
+const NativeFormatAnthropic = "anthropic"
+
+// NativeRequest carries a request body in the caller's own API format.
+type NativeRequest struct {
+	Format string          `json:"format"`
+	Body   json.RawMessage `json:"body"`
+	// Beta is the caller's anthropic-beta header values, which switch on
+	// features the body may use (interleaved thinking, for one).
+	Beta []string `json:"beta,omitempty"`
+	// Required marks a request the router could not convert, so only a
+	// worker taking the format natively can serve it. Messages is then
+	// empty, and Reason says what could not be converted.
+	Required bool   `json:"required,omitempty"`
+	Reason   string `json:"-"`
+}
+
+// TakesNative reports whether a model advertising formats can be sent the
+// request's native body.
+func (r *InferenceRequest) TakesNative(formats []string) bool {
+	return r.Native != nil && slices.Contains(formats, r.Native.Format)
+}
+
+// ForModel is the request as one worker should receive it: the native body
+// for a model that takes it, the converted messages otherwise. Sending only
+// one keeps the job within the worker's WebSocket frame limit.
+func (r InferenceRequest) ForModel(formats []string) InferenceRequest {
+	if r.TakesNative(formats) {
+		r.Messages, r.Tools, r.ToolChoice, r.Params = nil, nil, nil, nil
+	} else {
+		r.Native = nil
+	}
+	return r
 }
 
 // ModelAllowed reports whether the request may run on a concrete model.
@@ -202,6 +243,11 @@ type ModelInfo struct {
 	// the capabilities are unknown (the backend did not report them and none
 	// were configured), in which case the router never excludes the client.
 	Modalities []string `json:"modalities,omitempty"`
+	// Native lists the caller API formats this model takes verbatim, as
+	// NativeRequest.Format names them: a shim fronting Anthropic's API with
+	// native enabled reports "anthropic". Such a model is sent the caller's
+	// own request body instead of the router's conversion of it.
+	Native []string `json:"native,omitempty"`
 }
 
 // ModelSlots reports live inference-slot availability for one model from the
@@ -316,6 +362,14 @@ type ChunkMsg struct {
 	// Error, on a Done chunk, is why the request failed, for the handler to
 	// report to the caller. Router-internal, like Model.
 	Error string `json:"-"`
+	// Native is the upstream's own stream events behind this chunk, in SSE
+	// form ("event: x\ndata: {...}", separated by blank lines), when a worker
+	// served the request's NativeRequest. The fields above still describe the
+	// same output, for stats and for callers that cannot take the raw form.
+	Native string `json:"native,omitempty"`
+	// NativeBody is the upstream's whole response body, on the Done chunk of
+	// a non-streaming request served natively.
+	NativeBody json.RawMessage `json:"native_body,omitempty"`
 }
 
 // ErrorMsg is sent by the client when inference fails.
@@ -421,6 +475,9 @@ type ClientSummary struct {
 	// with no entry (or an empty list) has unknown capabilities and is never
 	// excluded by the modality check.
 	ModelModalities map[string][]string
+	// ModelNative maps model name → the caller API formats it takes verbatim
+	// (ModelInfo.Native). Absent means none.
+	ModelNative map[string][]string
 }
 
 // JobRef is who a running job belongs to and which model it runs, for the

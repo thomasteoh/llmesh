@@ -93,6 +93,12 @@ type ContextChecker interface {
 // can handle the required non-text input modalities, and whether any serving
 // client's capabilities are unknown (so a request is only hard-rejected when
 // certain no client can serve it).
+// NativeChecker reports whether a connected worker takes a caller API format
+// verbatim for a model (hub.Hub implements it).
+type NativeChecker interface {
+	ModelTakesNative(model string, aliases map[string][]string, format string) bool
+}
+
 type ModalityChecker interface {
 	ModelModalityVerdict(model string, aliases map[string][]string, required []string) (anyCompatible, anyUnknown bool)
 }
@@ -157,6 +163,7 @@ type Handler struct {
 	Workers      WorkerChecker   // optional; nil = skip worker fast-fail
 	ContextSizes ContextChecker  // optional; nil = skip context size validation
 	Modalities   ModalityChecker // optional; nil = skip modality fast-fail
+	Native       NativeChecker   // optional; nil = no worker takes a native format
 	InFlight     KeyInFlighter   // optional; nil = skip per-key concurrency check
 	Limits       LimitProvider   // optional; nil = no per-key concurrency limits
 	// Access decides model access per key; nil admits every model (tests and
@@ -383,6 +390,23 @@ func (h *Handler) enqueue(
 			})
 			w.Write(b)
 			return
+		}
+	}
+
+	// A request with the caller's own body attached goes natively only to a
+	// worker that takes that format. With none connected, one the router
+	// could convert runs converted and drops the body; one it could not is
+	// refused here with what it could not convert.
+	if req.Native != nil {
+		takes := h.Native != nil && h.Native.ModelTakesNative(req.Model, aliases, req.Native.Format)
+		switch {
+		case takes:
+		case req.Native.Required:
+			apiLogger().Warn("api: request needs a native worker", "model", req.Model, "reason", req.Native.Reason, "ip", clientIP(r))
+			badRequest(w, req.Native.Reason+" (no worker for this model takes "+req.Native.Format+" requests as sent)")
+			return
+		default:
+			req.Native = nil
 		}
 	}
 
@@ -702,6 +726,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	case "openai-responses":
 		responsesStreamer = translate.NewResponsesStreamer(req.ID, req.Model)
 	}
+	nativeStream := false
 	streamError := func(message string) {
 		h.writeStreamError(w, flusher, req, responsesStreamer, message)
 	}
@@ -776,6 +801,26 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				h.recordStats(req, nil, servedModel)
 				streamError(chunk.Error)
 				return
+			}
+			// A worker that served the caller's own body sends the upstream's
+			// events, which go out as they are: they carry what the router's
+			// conversion would lose (thinking signatures, server tool
+			// results, citations). The streamer stays in charge if it has
+			// already begun, so the two never mix in one response.
+			if req.SourceFmt == "anthropic" && chunk.Native != "" && !anthropicStreamer.Started() {
+				nativeStream = true
+			}
+			if nativeStream {
+				if chunk.Native != "" {
+					writeSSE(w, chunk.Native)
+					flusher.Flush()
+				}
+				if chunk.Done {
+					logRequestDone(req, chunk.Usage, firstTokenAt, true, chunk.FinishReason, servedModel)
+					h.recordStats(req, chunk.Usage, servedModel)
+					return
+				}
+				continue
 			}
 			switch req.SourceFmt {
 			case "anthropic":
@@ -873,6 +918,9 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 
 	var sb, reasoning strings.Builder
 	var toolCalls translate.ToolCalls
+	// The upstream's own response, when a worker served the caller's body
+	// natively; it goes back as it is.
+	var nativeBody json.RawMessage
 	var usage *types.UsageInfo
 	finishReason := "stop"
 	// See streamResponse: the concrete model behind req.Model, per attempt.
@@ -903,6 +951,9 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			sb.WriteString(chunk.Delta)
 			reasoning.WriteString(chunk.ReasoningDelta)
 			toolCalls.Add(chunk.ToolCallsDelta)
+			if len(chunk.NativeBody) > 0 {
+				nativeBody = chunk.NativeBody
+			}
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, time.Time{}, false, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
@@ -915,6 +966,13 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				}
 				if chunk.Usage != nil {
 					usage = chunk.Usage
+				}
+				if req.SourceFmt == "anthropic" && len(nativeBody) > 0 {
+					h.recordStats(req, usage, servedModel)
+					logRequestDone(req, usage, time.Time{}, false, finishReason, servedModel)
+					w.Header().Set("Content-Type", "application/json")
+					w.Write(nativeBody)
+					return
 				}
 				h.writeBatch(w, req, sb.String(), reasoning.String(), finishReason, toolCalls.JSON(), usage, servedModel)
 				return
@@ -937,6 +995,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				sb.Reset()
 				reasoning.Reset()
 				toolCalls.Reset()
+				nativeBody = nil
 				usage = nil
 				finishReason = "stop"
 				servedModel = ""
@@ -1057,9 +1116,25 @@ func (h *Handler) OpenAI() http.HandlerFunc {
 func (h *Handler) Anthropic() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		withAnthropicErrors(w, func(w http.ResponseWriter) {
-			h.enqueue(w, r, translate.AnthropicInbound)
+			h.enqueue(w, r, func(body []byte) (*types.InferenceRequest, error) {
+				return translate.AnthropicInboundNative(body, anthropicBeta(r))
+			})
 		})
 	}
+}
+
+// anthropicBeta returns the caller's anthropic-beta header values, which may
+// be repeated or comma-separated.
+func anthropicBeta(r *http.Request) []string {
+	var out []string
+	for _, v := range r.Header.Values("anthropic-beta") {
+		for _, b := range strings.Split(v, ",") {
+			if b = strings.TrimSpace(b); b != "" {
+				out = append(out, b)
+			}
+		}
+	}
+	return out
 }
 
 // AnthropicCountTokens serves POST /v1/messages/count_tokens. The answer is
@@ -1090,7 +1165,7 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "request body too large or unreadable")
 		return
 	}
-	req, err := translate.AnthropicInbound(body)
+	req, err := translate.AnthropicInboundNative(body, nil)
 	if err != nil {
 		badRequest(w, err.Error())
 		return
@@ -1118,6 +1193,11 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	wordCount, _ := analyzeMessages(req)
 	tokens := types.EstimateTokens(wordCount, 0) + len(req.Tools)/4
+	if req.Native.Required {
+		// Nothing was converted to count words in; fall back to the body's
+		// size at about four bytes a token.
+		tokens = len(body) / 4
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]int{"input_tokens": tokens})
 }

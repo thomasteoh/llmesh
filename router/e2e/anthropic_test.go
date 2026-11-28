@@ -60,9 +60,14 @@ func TestE2E_AnthropicCountTokens(t *testing.T) {
 	if status, _ := postAnthropic(t, s.URL, "/v1/messages/count_tokens", body, nil); status != http.StatusUnauthorized {
 		t.Errorf("no key: status %d, want 401", status)
 	}
-	if status, _ := postAnthropic(t, s.URL, "/v1/messages/count_tokens", `{"messages":[{"role":"user","content":[{"type":"document"}]}]}`,
+	// A body the router cannot convert is still counted, by its size.
+	if status, b := postAnthropic(t, s.URL, "/v1/messages/count_tokens", `{"model":"any","messages":[{"role":"user","content":[{"type":"document"}]}]}`,
+		map[string]string{"x-api-key": s.APIKey}); status != http.StatusOK || !strings.Contains(string(b), "input_tokens") {
+		t.Errorf("unconvertible body: %d %s, want an estimate", status, b)
+	}
+	if status, _ := postAnthropic(t, s.URL, "/v1/messages/count_tokens", `not json`,
 		map[string]string{"x-api-key": s.APIKey}); status != http.StatusBadRequest {
-		t.Errorf("unconvertible body: status %d, want 400", status)
+		t.Errorf("malformed body: status %d, want 400", status)
 	}
 }
 

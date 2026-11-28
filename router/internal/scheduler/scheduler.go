@@ -393,6 +393,13 @@ func (s *Scheduler) drainQueue() {
 					continue
 				}
 			}
+			// A request the router could not convert can only go to a model
+			// that takes the caller's format verbatim.
+			if req.Native != nil && req.Native.Required && !req.TakesNative(c.ModelNative[resolved]) {
+				s.log.Debug("scheduler: skipping client — model does not take the native format",
+					"client_id", c.ID, "model", resolved, "format", req.Native.Format)
+				continue
+			}
 			// Compare using the locally-tracked in-flight count, not the
 			// snapshot's stale value, so load-spreading stays accurate.
 			cc := c
@@ -465,7 +472,7 @@ func (s *Scheduler) drainQueue() {
 			s.log.Warn("scheduler: client disconnected during dispatch, re-queued", "client_id", best.client.ID, "request_id", req.ID)
 			return
 		}
-		job := types.JobMsg{Type: "job", Request: req.ForWorker()}
+		job := types.JobMsg{Type: "job", Request: req.ForWorker().ForModel(best.client.ModelNative[best.resolved])}
 		if !s.hub.SendToClient(best.client.ID, job) {
 			// The job never reached the client, so undo the tracking as well —
 			// otherwise it lingers as a phantom in-flight job until its lease expires.
