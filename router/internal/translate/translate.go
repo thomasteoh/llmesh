@@ -176,7 +176,7 @@ func openAIUsage(u *types.UsageInfo) map[string]any {
 // cache_creation input-token counts only when the backend reported them.
 func anthropicUsage(u *types.UsageInfo) map[string]any {
 	m := map[string]any{
-		"input_tokens":  u.PromptTokens,
+		"input_tokens":  anthropicInputTokens(u),
 		"output_tokens": u.CompletionTokens,
 	}
 	if u.CacheReadTokens > 0 {
@@ -186,6 +186,14 @@ func anthropicUsage(u *types.UsageInfo) map[string]any {
 		m["cache_creation_input_tokens"] = u.CacheCreationTokens
 	}
 	return m
+}
+
+// anthropicInputTokens is the prompt tokens neither read from nor written to
+// the cache. Anthropic counts the three apart and clients add them up, while
+// PromptTokens includes the cached ones, so reporting it whole would count
+// them twice.
+func anthropicInputTokens(u *types.UsageInfo) int {
+	return max(u.PromptTokens-u.CacheReadTokens-u.CacheCreationTokens, 0)
 }
 
 // OpenAISSEDone returns the terminal SSE line for OpenAI streaming.
@@ -203,8 +211,12 @@ func OpenAISSEError(message string) string {
 }
 
 // OpenAIFullResponse assembles a complete (non-streaming) OpenAI chat response.
-func OpenAIFullResponse(requestID, model, content, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo) map[string]any {
+// reasoning goes in reasoning_content, as it does in the streamed deltas.
+func OpenAIFullResponse(requestID, model, content, reasoning, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo) map[string]any {
 	message := map[string]any{"role": "assistant", "content": content}
+	if reasoning != "" {
+		message["reasoning_content"] = reasoning
+	}
 	if len(toolCalls) > 0 {
 		message["tool_calls"] = toolCalls
 	}
@@ -392,11 +404,14 @@ func (s *AnthropicStreamer) Done(finishReason string, usage *types.UsageInfo) []
 		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
 	}
 	if usage != nil {
-		// Anthropic streaming carries output_tokens in message_delta (input and
-		// cache counts belong in message_start, which this streamer does not
-		// emit). Keep output_tokens as before and surface cache counts here as a
-		// best-effort extra when the backend reported them.
-		u := map[string]any{"output_tokens": usage.CompletionTokens}
+		// The prompt size is only known once the worker reports usage at the
+		// end, after message_start has gone out with zeros, so it goes here.
+		// The API puts cumulative input_tokens in message_delta too, and
+		// Claude Code reads it to track how full the context window is.
+		u := map[string]any{
+			"input_tokens":  anthropicInputTokens(usage),
+			"output_tokens": usage.CompletionTokens,
+		}
 		if usage.CacheReadTokens > 0 {
 			u["cache_read_input_tokens"] = usage.CacheReadTokens
 		}
@@ -421,8 +436,14 @@ func AnthropicErrorEvent(message string) string {
 
 // AnthropicFullResponse assembles a complete non-streaming Anthropic response,
 // including tool_use content blocks, mapped stop_reason, and usage.
-func AnthropicFullResponse(requestID, model, content, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo) map[string]any {
+func AnthropicFullResponse(requestID, model, content, reasoning, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo) map[string]any {
 	content2 := make([]map[string]any, 0, 1)
+	if reasoning != "" {
+		// Thinking comes first, as in the streamed form. The signature field
+		// is required by the SDK types; it is empty because no backend here
+		// signs its reasoning.
+		content2 = append(content2, map[string]any{"type": "thinking", "thinking": reasoning, "signature": ""})
+	}
 	if content != "" {
 		content2 = append(content2, map[string]any{"type": "text", "text": content})
 	}

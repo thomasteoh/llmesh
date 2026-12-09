@@ -362,10 +362,13 @@ func reasoningItem(id, text string) map[string]any {
 }
 
 // OpenAIResponsesFullResponse assembles a complete non-streaming Responses API
-// response, with a message item for the text and a function_call item per
-// tool call.
-func OpenAIResponsesFullResponse(requestID, model, content, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo) map[string]any {
+// response: a reasoning item when there was reasoning, a message item for the
+// text, and a function_call item per tool call.
+func OpenAIResponsesFullResponse(requestID, model, content, reasoning, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo) map[string]any {
 	var output []map[string]any
+	if reasoning != "" {
+		output = append(output, reasoningItem("rs_"+requestID, reasoning))
+	}
 	calls := parseOpenAIToolCalls(toolCalls)
 	if content != "" || len(calls) == 0 {
 		output = append(output, messageItem("msg_"+requestID, content))

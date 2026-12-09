@@ -367,9 +367,48 @@ func TestResponsesStreamer_IncompleteAndFailed(t *testing.T) {
 
 func TestOpenAIResponsesFullResponse_FunctionCalls(t *testing.T) {
 	calls := json.RawMessage(`[{"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]`)
-	resp := OpenAIResponsesFullResponse("r", "m", "", "tool_calls", calls, nil)
+	resp := OpenAIResponsesFullResponse("r", "m", "", "", "tool_calls", calls, nil)
 	out := resp["output"].([]map[string]any)
 	if len(out) != 1 || out[0]["type"] != "function_call" || out[0]["call_id"] != "c1" {
 		t.Errorf("output = %v", out)
+	}
+}
+
+func TestFullResponses_CarryReasoning(t *testing.T) {
+	msg := OpenAIFullResponse("r", "m", "42", "thought", "stop", nil, nil)["choices"].([]map[string]any)[0]["message"].(map[string]any)
+	if msg["reasoning_content"] != "thought" {
+		t.Errorf("openai message = %v", msg)
+	}
+	blocks := AnthropicFullResponse("r", "m", "42", "thought", "stop", nil, nil)["content"].([]map[string]any)
+	if len(blocks) != 2 || blocks[0]["type"] != "thinking" || blocks[0]["thinking"] != "thought" || blocks[1]["text"] != "42" {
+		t.Errorf("anthropic content = %v", blocks)
+	}
+	out := OpenAIResponsesFullResponse("r", "m", "42", "thought", "stop", nil, nil)["output"].([]map[string]any)
+	if len(out) != 2 || out[0]["type"] != "reasoning" || out[1]["type"] != "message" {
+		t.Errorf("responses output = %v", out)
+	}
+	// No reasoning, no extra field or item.
+	if _, ok := OpenAIFullResponse("r", "m", "42", "", "stop", nil, nil)["choices"].([]map[string]any)[0]["message"].(map[string]any)["reasoning_content"]; ok {
+		t.Error("empty reasoning_content emitted")
+	}
+}
+
+func TestAnthropicUsage_InputExcludesCachedTokens(t *testing.T) {
+	u := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 5, CacheReadTokens: 70, CacheCreationTokens: 20}
+	full := AnthropicFullResponse("r", "m", "x", "", "stop", nil, u)["usage"].(map[string]any)
+	if full["input_tokens"] != 10 || full["cache_read_input_tokens"] != 70 || full["cache_creation_input_tokens"] != 20 {
+		t.Errorf("full usage = %v", full)
+	}
+	s := NewAnthropicStreamer("r", "m")
+	var delta map[string]any
+	for _, e := range s.Done("stop", u) {
+		if name, p := parseSSE(t, e); name == "message_delta" {
+			delta = p["usage"].(map[string]any)
+		}
+	}
+	// Streaming callers learn the prompt size here: message_start went out
+	// before the worker reported it.
+	if delta["input_tokens"] != float64(10) || delta["output_tokens"] != float64(5) {
+		t.Errorf("message_delta usage = %v", delta)
 	}
 }

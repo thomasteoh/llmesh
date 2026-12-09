@@ -19,6 +19,16 @@ func ExtractBearer(r *http.Request) string {
 	return strings.TrimPrefix(h, "Bearer ")
 }
 
+// ExtractAPIKey returns the caller's API key: the Bearer token, or failing
+// that the x-api-key header, which is how Anthropic clients send it (Claude
+// Code with ANTHROPIC_API_KEY, curl examples from Anthropic's docs).
+func ExtractAPIKey(r *http.Request) string {
+	if k := ExtractBearer(r); k != "" {
+		return k
+	}
+	return strings.TrimSpace(r.Header.Get("x-api-key"))
+}
+
 func unauthorised(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
@@ -63,4 +73,11 @@ func internalError(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusInternalServerError)
 	fmt.Fprintln(w, `{"error":{"message":"internal error","type":"server_error"}}`)
+}
+
+func badRequest(w http.ResponseWriter, msg string) {
+	b, _ := json.Marshal(msg)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	fmt.Fprintf(w, `{"error":{"message":%s,"type":"invalid_request_error"}}`+"\n", b)
 }

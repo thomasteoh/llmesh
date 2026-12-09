@@ -253,7 +253,7 @@ func TestAnthropicStreamer_ToolUse(t *testing.T) {
 }
 
 func TestAnthropicFullResponse_StopReasonAndUsage(t *testing.T) {
-	resp := AnthropicFullResponse("req-1", "claude-x", "hi", "length", nil, &types.UsageInfo{PromptTokens: 3, CompletionTokens: 4})
+	resp := AnthropicFullResponse("req-1", "claude-x", "hi", "", "length", nil, &types.UsageInfo{PromptTokens: 3, CompletionTokens: 4})
 	if resp["stop_reason"] != "max_tokens" {
 		t.Errorf("stop_reason = %v, want max_tokens", resp["stop_reason"])
 	}
@@ -351,7 +351,7 @@ func jsonEqual(a, b any) bool {
 func TestUsageCacheSurfacing(t *testing.T) {
 	t.Run("openai full response nests cached_tokens", func(t *testing.T) {
 		usage := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CacheReadTokens: 80}
-		resp := OpenAIFullResponse("req-1", "m", "hi", "stop", nil, usage)
+		resp := OpenAIFullResponse("req-1", "m", "hi", "", "stop", nil, usage)
 		u := resp["usage"].(map[string]any)
 		details, ok := u["prompt_tokens_details"].(map[string]any)
 		if !ok {
@@ -364,7 +364,7 @@ func TestUsageCacheSurfacing(t *testing.T) {
 
 	t.Run("openai omits details when no cache", func(t *testing.T) {
 		usage := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}
-		resp := OpenAIFullResponse("req-1", "m", "hi", "stop", nil, usage)
+		resp := OpenAIFullResponse("req-1", "m", "hi", "", "stop", nil, usage)
 		u := resp["usage"].(map[string]any)
 		if _, ok := u["prompt_tokens_details"]; ok {
 			t.Errorf("prompt_tokens_details should be absent, got: %v", u)
@@ -383,7 +383,7 @@ func TestUsageCacheSurfacing(t *testing.T) {
 
 	t.Run("anthropic full response surfaces cache fields", func(t *testing.T) {
 		usage := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 20, CacheReadTokens: 60, CacheCreationTokens: 40}
-		resp := AnthropicFullResponse("req-1", "m", "hi", "stop", nil, usage)
+		resp := AnthropicFullResponse("req-1", "m", "hi", "", "stop", nil, usage)
 		u := resp["usage"].(map[string]any)
 		if u["cache_read_input_tokens"] != 60 {
 			t.Errorf("cache_read_input_tokens = %v, want 60", u["cache_read_input_tokens"])
@@ -395,7 +395,7 @@ func TestUsageCacheSurfacing(t *testing.T) {
 
 	t.Run("anthropic omits cache fields when none", func(t *testing.T) {
 		usage := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 20}
-		resp := AnthropicFullResponse("req-1", "m", "hi", "stop", nil, usage)
+		resp := AnthropicFullResponse("req-1", "m", "hi", "", "stop", nil, usage)
 		u := resp["usage"].(map[string]any)
 		if _, ok := u["cache_read_input_tokens"]; ok {
 			t.Errorf("cache_read_input_tokens should be absent, got: %v", u)
@@ -407,7 +407,7 @@ func TestUsageCacheSurfacing(t *testing.T) {
 
 	t.Run("responses full response nests cached_tokens", func(t *testing.T) {
 		usage := &types.UsageInfo{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CacheReadTokens: 90}
-		resp := OpenAIResponsesFullResponse("req-1", "m", "hi", "stop", nil, usage)
+		resp := OpenAIResponsesFullResponse("req-1", "m", "hi", "", "stop", nil, usage)
 		u := resp["usage"].(map[string]any)
 		details, ok := u["input_tokens_details"].(map[string]any)
 		if !ok || details["cached_tokens"] != 90 {
@@ -427,9 +427,9 @@ func TestUsageRendering_DoesNotLeakBackendTimings(t *testing.T) {
 	}
 
 	responses := map[string]any{
-		"openai":           OpenAIFullResponse("id", "m", "hi", "stop", nil, usage),
-		"anthropic":        AnthropicFullResponse("id", "m", "hi", "stop", nil, usage),
-		"openai-responses": OpenAIResponsesFullResponse("id", "m", "hi", "stop", nil, usage),
+		"openai":           OpenAIFullResponse("id", "m", "hi", "", "stop", nil, usage),
+		"anthropic":        AnthropicFullResponse("id", "m", "hi", "", "stop", nil, usage),
+		"openai-responses": OpenAIResponsesFullResponse("id", "m", "hi", "", "stop", nil, usage),
 	}
 	for name, resp := range responses {
 		b, err := json.Marshal(resp)

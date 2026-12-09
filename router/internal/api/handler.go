@@ -300,7 +300,7 @@ func (h *Handler) enqueue(
 	r *http.Request,
 	inbound func([]byte) (*types.InferenceRequest, error),
 ) {
-	key := ExtractBearer(r)
+	key := ExtractAPIKey(r)
 	if key == "" || !h.Keys.ValidAPIKey(key) {
 		apiLogger().Error("api: unauthorized", "ip", clientIP(r), "key_prefix", maskKey(key), "path", r.URL.Path)
 		unauthorised(w)
@@ -350,7 +350,7 @@ func (h *Handler) enqueue(
 		b, _ := json.Marshal(err.Error())
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprintf(w, `{"error":{"message":%s}}`+"\n", b)
+		fmt.Fprintf(w, `{"error":{"message":%s,"type":"invalid_request_error"}}`+"\n", b)
 		return
 	}
 
@@ -871,7 +871,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 	timeout := time.NewTimer(batch)
 	defer timeout.Stop()
 
-	var sb strings.Builder
+	var sb, reasoning strings.Builder
 	var toolCalls translate.ToolCalls
 	var usage *types.UsageInfo
 	finishReason := "stop"
@@ -901,6 +901,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			// handleBatch both send. Finalising first dropped that content and
 			// returned an empty message with a full token count.
 			sb.WriteString(chunk.Delta)
+			reasoning.WriteString(chunk.ReasoningDelta)
 			toolCalls.Add(chunk.ToolCallsDelta)
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, time.Time{}, false, "error", servedModel)
@@ -915,7 +916,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				if chunk.Usage != nil {
 					usage = chunk.Usage
 				}
-				h.writeBatch(w, req, sb.String(), finishReason, toolCalls.JSON(), usage, servedModel)
+				h.writeBatch(w, req, sb.String(), reasoning.String(), finishReason, toolCalls.JSON(), usage, servedModel)
 				return
 			}
 		case <-timeout.C:
@@ -934,6 +935,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 					}
 				}
 				sb.Reset()
+				reasoning.Reset()
 				toolCalls.Reset()
 				usage = nil
 				finishReason = "stop"
@@ -964,18 +966,18 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 	}
 }
 
-func (h *Handler) writeBatch(w http.ResponseWriter, req *types.InferenceRequest, content, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo, served string) {
+func (h *Handler) writeBatch(w http.ResponseWriter, req *types.InferenceRequest, content, reasoning, finishReason string, toolCalls json.RawMessage, usage *types.UsageInfo, served string) {
 	h.recordStats(req, usage, served)
 	logRequestDone(req, usage, time.Time{}, false, finishReason, served)
 	w.Header().Set("Content-Type", "application/json")
 	var resp map[string]any
 	switch req.SourceFmt {
 	case "anthropic":
-		resp = translate.AnthropicFullResponse(req.ID, req.Model, content, finishReason, toolCalls, usage)
+		resp = translate.AnthropicFullResponse(req.ID, req.Model, content, reasoning, finishReason, toolCalls, usage)
 	case "openai-responses":
-		resp = translate.OpenAIResponsesFullResponse(req.ID, req.Model, content, finishReason, toolCalls, usage)
+		resp = translate.OpenAIResponsesFullResponse(req.ID, req.Model, content, reasoning, finishReason, toolCalls, usage)
 	default:
-		resp = translate.OpenAIFullResponse(req.ID, req.Model, content, finishReason, toolCalls, usage)
+		resp = translate.OpenAIFullResponse(req.ID, req.Model, content, reasoning, finishReason, toolCalls, usage)
 	}
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		apiLogger().Error("api: encode response", "error", err)
@@ -1058,6 +1060,62 @@ func (h *Handler) Anthropic() http.HandlerFunc {
 	}
 }
 
+// AnthropicCountTokens serves POST /v1/messages/count_tokens. The answer is
+// the router's own estimate, the one it checks context limits with, not a
+// tokenizer count: the request names a model, but no worker is asked, so
+// the figure is for sizing a conversation, not for billing. Tool definitions
+// are counted at about four bytes a token.
+func (h *Handler) AnthropicCountTokens() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		key := ExtractAPIKey(r)
+		if key == "" || !h.Keys.ValidAPIKey(key) {
+			unauthorised(w)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBytes())
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			badRequest(w, "request body too large or unreadable")
+			return
+		}
+		req, err := translate.AnthropicInbound(body)
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		// Counting is part of the messages API, so a key scoped away from
+		// /v1/messages, or from this model, may not count either.
+		if h.Access != nil {
+			var aliases map[string][]string
+			if h.Aliases != nil {
+				aliases = h.Aliases.AliasMap()
+			}
+			candidates := h.modelCandidates(req.Model, aliases)
+			if len(candidates) == 0 {
+				// No worker serves it right now. Counting needs none, so
+				// judge the name as asked rather than refuse outright.
+				candidates = []string{req.Model}
+			}
+			if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
+				b, _ := json.Marshal(fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprintf(w, `{"error":{"message":%s,"type":"permission_error"}}`+"\n", b)
+				return
+			}
+		}
+		wordCount, _ := analyzeMessages(req)
+		tokens := types.EstimateTokens(wordCount, 0) + len(req.Tools)/4
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]int{"input_tokens": tokens})
+	}
+}
+
 func (h *Handler) Responses() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		h.enqueue(w, r, translate.ResponsesInbound)
@@ -1068,7 +1126,7 @@ func (h *Handler) Responses() http.HandlerFunc {
 // Includes real models (with context_window) plus aliases as additional entries.
 func (h *Handler) ModelList() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := ExtractBearer(r)
+		key := ExtractAPIKey(r)
 		if key == "" || !h.Keys.ValidAPIKey(key) {
 			unauthorised(w)
 			return
@@ -1153,7 +1211,7 @@ func (h *Handler) ModelList() http.HandlerFunc {
 // model are included so callers know every name that reaches that capacity.
 func (h *Handler) ModelSlots() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := ExtractBearer(r)
+		key := ExtractAPIKey(r)
 		if key == "" || !h.Keys.ValidAPIKey(key) {
 			unauthorised(w)
 			return
