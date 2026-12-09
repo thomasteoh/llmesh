@@ -146,7 +146,7 @@ cp router/config.yaml.example router/config.yaml
 Edit `router/config.yaml`:
 
 ```yaml
-name: "llmesh"              # brand name shown on landing page and admin UI
+name: "llmesh"              # brand name shown in the portal
 host: "llmesh.example.com"  # public hostname (used in admin UI client setup instructions)
 server:
   port: 53002
@@ -154,7 +154,7 @@ server:
 
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `name` | No | `llmesh` | Brand name shown on the landing page |
+| `name` | No | `llmesh` | Brand name shown in the portal |
 | `host` | No | auto-detected | Public hostname shown in the portal and written into generated client configs. Optional: when unset it is auto-detected from the request, and an admin can override it in the portal (Settings → General). |
 | `server.port` | No | `53002` | Port the router listens on |
 | `server.max_request_mb` | No | `8` | Max inbound request body size in MiB. Raise to accept multimodal requests (base64 images/audio); clamped to 15 so a body that clears ingress still fits the client WebSocket frame limit. |
@@ -169,7 +169,7 @@ The state database (admin users, API keys, client tokens, aliases, sign-in setti
 
 **First-run setup**
 
-Navigate to `http://[HOST]:[PORT]/portal`. On first run you are redirected to the setup wizard to create the initial admin account. All credentials are managed via this UI — there are no credentials in `config.yaml`.
+Navigate to `http://[HOST]:[PORT]/` (the root redirects to the portal at `/portal`). On first run you are redirected to the setup wizard to create the initial admin account. All credentials are managed via this UI — there are no credentials in `config.yaml`.
 
 From the admin dashboard you can:
 - **Clients** → Create client tokens (needed to configure each `llmesh-client` or `llmesh-shim`); also shows your worker connection URL and manages model aliases
@@ -563,6 +563,14 @@ Docker images are published to the GitHub Container Registry on every GitHub rel
 ghcr.io/thomasteoh/llmesh:<version>
 ```
 
+The package is public, so pulling needs no login or token:
+
+```bash
+podman pull ghcr.io/thomasteoh/llmesh:latest    # or: docker pull
+```
+
+Publishing needs no personal token either. The `Release` workflow (`.github/workflows/release.yml`) runs when a GitHub release is published, signs in to `ghcr.io` with the workflow's built-in `GITHUB_TOKEN` (`packages: write`), and pushes a multi-arch image (`linux/amd64`, `linux/arm64`). Revoking or clearing a personal access token does not affect either path. If the workflow ever fails to push with a permission error, check that the package's **Manage Actions access** on GitHub still grants this repository write access.
+
 Tags generated per release:
 
 | Tag | Example | Description |
@@ -594,7 +602,8 @@ Replace `[HOST]` and `[PORT]` with your router's address (port default: `53002`)
 | `GET /v1/models/slots` | llmesh-specific: models the key can currently get a slot on, with available slot counts |
 | `GET /health` | Health check, with per-model activity and throughput (no auth) |
 | `GET /metrics` | Prometheus metrics, including inference speed percentiles (no auth) |
-| `GET /portal` | Admin dashboard |
+| `GET /` | Redirects to the portal |
+| `GET /portal` | Portal: sign-in, then the admin dashboard |
 
 All `/v1/*` endpoints require `Authorization: Bearer <api-key>`.
 

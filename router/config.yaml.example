@@ -1,4 +1,4 @@
-name: "llmesh"              # brand name shown on landing page and admin UI
+name: "llmesh"              # brand name shown in the portal
 host: "llmesh.example.com"  # public hostname used in client setup instructions. Optional:
                             # if omitted it is auto-detected from the request, and an admin
                             # can override it in the portal (Settings → General).
