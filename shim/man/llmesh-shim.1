@@ -164,6 +164,24 @@ Token or key value.
 Supports
 .I ${VAR}
 syntax; the value is expanded from the environment at startup.
+.TP
+.B native
+.RI ( format=anthropic
+only; default false.)
+Send requests from Anthropic-format callers to the upstream exactly as the
+caller sent them, with only
+.B model
+and
+.B stream
+set by the router, along with the caller's
+.B anthropic-beta
+header, and return the upstream's response unchanged.
+This keeps what converting through the router's chat format loses:
+.BR cache_control ,
+thinking signatures, document blocks, server tools and citations.
+It also lets callers use server tools such as web search, which the upstream
+bills to this shim's key.
+Requests in other formats are converted as usual.
 .SS Command Adapter Backend (\fItype: command\fR)
 Runs an arbitrary shell command for each inference request.
 The shim writes a JSON-encoded

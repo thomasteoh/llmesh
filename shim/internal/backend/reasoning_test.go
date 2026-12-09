@@ -53,7 +53,7 @@ func TestReadOpenAIStream_ForwardsReasoningContent(t *testing.T) {
 
 // Anthropic extended thinking arrives as thinking_delta events.
 func TestReadAnthropicStream_ForwardsThinkingDelta(t *testing.T) {
-	got := streamChunks(t, readAnthropicStream, strings.Join([]string{
+	got := streamChunks(t, func(r io.Reader, fn ChunkFunc) error { return readAnthropicStream(r, false, fn) }, strings.Join([]string{
 		`event: content_block_delta`,
 		`data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"step one"}}`,
 		``,

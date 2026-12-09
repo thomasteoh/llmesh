@@ -29,9 +29,10 @@ func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) 
 	var endpoint string
 	var err error
 
+	native := sendsNative(spec, req)
 	switch spec.Format {
 	case "anthropic":
-		body, err = buildAnthropicBody(req, false)
+		body, err = anthropicRequestBody(spec, req, false)
 		endpoint = joinURL(spec.URL, "/v1/messages")
 	default: // "openai"
 		body, err = buildOpenAIBody(req, false)
@@ -47,6 +48,7 @@ func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) 
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyAuth(httpReq, spec)
+	setBeta(httpReq, req, native)
 
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
@@ -64,7 +66,11 @@ func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) 
 
 	switch spec.Format {
 	case "anthropic":
-		return parseAnthropicBatch(out)
+		res, err := parseAnthropicBatch(out)
+		if err == nil && native {
+			res.Native = out
+		}
+		return res, err
 	default:
 		return parseOpenAIBatch(out)
 	}
@@ -81,9 +87,10 @@ func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest,
 	var endpoint string
 	var err error
 
+	native := sendsNative(spec, req)
 	switch spec.Format {
 	case "anthropic":
-		body, err = buildAnthropicBody(req, true)
+		body, err = anthropicRequestBody(spec, req, true)
 		endpoint = joinURL(spec.URL, "/v1/messages")
 	default:
 		body, err = buildOpenAIBody(req, true)
@@ -100,6 +107,7 @@ func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest,
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	applyAuth(httpReq, spec)
+	setBeta(httpReq, req, native)
 
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
@@ -114,7 +122,7 @@ func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest,
 
 	switch spec.Format {
 	case "anthropic":
-		return readAnthropicStream(resp.Body, fn)
+		return readAnthropicStream(resp.Body, native, fn)
 	default:
 		return readOpenAIStream(resp.Body, fn)
 	}
@@ -217,7 +225,8 @@ func parseAnthropicBatch(out []byte) (BatchResult, error) {
 			Name     string          `json:"name"`
 			Input    json.RawMessage `json:"input"`
 		} `json:"content"`
-		StopReason string `json:"stop_reason"`
+		StopReason string          `json:"stop_reason"`
+		Usage      *anthropicUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(out, &r); err != nil {
 		return BatchResult{}, fmt.Errorf("parse anthropic response: %w", err)
@@ -234,7 +243,7 @@ func parseAnthropicBatch(out []byte) (BatchResult, error) {
 				args = string(c.Input)
 			}
 			tools = append(tools, newOpenAIToolCall(len(tools), c.ID, c.Name, args))
-		default: // "text"
+		case "text":
 			parts = append(parts, c.Text)
 		}
 	}
@@ -243,12 +252,16 @@ func parseAnthropicBatch(out []byte) (BatchResult, error) {
 	if len(tools) > 0 {
 		toolJSON, _ = json.Marshal(tools)
 	}
-	return BatchResult{
+	res := BatchResult{
 		Content:      strings.Join(parts, ""),
 		Reasoning:    strings.Join(thinking, ""),
 		ToolCalls:    toolJSON,
 		FinishReason: fr,
-	}, nil
+	}
+	if r.Usage != nil {
+		res.Usage = r.Usage.info()
+	}
+	return res, nil
 }
 
 // openAIToolCall is the OpenAI tool_calls array element used to normalise tool
@@ -361,19 +374,36 @@ type anthropicUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 }
 
-func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
+// readAnthropicStream turns an Anthropic event stream into chunks. Tool calls
+// go out as OpenAI-style deltas while they stream: one opening the call with
+// its id and name, then one per input_json_delta. With native set, each chunk
+// also carries the upstream's own events since the previous chunk, so the
+// router can hand an Anthropic caller the stream exactly as sent.
+func readAnthropicStream(body io.Reader, native bool, fn ChunkFunc) error {
 	finishReason := "stop"
 	doneEmitted := false
 	// Anthropic counts uncached, cache-read and cache-written input apart;
 	// UsageInfo's PromptTokens is all three, with the cached parts broken out.
 	var inputTokens, cacheRead, cacheCreation int
 	var usage *types.UsageInfo
-	// Track the currently-open tool_use content block (Anthropic streams tool
-	// calls as content_block_start → input_json_delta* → content_block_stop);
-	// we accumulate and emit an OpenAI-format tool_call when the block closes.
-	toolOpen := false
-	var toolID, toolName, toolArgs string
+	// The open tool_use block, if any, and how many calls came before it.
+	toolOpen, toolSentArgs := false, false
 	toolCount := 0
+	// Upstream events not yet attached to a chunk, in native mode.
+	var raw []string
+	emit := func(c Chunk) {
+		if native && len(raw) > 0 {
+			c.Native = strings.Join(raw, "\n\n")
+			raw = raw[:0]
+		}
+		fn(c)
+	}
+	toolDelta := func(fields, function map[string]any) json.RawMessage {
+		fields["index"] = toolCount
+		fields["function"] = function
+		b, _ := json.Marshal([]map[string]any{fields})
+		return b
+	}
 
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), maxStreamLine)
@@ -405,6 +435,10 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			continue
 		}
+		if native {
+			// The event name is always the payload's type.
+			raw = append(raw, "event: "+ev.Type+"\ndata: "+data)
+		}
 		switch ev.Type {
 		case "message_start":
 			if ev.Message != nil && ev.Message.Usage != nil {
@@ -413,10 +447,10 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 			}
 		case "content_block_start":
 			if ev.ContentBlock != nil && ev.ContentBlock.Type == "tool_use" {
-				toolOpen = true
-				toolID = ev.ContentBlock.ID
-				toolName = ev.ContentBlock.Name
-				toolArgs = ""
+				toolOpen, toolSentArgs = true, false
+				emit(Chunk{FinishReason: finishReason, ToolCalls: toolDelta(
+					map[string]any{"id": ev.ContentBlock.ID, "type": "function"},
+					map[string]any{"name": ev.ContentBlock.Name, "arguments": ""})})
 			}
 		case "content_block_delta":
 			if ev.Delta == nil {
@@ -424,25 +458,28 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 			}
 			switch ev.Delta.Type {
 			case "input_json_delta":
-				toolArgs += ev.Delta.PartialJSON
+				if toolOpen && ev.Delta.PartialJSON != "" {
+					toolSentArgs = true
+					emit(Chunk{FinishReason: finishReason, ToolCalls: toolDelta(
+						map[string]any{}, map[string]any{"arguments": ev.Delta.PartialJSON})})
+				}
 			case "thinking_delta":
 				// An extended-thinking upstream emits these instead of text for
 				// the whole thinking phase; dropping them loses that output and
 				// leaves the router seeing silence from a working backend.
-				fn(Chunk{Reasoning: ev.Delta.Thinking, FinishReason: finishReason})
-			case "signature_delta":
-				// Opaque thinking-block signature; carries no user-visible text.
-			default: // "text_delta"
-				fn(Chunk{Delta: ev.Delta.Text, FinishReason: finishReason})
+				emit(Chunk{Reasoning: ev.Delta.Thinking, FinishReason: finishReason})
+			case "text_delta":
+				emit(Chunk{Delta: ev.Delta.Text, FinishReason: finishReason})
 			}
+			// signature_delta and citations_delta carry nothing to convert;
+			// in native mode they reach the caller with the next chunk.
 		case "content_block_stop":
 			if toolOpen {
-				args := toolArgs
-				if args == "" {
-					args = "{}"
+				if !toolSentArgs {
+					// A call with no input still needs valid JSON arguments.
+					emit(Chunk{FinishReason: finishReason, ToolCalls: toolDelta(
+						map[string]any{}, map[string]any{"arguments": "{}"})})
 				}
-				tc, _ := json.Marshal([]openAIToolCall{newOpenAIToolCall(toolCount, toolID, toolName, args)})
-				fn(Chunk{ToolCalls: tc, FinishReason: finishReason})
 				toolCount++
 				toolOpen = false
 			}
@@ -456,17 +493,11 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 				inputTokens = max(inputTokens, u.InputTokens)
 				cacheRead = max(cacheRead, u.CacheReadInputTokens)
 				cacheCreation = max(cacheCreation, u.CacheCreationInputTokens)
-				prompt := inputTokens + cacheRead + cacheCreation
-				usage = &types.UsageInfo{
-					PromptTokens:        prompt,
-					CompletionTokens:    u.OutputTokens,
-					TotalTokens:         prompt + u.OutputTokens,
-					CacheReadTokens:     cacheRead,
-					CacheCreationTokens: cacheCreation,
-				}
+				usage = (&anthropicUsage{InputTokens: inputTokens, OutputTokens: u.OutputTokens,
+					CacheReadInputTokens: cacheRead, CacheCreationInputTokens: cacheCreation}).info()
 			}
 		case "message_stop":
-			fn(Chunk{FinishReason: finishReason, Done: true, Usage: usage})
+			emit(Chunk{FinishReason: finishReason, Done: true, Usage: usage})
 			doneEmitted = true
 		}
 	}
@@ -479,7 +510,18 @@ func readAnthropicStream(body io.Reader, fn ChunkFunc) error {
 	return nil
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+// info converts Anthropic usage, whose input counts exclude the cached
+// tokens, into UsageInfo, whose PromptTokens includes them.
+func (u *anthropicUsage) info() *types.UsageInfo {
+	prompt := u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+	return &types.UsageInfo{
+		PromptTokens:        prompt,
+		CompletionTokens:    u.OutputTokens,
+		TotalTokens:         prompt + u.OutputTokens,
+		CacheReadTokens:     u.CacheReadInputTokens,
+		CacheCreationTokens: u.CacheCreationInputTokens,
+	}
+}
 
 func applyAuth(req *http.Request, spec *Spec) {
 	if spec.Format == "anthropic" {

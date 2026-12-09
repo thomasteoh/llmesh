@@ -105,7 +105,7 @@ func TestReadAnthropicStream_PrematureEOFIsError(t *testing.T) {
 		`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}`,
 		"", // ends without message_stop
 	}, "\n")
-	err := readAnthropicStream(strings.NewReader(sse), func(Chunk) {})
+	err := readAnthropicStream(strings.NewReader(sse), false, func(Chunk) {})
 	if err == nil {
 		t.Fatal("expected error on stream ending before message_stop")
 	}

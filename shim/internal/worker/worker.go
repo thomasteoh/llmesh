@@ -64,6 +64,8 @@ func handleBatch(ctx context.Context, req *types.InferenceRequest, spec *backend
 		ToolCallsDelta: res.ToolCalls,
 		Done:           true,
 		FinishReason:   res.FinishReason,
+		Usage:          res.Usage,
+		NativeBody:     res.Native,
 	})
 	return nil
 }
@@ -86,6 +88,7 @@ func handleStream(ctx context.Context, req *types.InferenceRequest, spec *backen
 			Done:           c.Done,
 			FinishReason:   c.FinishReason,
 			Usage:          c.Usage,
+			Native:         c.Native,
 		}
 		if sendErr := send(chunk); sendErr != nil {
 			if ctx.Err() == nil {

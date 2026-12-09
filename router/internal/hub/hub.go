@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -99,6 +100,7 @@ type Client struct {
 	ModelContextSizes      map[string]int      // model name → n_ctx in tokens (0 = unknown)
 	ModelContextTrainSizes map[string]int      // model name → n_ctx_train in tokens (0 = unknown)
 	ModelModalities        map[string][]string // model name → advertised input modalities; absent = unknown
+	ModelNative            map[string][]string // model name → API formats it takes verbatim; absent = none
 	MaxConcurrent          int                 // 0 until "register" message received
 	inFlight               atomic.Int32
 	// localBusy is how many slots the worker reports its local API using or
@@ -509,6 +511,8 @@ type inboundMsg struct {
 	Done           bool             `json:"done"`
 	FinishReason   string           `json:"finish_reason"`
 	Usage          *types.UsageInfo `json:"usage"`
+	Native         string           `json:"native"`
+	NativeBody     json.RawMessage  `json:"native_body"`
 	// error
 	Message string `json:"message"`
 	Final   bool   `json:"final"`
@@ -538,6 +542,7 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		client.ModelContextSizes = make(map[string]int)
 		client.ModelContextTrainSizes = make(map[string]int)
 		client.ModelModalities = make(map[string][]string)
+		client.ModelNative = make(map[string][]string)
 		for _, m := range msg.Models {
 			client.Models[m.Name] = true
 			if m.ContextSize > 0 {
@@ -548,6 +553,9 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			}
 			if len(m.Modalities) > 0 {
 				client.ModelModalities[m.Name] = m.Modalities
+			}
+			if len(m.Native) > 0 {
+				client.ModelNative[m.Name] = m.Native
 			}
 		}
 		client.MaxConcurrent = msg.MaxConcurrent
@@ -599,12 +607,23 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		// attempt cannot relabel the live one.
 		if ok && rec.ClientID == client.ID {
 			msg.Model = rec.Req.Model
+			// Upstream events go to the caller unexamined, so they are taken
+			// only from a worker that was sent the caller's own body: one
+			// that got the converted request has no business producing them.
+			if in.Native != "" || len(in.NativeBody) > 0 {
+				h.mu.RLock()
+				native := rec.Req.TakesNative(client.ModelNative[rec.Req.Model])
+				h.mu.RUnlock()
+				if native {
+					msg.Native, msg.NativeBody = in.Native, in.NativeBody
+				}
+			}
 			// Any chunk from the holding client proves the worker is alive, so
 			// it renews the lease — keep-alives included, since those are how a
 			// worker reports progress it has no output token for yet.
 			if rec.live != nil {
 				rec.live.lastActivity.Store(time.Now().UnixNano())
-				if msg.Delta != "" || msg.ReasoningDelta != "" || len(msg.ToolCallsDelta) > 0 || msg.Done {
+				if msg.Delta != "" || msg.ReasoningDelta != "" || len(msg.ToolCallsDelta) > 0 || msg.Native != "" || msg.Done {
 					rec.live.producedOutput.Store(true)
 				}
 			}
@@ -818,6 +837,13 @@ func (h *Hub) AvailableClientList() []ClientSummary {
 				modalities[k] = v
 			}
 		}
+		var native map[string][]string
+		if len(c.ModelNative) > 0 {
+			native = make(map[string][]string, len(c.ModelNative))
+			for k, v := range c.ModelNative {
+				native[k] = v
+			}
+		}
 		out = append(out, ClientSummary{
 			ID:                c.ID,
 			Owner:             c.Owner,
@@ -829,6 +855,7 @@ func (h *Hub) AvailableClientList() []ClientSummary {
 			ModelContextSizes: ctxSizes,
 			OwnerSlots:        ownerSlots,
 			ModelModalities:   modalities,
+			ModelNative:       native,
 		})
 	}
 	return out
@@ -1004,6 +1031,41 @@ func (h *Hub) MaxContextForModel(model string, aliases map[string][]string) int 
 // when every serving client positively lacks a required modality is the request
 // rejected. This keeps pass-through working for backends that never report
 // their capabilities. Returns (true, false) when nothing is required.
+// ModelTakesNative reports whether a connected client serves model, or one
+// of its alias targets, with format taken verbatim. "any" checks every model.
+func (h *Hub) ModelTakesNative(model string, aliases map[string][]string, format string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	takes := func(name string) bool {
+		for _, c := range h.clients {
+			if c.Models == nil {
+				continue
+			}
+			if name == "any" {
+				for m := range c.Models {
+					if slices.Contains(c.ModelNative[m], format) {
+						return true
+					}
+				}
+				continue
+			}
+			if c.Models[name] && slices.Contains(c.ModelNative[name], format) {
+				return true
+			}
+		}
+		return false
+	}
+	if takes(model) {
+		return true
+	}
+	for _, target := range aliases[model] {
+		if takes(target) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Hub) ModelModalityVerdict(model string, aliases map[string][]string, required []string) (anyCompatible, anyUnknown bool) {
 	if len(required) == 0 {
 		return true, false

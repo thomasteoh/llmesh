@@ -161,7 +161,8 @@ client = OpenAI(base_url="https://{{.Host}}/v1", api_key="sk-yourkey")</div>
       <div class="docs-label">Python SDK</div>
       <div class="docs-code">import anthropic
 client = anthropic.Anthropic(base_url="https://{{.Host}}", api_key="sk-yourkey")</div>
-      <p class="docs-p">Requests are converted to the OpenAI chat format the workers run, and answers converted back. Text, images, tools, <mono>tool_use</mono> and <mono>tool_result</mono> blocks all carry over. Earlier turns' <mono>thinking</mono> blocks are dropped, and <mono>cache_control</mono> markers are not forwarded. <mono>thinking</mono> switches the model's reasoning on or off through <mono>chat_template_kwargs.enable_thinking</mono>, which Qwen3-style chat templates read; <mono>budget_tokens</mono> is ignored. Server tools (web search, code execution) and document blocks are rejected with a 400 that names them.</p>
+      <p class="docs-p">Requests are converted to the OpenAI chat format the workers run, and answers converted back. Text, images, tools, <mono>tool_use</mono> and <mono>tool_result</mono> blocks all carry over. Earlier turns' <mono>thinking</mono> blocks are dropped, and <mono>cache_control</mono> markers are not forwarded. <mono>thinking</mono> switches the model's reasoning on or off through <mono>chat_template_kwargs.enable_thinking</mono>, which Qwen3-style chat templates read; <mono>budget_tokens</mono> is ignored. Server tools (web search, code execution) and document blocks are rejected with a 400 that names them, unless the model is served by a shim with <mono>native: true</mono>.</p>
+      <p class="docs-p">A model served by a shim with <mono>native: true</mono> receives your request exactly as sent, and you receive Anthropic's response exactly as it sent it: everything in this section about conversion then does not apply.</p>
       <p class="docs-p"><mono>POST /v1/messages/count_tokens</mono> answers with the router's own estimate (about 4/3 tokens a word), good for sizing a conversation but not an exact tokenizer count.</p>
     </div>
 
@@ -265,6 +266,7 @@ models:
           <tbody>
             <tr><td><mono>url</mono></td><td>yes</td><td>Base URL of the upstream API. Must use <code>http</code> or <code>https</code>.</td></tr>
             <tr><td><mono>format</mono></td><td>yes</td><td><mono>openai</mono> or <mono>anthropic</mono>. Determines the request/response wire format and endpoint path.</td></tr>
+            <tr><td><mono>native</mono></td><td>no</td><td><mono>anthropic</mono> only. Sends requests from Anthropic-format callers through exactly as sent and returns the upstream's response unchanged, keeping prompt caching, thinking signatures, documents and server tools. Server tools such as web search are billed to this shim's key.</td></tr>
             <tr><td><mono>auth_type</mono></td><td>yes</td><td><mono>bearer</mono> (Authorization: Bearer), <mono>header</mono> (custom header), or <mono>none</mono>.</td></tr>
             <tr><td><mono>auth_header</mono></td><td>if bearer/header</td><td>Header name when <mono>auth_type: header</mono> (e.g. <mono>X-API-Key</mono>).</td></tr>
             <tr><td><mono>auth_value</mono></td><td>if bearer/header</td><td>Token or key value. Supports <mono>${VAR}</mono> expansion from environment.</td></tr>

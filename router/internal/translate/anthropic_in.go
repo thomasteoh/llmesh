@@ -77,9 +77,41 @@ type imageURL struct {
 
 // AnthropicInbound converts an Anthropic messages body to an InferenceRequest.
 func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
+	r, req, err := anthropicParse(body)
+	if err != nil {
+		return nil, err
+	}
+	if err := anthropicConvert(r, req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+// AnthropicInboundNative is AnthropicInbound that also keeps the body as sent,
+// for workers that take Anthropic's format verbatim. A body that parses but
+// cannot be converted (a document block, a server tool) is not an error here:
+// it comes back with no messages and Native.Required set, for the router to
+// send to such a worker or refuse with Native.Reason if there is none.
+func AnthropicInboundNative(body []byte, beta []string) (*types.InferenceRequest, error) {
+	r, req, err := anthropicParse(body)
+	if err != nil {
+		return nil, err
+	}
+	req.Native = &types.NativeRequest{Format: types.NativeFormatAnthropic, Body: body, Beta: beta}
+	if err := anthropicConvert(r, req); err != nil {
+		req.Messages, req.Tools, req.ToolChoice, req.Params = nil, nil, nil, nil
+		req.Native.Required = true
+		req.Native.Reason = err.Error()
+	}
+	return req, nil
+}
+
+// anthropicParse decodes body and fills in the settings that need no
+// conversion.
+func anthropicParse(body []byte) (*anthropicRequest, *types.InferenceRequest, error) {
 	var r anthropicRequest
 	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, fmt.Errorf("anthropic parse: %w", err)
+		return nil, nil, fmt.Errorf("anthropic parse: %w", err)
 	}
 	req := &types.InferenceRequest{
 		Model:       r.Model,
@@ -90,6 +122,12 @@ func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
 		Stream:      r.Stream,
 		SourceFmt:   "anthropic",
 	}
+	return &r, req, nil
+}
+
+// anthropicConvert converts what differs between the APIs: the prompt,
+// tools, and the settings that become Params.
+func anthropicConvert(r *anthropicRequest, req *types.InferenceRequest) error {
 	if !isNull(r.TopK) {
 		setParam(&req.Params, "top_k", r.TopK)
 	}
@@ -109,7 +147,7 @@ func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
 	if !isNull(r.System) {
 		system, err := anthropicText(r.System, "system")
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if system != "" {
 			req.Messages = append(req.Messages, types.Message{Role: "system", Content: mustMarshal(system)})
@@ -118,7 +156,7 @@ func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
 	for i, m := range r.Messages {
 		msgs, err := anthropicMessageToOpenAI(m)
 		if err != nil {
-			return nil, fmt.Errorf("messages[%d]: %w", i, err)
+			return fmt.Errorf("messages[%d]: %w", i, err)
 		}
 		req.Messages = append(req.Messages, msgs...)
 	}
@@ -127,7 +165,7 @@ func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
 		tools := make([]map[string]any, 0, len(r.Tools))
 		for _, t := range r.Tools {
 			if t.Type != "" && t.Type != "custom" {
-				return nil, fmt.Errorf("tool %q: server tool type %q is not supported", t.Name, t.Type)
+				return fmt.Errorf("tool %q: server tool type %q is not supported", t.Name, t.Type)
 			}
 			schema := t.InputSchema
 			if isNull(schema) {
@@ -144,14 +182,14 @@ func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
 	if !isNull(r.ToolChoice) {
 		choice, parallel, err := anthropicToolChoice(r.ToolChoice)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		req.ToolChoice = choice
 		if parallel != nil {
 			setParam(&req.Params, "parallel_tool_calls", mustMarshal(*parallel))
 		}
 	}
-	return req, nil
+	return nil
 }
 
 // anthropicMessageToOpenAI converts one Anthropic message. A user message

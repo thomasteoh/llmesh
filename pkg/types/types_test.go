@@ -67,3 +67,23 @@ func TestModalitiesCompatible(t *testing.T) {
 		})
 	}
 }
+
+func TestForModel_SendsOneBody(t *testing.T) {
+	req := types.InferenceRequest{
+		Messages: []types.Message{{Role: "user", Content: json.RawMessage(`"hi"`)}},
+		Tools:    json.RawMessage(`[]`),
+		Params:   map[string]json.RawMessage{"seed": json.RawMessage("1")},
+		Native:   &types.NativeRequest{Format: types.NativeFormatAnthropic, Body: json.RawMessage(`{}`)},
+	}
+	native := req.ForModel([]string{types.NativeFormatAnthropic})
+	if native.Native == nil || native.Messages != nil || native.Tools != nil || native.Params != nil {
+		t.Errorf("native model got %+v; want the native body only", native)
+	}
+	converted := req.ForModel(nil)
+	if converted.Native != nil || len(converted.Messages) != 1 {
+		t.Errorf("converting model got %+v; want the messages only", converted)
+	}
+	if req.Native == nil || len(req.Messages) != 1 {
+		t.Error("ForModel changed the original request")
+	}
+}

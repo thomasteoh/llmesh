@@ -339,6 +339,14 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		// requests differing only there must not share one answer. Map keys
 		// marshal sorted, so the hash does not depend on their order.
 		Params map[string]json.RawMessage `json:"params,omitempty"`
+		// Native is the body as the caller sent it, when attached. A request
+		// the router could not convert has no messages, so without it every
+		// such request would hash alike.
+		Native json.RawMessage `json:"native,omitempty"`
+	}
+	var native json.RawMessage
+	if req.Native != nil {
+		native = req.Native.Body
 	}
 	messages := req.Messages
 	tools := req.Tools
@@ -363,6 +371,7 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		Tools:       tools,
 		ToolChoice:  toolChoice,
 		Params:      req.Params,
+		Native:      native,
 	})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

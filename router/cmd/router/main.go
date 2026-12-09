@@ -144,6 +144,7 @@ func main() {
 		Workers:           h,
 		ContextSizes:      h,
 		Modalities:        h,
+		Native:            h,
 		InFlight:          h,
 		Limits:            adminHandler.State(),
 		Access:            adminHandler.State(),

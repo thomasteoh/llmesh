@@ -281,6 +281,9 @@ func sseEvent(name string, payload any) string {
 	return "event: " + name + "\ndata: " + string(mustMarshal(payload))
 }
 
+// Started reports whether the streamer has written anything.
+func (s *AnthropicStreamer) Started() bool { return s != nil && s.started }
+
 // start returns the message_start event, emitted lazily before the first output.
 func (s *AnthropicStreamer) start() []string {
 	if s.started {
