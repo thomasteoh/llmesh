@@ -33,6 +33,9 @@ type anthropicRequest struct {
 	Stream        bool               `json:"stream"`
 	Tools         []anthropicTool    `json:"tools,omitempty"`
 	ToolChoice    json.RawMessage    `json:"tool_choice,omitempty"`
+	Thinking      *struct {
+		Type string `json:"type"`
+	} `json:"thinking"`
 }
 
 type anthropicTool struct {
@@ -89,6 +92,18 @@ func AnthropicInbound(body []byte) (*types.InferenceRequest, error) {
 	}
 	if !isNull(r.TopK) {
 		setParam(&req.Params, "top_k", r.TopK)
+	}
+	// thinking switches reasoning on or off. llama.cpp passes
+	// chat_template_kwargs to the model's chat template, and enable_thinking
+	// is the switch the Qwen3 family and others read; templates without one
+	// ignore it. budget_tokens has no llama.cpp equivalent and is not sent.
+	if r.Thinking != nil {
+		switch r.Thinking.Type {
+		case "enabled", "adaptive":
+			setParam(&req.Params, "chat_template_kwargs", json.RawMessage(`{"enable_thinking":true}`))
+		case "disabled":
+			setParam(&req.Params, "chat_template_kwargs", json.RawMessage(`{"enable_thinking":false}`))
+		}
 	}
 
 	if !isNull(r.System) {

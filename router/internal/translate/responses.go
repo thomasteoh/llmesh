@@ -391,8 +391,10 @@ func OpenAIResponsesFullResponse(requestID, model, content, reasoning, finishRea
 // then for each output item output_item.added, its deltas and
 // output_item.done, then response.completed (or response.incomplete) carrying
 // the whole response. Every event has a sequence_number. Reasoning becomes a
-// reasoning item streamed as reasoning_text deltas; tool calls are assembled
-// from the worker's deltas and emitted as function_call items at the end.
+// reasoning item streamed as reasoning_text deltas; each tool call becomes a
+// function_call item as soon as its name arrives, its arguments streamed as
+// function_call_arguments deltas. Items never overlap: opening one closes
+// the one before.
 // Used by one request goroutine; needs no synchronisation.
 type ResponsesStreamer struct {
 	id, model string
@@ -405,12 +407,13 @@ type ResponsesStreamer struct {
 	textOpen      bool
 	text          strings.Builder
 	output        []map[string]any
-	tools         ToolCalls
+	tools         toolStream
+	toolIndex     int // output_index of the open function_call item
 }
 
 // NewResponsesStreamer returns a streamer for the given request and model.
 func NewResponsesStreamer(requestID, model string) *ResponsesStreamer {
-	return &ResponsesStreamer{id: requestID, model: model, created: nowUnix()}
+	return &ResponsesStreamer{id: requestID, model: model, created: nowUnix(), tools: newToolStream()}
 }
 
 func (s *ResponsesStreamer) event(name string, payload map[string]any) string {
@@ -437,9 +440,9 @@ func (s *ResponsesStreamer) messageID() string   { return "msg_" + s.id }
 // Delta returns the events for one chunk of streamed output.
 func (s *ResponsesStreamer) Delta(chunk types.ChunkMsg) []string {
 	out := s.start()
-	s.tools.Add(chunk.ToolCallsDelta)
 	if chunk.ReasoningDelta != "" && !s.textOpen {
 		if !s.reasoningOpen {
+			out = append(out, s.toolEvents(s.tools.closeOpen())...)
 			s.reasoningOpen = true
 			out = append(out, s.event("response.output_item.added", map[string]any{
 				"output_index": len(s.output),
@@ -455,10 +458,11 @@ func (s *ResponsesStreamer) Delta(chunk types.ChunkMsg) []string {
 		}))
 	}
 	if chunk.Delta == "" {
-		return out
+		return append(out, s.toolEvents(s.tools.add(chunk.ToolCallsDelta))...)
 	}
 	out = append(out, s.closeReasoning()...)
 	if !s.textOpen {
+		out = append(out, s.toolEvents(s.tools.closeOpen())...)
 		s.textOpen = true
 		out = append(out,
 			s.event("response.output_item.added", map[string]any{
@@ -483,6 +487,40 @@ func (s *ResponsesStreamer) Delta(chunk types.ChunkMsg) []string {
 		"delta":         chunk.Delta,
 		"logprobs":      []any{},
 	}))
+	return append(out, s.toolEvents(s.tools.add(chunk.ToolCallsDelta))...)
+}
+
+func (s *ResponsesStreamer) functionCallID(pos int) string {
+	return fmt.Sprintf("fc_%s_%d", s.id, pos)
+}
+
+func (s *ResponsesStreamer) toolEvents(steps []toolStep) []string {
+	var out []string
+	for _, st := range steps {
+		itemID := s.functionCallID(st.pos)
+		switch st.kind {
+		case 'o':
+			out = append(out, s.closeReasoning()...)
+			out = append(out, s.closeText()...)
+			s.toolIndex = len(s.output)
+			out = append(out, s.event("response.output_item.added", map[string]any{
+				"output_index": s.toolIndex,
+				"item":         functionCallItem(itemID, toolCall{ID: st.call.ID, Name: st.call.Name}, "in_progress"),
+			}))
+		case 'a':
+			out = append(out, s.event("response.function_call_arguments.delta", map[string]any{
+				"item_id": itemID, "output_index": s.toolIndex, "delta": st.args,
+			}))
+		case 'c':
+			item := functionCallItem(itemID, st.call, "completed")
+			out = append(out,
+				s.event("response.function_call_arguments.done", map[string]any{
+					"item_id": itemID, "output_index": s.toolIndex, "arguments": st.call.Args,
+				}),
+				s.event("response.output_item.done", map[string]any{"output_index": s.toolIndex, "item": item}))
+			s.output = append(s.output, item)
+		}
+	}
 	return out
 }
 
@@ -530,25 +568,7 @@ func (s *ResponsesStreamer) Done(finishReason string, usage *types.UsageInfo) []
 	out := s.start()
 	out = append(out, s.closeReasoning()...)
 	out = append(out, s.closeText()...)
-	for i, tc := range s.tools.Calls() {
-		itemID := fmt.Sprintf("fc_%s_%d", s.id, i)
-		idx := len(s.output)
-		out = append(out, s.event("response.output_item.added", map[string]any{
-			"output_index": idx, "item": functionCallItem(itemID, toolCall{ID: tc.ID, Name: tc.Name}, "in_progress"),
-		}))
-		if tc.Args != "" {
-			out = append(out, s.event("response.function_call_arguments.delta", map[string]any{
-				"item_id": itemID, "output_index": idx, "delta": tc.Args,
-			}))
-		}
-		item := functionCallItem(itemID, tc, "completed")
-		out = append(out,
-			s.event("response.function_call_arguments.done", map[string]any{
-				"item_id": itemID, "output_index": idx, "arguments": tc.Args,
-			}),
-			s.event("response.output_item.done", map[string]any{"output_index": idx, "item": item}))
-		s.output = append(s.output, item)
-	}
+	out = append(out, s.toolEvents(s.tools.finish())...)
 	status, incomplete := responsesStatus(finishReason)
 	resp := responseObject(s.id, s.model, s.created, status, s.output)
 	if incomplete != nil {

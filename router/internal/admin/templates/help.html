@@ -161,7 +161,7 @@ client = OpenAI(base_url="https://{{.Host}}/v1", api_key="sk-yourkey")</div>
       <div class="docs-label">Python SDK</div>
       <div class="docs-code">import anthropic
 client = anthropic.Anthropic(base_url="https://{{.Host}}", api_key="sk-yourkey")</div>
-      <p class="docs-p">Requests are converted to the OpenAI chat format the workers run, and answers converted back. Text, images, tools, <mono>tool_use</mono> and <mono>tool_result</mono> blocks all carry over. Earlier turns' <mono>thinking</mono> blocks are dropped, and <mono>cache_control</mono> markers are not forwarded. Server tools (web search, code execution) and document blocks are rejected with a 400 that names them.</p>
+      <p class="docs-p">Requests are converted to the OpenAI chat format the workers run, and answers converted back. Text, images, tools, <mono>tool_use</mono> and <mono>tool_result</mono> blocks all carry over. Earlier turns' <mono>thinking</mono> blocks are dropped, and <mono>cache_control</mono> markers are not forwarded. <mono>thinking</mono> switches the model's reasoning on or off through <mono>chat_template_kwargs.enable_thinking</mono>, which Qwen3-style chat templates read; <mono>budget_tokens</mono> is ignored. Server tools (web search, code execution) and document blocks are rejected with a 400 that names them.</p>
       <p class="docs-p"><mono>POST /v1/messages/count_tokens</mono> answers with the router's own estimate (about 4/3 tokens a word), good for sizing a conversation but not an exact tokenizer count.</p>
     </div>
 
