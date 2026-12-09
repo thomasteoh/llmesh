@@ -23,7 +23,7 @@ type Config struct {
 		// that clears ingress still fits the 16 MiB client WebSocket frame limit.
 		MaxRequestMB int `yaml:"max_request_mb"`
 	} `yaml:"server"`
-	Name     string `yaml:"name"` // brand name shown on landing page
+	Name     string `yaml:"name"` // brand name shown in the portal
 	Host     string `yaml:"host"` // hostname clients use to connect
 	Timeouts struct {
 		// TTFTMinutes is the time allowed from enqueue to first token (covers queue wait +
