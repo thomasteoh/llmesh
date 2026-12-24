@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -89,6 +91,14 @@ type LimitProvider interface {
 	MaxConcurrentFor(key string) int
 }
 
+// BudgetChecker narrows the models a request may use to those its key's budget
+// still allows. When it leaves any out, reason says why, in words fit for the
+// caller, and resets is when that ends, zero if it does not end by itself.
+// Satisfied by *admin.State.
+type BudgetChecker interface {
+	WithinBudget(key string, models []string) (allowed []string, reason string, resets time.Time, err error)
+}
+
 // Enqueuer accepts new inference requests. Satisfied by *queue.Queue.
 type Enqueuer interface {
 	TryPush(req types.InferenceRequest) bool
@@ -124,6 +134,9 @@ type Handler struct {
 	// Access decides model access per key; nil admits every model (tests and
 	// callers that predate access management).
 	Access ModelAuthorizer
+	// Budgets refuses requests from keys that have used up their budget; nil =
+	// no budgets.
+	Budgets BudgetChecker
 	// ModelAttrs are merged, in order, into the attributes policies see for
 	// each candidate model.
 	ModelAttrs []ModelAttrSource
@@ -262,6 +275,16 @@ func (h *Handler) recordStats(req *types.InferenceRequest, usage *types.UsageInf
 	}
 }
 
+// recordDone counts a completed answer by its final chunk, or by estimate when
+// the backend did not say what it used.
+func (h *Handler) recordDone(req *types.InferenceRequest, final types.ChunkMsg, partial partialAnswer) {
+	if final.Usage == nil && final.Error == "" {
+		h.recordPartial(req, partial)
+		return
+	}
+	h.recordStats(req, final.Usage, partial.model)
+}
+
 func (h *Handler) enqueue(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -359,6 +382,27 @@ func (h *Handler) enqueue(
 		if !fl.serves(candidates) {
 			writeError(w, http.StatusServiceUnavailable, "server_error", "", fmt.Sprintf("no worker available for model %q — the targets you may use are offline", req.Model))
 			return
+		}
+	}
+
+	// Budget: like access, it narrows what the request may run on, so an alias
+	// whose paid targets are over budget still reaches its free ones. Only
+	// admission is checked, not a request already accepted.
+	if h.Budgets != nil {
+		allowed, reason, resets, err := h.Budgets.WithinBudget(key, candidates)
+		if err != nil {
+			apiLogger().Error("api: budget check failed", "error", err, "key", maskKey(key))
+			serviceUnavailable(w, "budget could not be checked, try again")
+			return
+		}
+		if len(allowed) < len(candidates) {
+			if !fl.serves(allowed) {
+				apiLogger().Warn("api: over budget", "model", req.Model, "key", maskKey(key), "reason", reason, "ip", clientIP(r))
+				overBudget(w, reason, resets)
+				return
+			}
+			req.AllowedModels = allowed
+			candidates = allowed
 		}
 	}
 
@@ -486,16 +530,16 @@ func (h *Handler) enqueue(
 	// This caller going away must not cancel an answer other callers were
 	// coalesced onto. When followers remain, a pump takes over the stream, and
 	// this handler leaves the request and its cleanup to it.
-	var onDisconnect func() bool
+	var onDisconnect func(partialAnswer) bool
 	if hash != "" {
-		onDisconnect = func() bool {
+		onDisconnect = func(partial partialAnswer) bool {
 			if !h.Dedup.HasSubscribers(hash) {
 				return false
 			}
 			detached = true
 			go func() {
 				defer release()
-				h.pumpForFollowers(req, hash, ch)
+				h.pumpForFollowers(req, hash, ch, partial)
 			}()
 			return true
 		}
@@ -504,7 +548,7 @@ func (h *Handler) enqueue(
 }
 
 // respond writes the answer arriving on ch in the form the caller asked for.
-func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func() bool) {
+func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func(partialAnswer) bool) {
 	if req.Stream {
 		h.streamResponse(w, r, req, ch, dedupHash, onDisconnect)
 	} else {
@@ -517,6 +561,74 @@ func (h *Handler) keyLimitReached(w http.ResponseWriter, r *http.Request, label 
 	writeError(w, http.StatusTooManyRequests, "rate_limit_error", "", "concurrency limit reached for your API key — try again shortly")
 }
 
+// overBudget refuses a request the way OpenAI refuses one over its quota.
+func overBudget(w http.ResponseWriter, reason string, resets time.Time) {
+	if !resets.IsZero() {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(time.Until(resets).Seconds())))))
+	}
+	writeError(w, http.StatusTooManyRequests, "insufficient_quota", "insufficient_quota", "request refused: "+reason)
+}
+
+// partialAnswer estimates what a request used when no usage report says: the
+// caller left before the end, or the backend sent none. Without it, closing the
+// connection just before the last chunk would leave an answer uncounted, and a
+// budget unspent.
+type partialAnswer struct {
+	begun bool
+	bytes int
+	model string // the concrete model, as attributedModel wants it
+}
+
+func (p *partialAnswer) add(c types.ChunkMsg) {
+	p.begun = true
+	n := len(c.Delta) + len(c.ReasoningDelta) + len(c.ToolCallsDelta)
+	if n == 0 {
+		n = len(c.NativeBody)
+	}
+	p.bytes += n
+	if c.Model != "" {
+		p.model = c.Model
+	}
+}
+
+// recordPartial counts what a request that ended early had used by then. One no
+// worker had begun to answer used nothing.
+func (h *Handler) recordPartial(req *types.InferenceRequest, p partialAnswer) {
+	if !p.begun || req.Coalesced {
+		return
+	}
+	usage := &types.UsageInfo{
+		PromptTokens:     types.EstimateTokens(req.WordCount, 0),
+		CompletionTokens: (p.bytes + 3) / 4, // about 4 bytes to a token
+	}
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	h.recordStats(req, usage, p.model)
+}
+
+// recordAbandoned counts a request whose caller has gone, including the chunks
+// that had arrived but not been read, the last one among them if it had.
+func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, ch <-chan types.ChunkMsg) {
+	for {
+		select {
+		case chunk, open := <-ch:
+			if !open {
+				h.recordPartial(req, p)
+				return
+			}
+			if !chunk.Requeued {
+				p.add(chunk)
+			}
+			if chunk.Done {
+				h.recordDone(req, chunk, p)
+				return
+			}
+		default:
+			h.recordPartial(req, p)
+			return
+		}
+	}
+}
+
 // pumpForFollowers finishes a coalesced request whose original caller has gone
 // away, forwarding the remaining chunks to the followers still waiting on it.
 // It owns the request's correlation entry and hash's registry entry from the moment
@@ -525,12 +637,12 @@ func (h *Handler) keyLimitReached(w http.ResponseWriter, r *http.Request, label 
 // Without it, one caller closing its connection would cancel the inference and
 // close every follower's channel without a terminal chunk, so all of them would
 // report a failure for work that was progressing normally.
-func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch <-chan types.ChunkMsg) {
+func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch <-chan types.ChunkMsg, partial partialAnswer) {
 	defer h.Dedup.Unregister(hash)
 	defer h.Correlation.Delete(req.ID)
 
-	// The followers' own handlers count no tokens, so this has to.
-	var servedModel string
+	// The followers' own handlers count no tokens, so this has to. partial
+	// starts with what the original caller had received.
 	activity := h.activityTimeout()
 	idle := time.NewTimer(activity)
 	defer idle.Stop()
@@ -547,11 +659,11 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch 
 				return
 			}
 			h.Dedup.Forward(hash, chunk)
-			if chunk.Model != "" {
-				servedModel = chunk.Model
+			if !chunk.Requeued {
+				partial.add(chunk)
 			}
 			if chunk.Done {
-				h.recordStats(req, chunk.Usage, servedModel)
+				h.recordDone(req, chunk, partial)
 				return
 			}
 			// Every follower may leave too; there is then nobody left to
@@ -559,6 +671,7 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch 
 			if !h.Dedup.HasSubscribers(hash) {
 				apiLogger().Info("api: all coalesced followers gone, cancelling", "request_id", req.ID)
 				h.cancelRequest(req.ID)
+				h.recordPartial(req, partial)
 				return
 			}
 			if !idle.Stop() {
@@ -583,7 +696,7 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch 
 // onDisconnect, when non-nil, is called if the caller's connection drops while
 // the response is still in flight. Returning true means ownership of ch has
 // passed to a background pump, so this handler must not cancel the request.
-func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func() bool) {
+func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func(partialAnswer) bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -649,6 +762,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	// Last one wins: a mid-stream retry re-resolves the alias, and the model
 	// that finished the response is the one the tokens should be billed to.
 	var servedModel string
+	var partial partialAnswer
 
 	for {
 		select {
@@ -681,6 +795,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				}
 			}
 			resetActivity()
+			partial.add(chunk)
 			if chunk.Delta != "" && firstTokenAt.IsZero() {
 				firstTokenAt = time.Now()
 			}
@@ -717,7 +832,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				}
 				if chunk.Done {
 					logRequestDone(req, chunk.Usage, firstTokenAt, true, chunk.FinishReason, servedModel)
-					h.recordStats(req, chunk.Usage, servedModel)
+					h.recordDone(req, chunk, partial)
 					return
 				}
 				continue
@@ -732,7 +847,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				}
 				if chunk.Done {
 					logRequestDone(req, chunk.Usage, firstTokenAt, true, chunk.FinishReason, servedModel)
-					h.recordStats(req, chunk.Usage, servedModel)
+					h.recordDone(req, chunk, partial)
 					for _, l := range anthropicStreamer.Done(chunk.FinishReason, chunk.Usage) {
 						writeSSE(w, l)
 					}
@@ -748,7 +863,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				}
 				if chunk.Done {
 					logRequestDone(req, chunk.Usage, firstTokenAt, true, chunk.FinishReason, servedModel)
-					h.recordStats(req, chunk.Usage, servedModel)
+					h.recordDone(req, chunk, partial)
 					for _, l := range responsesStreamer.Done(chunk.FinishReason, chunk.Usage) {
 						writeSSE(w, l)
 					}
@@ -772,7 +887,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				}
 				if chunk.Done {
 					logRequestDone(req, chunk.Usage, firstTokenAt, true, chunk.FinishReason, servedModel)
-					h.recordStats(req, chunk.Usage, servedModel)
+					h.recordDone(req, chunk, partial)
 					// Emit final chunk with finish_reason and usage before [DONE].
 					// Any content it carried went out above.
 					final := chunk
@@ -800,11 +915,12 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			streamError("worker stopped responding")
 			return
 		case <-r.Context().Done():
-			if onDisconnect != nil && onDisconnect() {
+			if onDisconnect != nil && onDisconnect(partial) {
 				return // a pump owns the stream now; it will cancel if it needs to
 			}
 			apiLogger().Info("api: stream client disconnected", "request_id", req.ID)
 			h.cancelRequest(req.ID)
+			h.recordAbandoned(req, partial, ch)
 			return
 		}
 	}
@@ -818,7 +934,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 // again and end the same way.
 //
 // onDisconnect carries the same contract as in streamResponse.
-func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func() bool) {
+func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func(partialAnswer) bool) {
 	batch := h.batchTimeout()
 	activity := h.activityTimeout()
 	// idle runs the TTFT timeout until the first chunk, keep-alives included,
@@ -840,6 +956,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 	finishReason := "stop"
 	// See streamResponse: the concrete model behind req.Model, per attempt.
 	var servedModel string
+	var partial partialAnswer
 
 	for {
 		select {
@@ -866,6 +983,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				overall.Reset(batch)
 			}
 			idle.Reset(activity)
+			partial.add(chunk)
 			if dedupHash != "" && h.Dedup != nil {
 				h.Dedup.Forward(dedupHash, chunk)
 			}
@@ -895,6 +1013,9 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				}
 				if chunk.Usage != nil {
 					usage = chunk.Usage
+				}
+				if usage == nil {
+					h.recordPartial(req, partial)
 				}
 				if req.SourceFmt == "anthropic" && len(nativeBody) > 0 {
 					h.recordStats(req, usage, servedModel)
@@ -957,11 +1078,12 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			serviceUnavailable(w, "worker stopped responding")
 			return
 		case <-r.Context().Done():
-			if onDisconnect != nil && onDisconnect() {
+			if onDisconnect != nil && onDisconnect(partial) {
 				return // a pump owns the stream now; it will cancel if it needs to
 			}
 			apiLogger().Info("api: batch client disconnected", "request_id", req.ID)
 			h.cancelRequest(req.ID)
+			h.recordAbandoned(req, partial, ch)
 			return
 		}
 	}

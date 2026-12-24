@@ -53,6 +53,7 @@ var catalogue = map[string]actionInfo{
 	"role.manage":     {},
 	"alias.manage":    {},
 	"pricing.manage":  {},
+	"budget.manage":   {}, // the budget of a user or team; a key's takes key.manage
 	"settings.view":   {},
 	"settings.manage": {},
 	"queue.cancel":    {},

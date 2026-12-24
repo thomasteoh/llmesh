@@ -287,6 +287,25 @@ Requests on a model with no rate contribute nothing to cost, and are counted sep
 
 Currency is a display label only (default `USD`). llmesh applies no conversion, so use one currency across every rate or the totals will silently add unlike amounts.
 
+### Budgets
+
+A budget limits the tokens or the cost of an API key, or of a user or team across all the keys they own, per calendar day and per month. Every limit is optional and blank by default, so nothing changes until you set one; `0` allows nothing.
+
+| Budget of | Set on | By |
+|---|---|---|
+| API key | **API keys** | Anyone who can manage the key |
+| User, for their own keys | **Settings → Users** | Admins and owners (the `budget.manage` permission) |
+| Team, for the team's keys | **Teams** | Admins and owners (the `budget.manage` permission) |
+
+A key's budget guards against a runaway program, since its owner can raise it. To hold a person to a limit, set one on the user and on any team whose keys they use. Changes are audited.
+
+- Days and months are in **UTC**.
+- Budgets are checked when a request arrives. **Requests already accepted run to their end, so a budget can be overrun by what is in flight.**
+- At the limit, requests get a 429 with the code `insufficient_quota`, a message saying which limit was reached and when it resets, and `Retry-After`.
+- Cost uses the rates above, charged and estimated together. A model with no rate counts towards token limits only, and stays usable when a cost limit is reached; an alias falls back to its targets that are free.
+- When a backend reports no usage, or the caller hangs up early, tokens are estimated from the length of the text. A request that joined an identical one adds nothing.
+- Usage counts as soon as a request ends and is kept across restarts. A crash can lose the last 30 seconds of it.
+
 ---
 
 ### 2. Client
@@ -693,6 +712,8 @@ Errors come in the shape of the API you called. If output has already been strea
 | 429, 529 | The same status, and its `Retry-After` if it sent one | No, so the caller can back off |
 | 503 | 503, after the retries | Up to 3 attempts |
 | Anything else, including 401 and 403 | 502 without details. The key refused was the worker's, not the caller's. | Up to 3 attempts |
+
+A 429 with the code `insufficient_quota` comes from the router itself: a [budget](#budgets) is used up.
 
 Workers from before this was added send no status. Their errors are reported as 502.
 

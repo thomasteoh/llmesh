@@ -280,7 +280,7 @@ func (s *State) ModelAttrs(model string) map[string]any {
 	if m := c.modelAttrs.Load(); m != nil {
 		return (*m)[model]
 	}
-	pricing, err := s.ModelPricingAll()
+	pricing, err := s.cachedPricing()
 	if err != nil {
 		return nil
 	}

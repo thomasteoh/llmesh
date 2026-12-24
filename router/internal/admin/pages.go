@@ -119,6 +119,9 @@ type APIKeysPage struct {
 	Users     []string // all usernames, for admin "create on behalf of" datalist
 	// CanSetPriority offers the priority choice when creating a key.
 	CanSetPriority bool
+	Budgets        map[string]BudgetView // by key hash
+	// OwnBudget is the limit on everything the viewer's keys use together.
+	OwnBudget BudgetView
 }
 
 // ClientUserGroup groups a user's client tokens for the admin view.
@@ -673,7 +676,8 @@ type UserRow struct {
 	// Roles are the user's router-wide role ids.
 	Roles []string
 	// Attrs is the user's attributes as "key=value" lines, for the editor.
-	Attrs string
+	Attrs  string
+	Budget BudgetView
 }
 
 // aliasChainRows builds the preference-ordered view of every alias. liveModels is
@@ -882,15 +886,21 @@ func (a *Admin) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Admin) renderAPIKeys(w http.ResponseWriter, r *http.Request, u User, newKey, formErr string) {
+	a.renderAPIKeysWith(w, r, u, func(p *APIKeysPage) { p.NewKey, p.FormError = newKey, formErr })
+}
+
+func (a *Admin) renderAPIKeysWith(w http.ResponseWriter, r *http.Request, u User, adjust func(*APIKeysPage)) {
 	page := APIKeysPage{
-		basePage:  a.newBasePage("api-keys", u, r),
-		Keys:      a.visibleAPIKeys(r),
-		NewKey:    newKey,
-		FormError: formErr,
-		Users:     a.ownerChoices(r, "key.create"),
+		basePage: a.newBasePage("api-keys", u, r),
+		Keys:     a.visibleAPIKeys(r),
+		Users:    a.ownerChoices(r, "key.create"),
 
 		CanSetPriority: a.canSetKeyPriority(r),
 	}
+	page.Budgets = a.keyBudgetViews(r, page.CSRFToken, page.Keys)
+	page.OwnBudget = a.budgetViewer(r, "")(ownerBudgetView(u.Username, "", "", false),
+		ownerSubject(u.Username), ownerSubject(u.Username), u.Username)
+	adjust(&page)
 	a.render(w, "api-keys", page)
 }
 
@@ -1360,15 +1370,18 @@ func (a *Admin) renderSettings(w http.ResponseWriter, r *http.Request, u User, f
 // renderSettingsWith renders the settings page, letting the caller adjust the
 // page data (the simulator adds its result) before it is drawn.
 func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u User, flash, errMsg string, adjust func(*SettingsPage)) {
-	users := a.state.Users()
-	rows := make([]UserRow, 0, len(users))
-	for _, usr := range users {
-		rows = append(rows, UserRow{User: usr, IsSelf: usr.Username == u.Username, Roles: a.globalRoles(usr.Username),
-			Attrs: attrLines(a.state.UserAttrs(usr.Username))})
-	}
 	bp := a.newBasePage("settings", u, r)
 	bp.Flash = flash
 	bp.Error = errMsg
+	users := a.state.Users()
+	rows := make([]UserRow, 0, len(users))
+	budget, canBudget := a.budgetViewer(r, bp.CSRFToken), a.canDo(r, "budget.manage")
+	for _, usr := range users {
+		rows = append(rows, UserRow{User: usr, IsSelf: usr.Username == u.Username, Roles: a.globalRoles(usr.Username),
+			Attrs: attrLines(a.state.UserAttrs(usr.Username)),
+			Budget: budget(ownerBudgetView(usr.Username, usr.Username, "/portal/budgets/owner#tab-users", canBudget),
+				ownerSubject(usr.Username), ownerSubject(usr.Username), usr.Username)})
+	}
 	pricing, err := a.state.ModelPricingAll()
 	if err != nil {
 		a.log.Error("admin: model pricing query", "error", err)

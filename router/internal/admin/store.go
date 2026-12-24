@@ -110,6 +110,8 @@ type stateCache struct {
 	aliasNames atomic.Pointer[map[string][]string] // aliases without tiers
 	opts       atomic.Pointer[types.RequestOptimization]
 	modelAttrs atomic.Pointer[map[string]map[string]any]
+	pricing    atomic.Pointer[map[string]ModelPricing]
+	budgets    atomic.Pointer[map[string]Budget] // by subject; see budgets.go
 }
 
 // cached returns the cache in use.

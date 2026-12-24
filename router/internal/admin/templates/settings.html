@@ -344,7 +344,7 @@
       {{end}}
       <div class="table-scroll">
         <table class="data-table">
-          <thead><tr><th>Username</th><th>Roles</th><th>Status</th><th></th></tr></thead>
+          <thead><tr><th>Username</th><th>Roles</th><th>Budget</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {{range $u := .Users}}
             <tr{{if $u.Disabled}} class="row-dim"{{end}}>
@@ -378,6 +378,7 @@
                   {{end}}
                 </div>
               </td>
+              <td data-label="Budget">{{template "budget" $u.Budget}}</td>
               <td data-label="Status">{{if $u.Disabled}}{{template "status-badge" dict "Class" "disabled" "Label" "disabled"}}{{else}}{{template "status-badge" dict "Class" "active" "Label" "active"}}{{end}}</td>
               <td class="cell-actions">
                 {{if and $.Can.user_manage (not $u.IsSelf)}}
@@ -402,6 +403,8 @@
           </tbody>
         </table>
       </div>
+      <p class="table-hint">A user&rsquo;s budget covers all the keys they own. Keys a team owns count towards the team&rsquo;s, set on the <a href="/portal/teams">Teams</a> page.</p>
+      {{template "budget-note"}}
       <p class="hint mt-2">Only an owner can grant the owner role or change an owner&rsquo;s account, and at least one active admin or owner must remain. What each role allows is under Roles.</p>
       <p class="hint">To keep someone&rsquo;s machines to themselves, set those clients to <em>Private</em> on the <a href="/portal/clients">Clients</a> page. To keep their requests off other people&rsquo;s hardware, add a deny rule on <code>client.use</code> under Policies.</p>
     </div>

@@ -330,6 +330,8 @@ func (a *Admin) registerRoutes() {
 		}
 	}))
 	mux.HandleFunc("/portal/api-keys/revoke", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleAPIKeyRevoke)), 20))
+	mux.HandleFunc("/portal/api-keys/budget", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleKeyBudget)), 30))
+	mux.HandleFunc("/portal/budgets/owner", a.requireRateLimit(a.requirePerm("budget.manage", a.postWithCSRF(a.handleOwnerBudget)), 30))
 	mux.HandleFunc("/portal/api-keys/priority", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleAPIKeyPriority)), 20))
 	mux.HandleFunc("/portal/api-keys/max-concurrent", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleAPIKeyMaxConcurrent)), 20))
 

@@ -74,10 +74,15 @@
     <button type="submit" class="btn-secondary">Add member</button>
   </form>
   {{end}}
+  {{if or $t.Budget.Meters $t.Budget.CanEdit}}
+  <h3 class="sub-title">Budget</h3>
+  <div class="budget-block">{{template "budget" $t.Budget}}</div>
+  {{end}}
   <p class="table-hint mt-2">To give this team a <a href="/portal/api-keys">key</a> or a <a href="/portal/clients">client</a>, create one there, choosing <code>team:{{$t.ID}}</code> as the owner.</p>
 </section>
 {{else}}
 <p class="empty-note">{{if .CanCreate}}No teams yet. Create one when several people should share the same keys or machines.{{else}}You are not in a team. Teams share API keys and clients; a team&rsquo;s maintainer can add you.{{end}}</p>
 {{end}}
+{{if .Teams}}{{template "budget-note"}}{{end}}
 <datalist id="team-user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
 {{end}}

@@ -252,6 +252,7 @@ type TeamRow struct {
 	// CanControl covers disabling, enabling, and deleting, which only
 	// router-wide team managers may do.
 	CanControl bool
+	Budget     BudgetView
 }
 
 // TeamsPage is the Teams page's data.
@@ -273,15 +274,19 @@ func (a *Admin) renderTeams(w http.ResponseWriter, r *http.Request, u User, flas
 	page := TeamsPage{basePage: bp, CanCreate: a.canDo(r, "team.create")}
 	teams, _ := a.state.Teams()
 	subj := a.subject(r)
+	budget, canBudget := a.budgetViewer(r, bp.CSRFToken), a.canDo(r, "budget.manage")
 	for _, t := range teams {
-		res := authz.Resource{Type: "team", ID: t.ID, Owner: teamPrincipal(t.ID), Team: t.ID}
+		owner := teamPrincipal(t.ID)
+		res := authz.Resource{Type: "team", ID: t.ID, Owner: owner, Team: t.ID}
 		if !a.can(r, "team.view", res) {
 			continue
 		}
 		members, _ := a.state.TeamMembers(t.ID)
 		page.Teams = append(page.Teams, TeamRow{Team: t, Members: members,
 			CanManage: a.can(r, "team.manage", res), IsMember: subj.HasTeam(t.ID),
-			CanControl: a.canAny(r, "team.manage")})
+			CanControl: a.canAny(r, "team.manage"),
+			Budget: budget(ownerBudgetView(owner, t.Name, "/portal/budgets/owner", canBudget),
+				ownerSubject(owner), ownerSubject(owner), owner)})
 	}
 	for _, us := range a.state.Users() {
 		page.Users = append(page.Users, us.Username)

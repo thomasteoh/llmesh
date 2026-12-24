@@ -248,6 +248,11 @@ type State struct {
 	// credential per minute, so recording use does not turn every inference
 	// request into a database write.
 	lastTouch sync.Map
+
+	// ledger counts recent usage for checking budgets; see budgets.go.
+	ledger *ledger
+	// now is the clock usage and budgets go by; tests replace it.
+	now func() time.Time
 }
 
 // dbPath converts a .json path to a .db path so that tests using .json paths
@@ -321,7 +326,7 @@ func LoadState(path string) (*State, error) {
 		db.Close()
 		return nil, fmt.Errorf("open state db for reading: %w", err)
 	}
-	s := &State{}
+	s := &State{now: time.Now}
 	s.db = &database{w: db, r: reads, changed: s.invalidate}
 	if err := s.maybeMigrateJSON(path, dbfile); err != nil {
 		s.db.Close()
@@ -344,6 +349,10 @@ func LoadState(path string) (*State, error) {
 	if err := s.migrateSharing(); err != nil {
 		s.db.Close()
 		return nil, fmt.Errorf("migrate capacity sharing: %w", err)
+	}
+	if err := s.loadLedger(); err != nil {
+		s.db.Close()
+		return nil, fmt.Errorf("read recent usage: %w", err)
 	}
 	return s, nil
 }
