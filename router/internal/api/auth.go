@@ -116,13 +116,17 @@ func responsesErrorCode(status int) string {
 
 // workerError reports a request the worker failed, as its terminal chunk says.
 func workerError(w http.ResponseWriter, chunk types.ChunkMsg) {
+	status := chunk.ErrorStatus
+	if status == 0 { // a failure of the router's own, not a worker's answer
+		status = http.StatusBadGateway
+	}
 	b, _ := json.Marshal(chunk.Error)
 	w.Header().Set("Content-Type", "application/json")
 	if chunk.RetryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(chunk.RetryAfter))
 	}
-	w.WriteHeader(chunk.ErrorStatus)
-	fmt.Fprintf(w, `{"error":{"message":%s,"type":%q}}`+"\n", b, workerErrorType(chunk.ErrorStatus))
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `{"error":{"message":%s,"type":%q}}`+"\n", b, workerErrorType(status))
 }
 
 // writeTracker notes whether any of a response has been written, after which
