@@ -384,6 +384,10 @@ type ChunkMsg struct {
 	// back in the queue, so its handler waits for a worker again instead of
 	// timing the silence of one that is gone. Router-internal, like Model.
 	Requeued bool `json:"-"`
+	// ErrorStatus is the HTTP status to report Error with, and RetryAfter the
+	// seconds to ask the caller to wait, if any. Router-internal too.
+	ErrorStatus int `json:"-"`
+	RetryAfter  int `json:"-"`
 	// Native is the upstream's own stream events behind this chunk, in SSE
 	// form ("event: x\ndata: {...}", separated by blank lines), when a worker
 	// served the request's NativeRequest. The fields above still describe the
@@ -403,6 +407,11 @@ type ErrorMsg struct {
 	// rejected the request itself (malformed, or too large for it) — so the
 	// router fails it at once, with Message, instead of retrying.
 	Final bool `json:"final,omitempty"`
+	// Status is the HTTP status the backend refused the request with, and
+	// RetryAfter the seconds it asked callers to wait. Both are zero when the
+	// failure was not such an answer, and from workers that predate them.
+	Status     int `json:"status,omitempty"`
+	RetryAfter int `json:"retry_after,omitempty"`
 }
 
 // CancelMsg is sent by the router to abort an in-flight inference on the client.

@@ -248,9 +248,9 @@ func OpenAISSEDone() string {
 // OpenAISSEError returns an OpenAI-shaped error event for a mid-stream failure.
 // Emit it followed by OpenAISSEDone so the client sees a typed error and a
 // clean stream terminator instead of a silently truncated stream.
-func OpenAISSEError(message string) string {
+func OpenAISSEError(errType, message string) string {
 	return "data: " + string(mustMarshal(map[string]any{
-		"error": map[string]any{"message": message, "type": "server_error"},
+		"error": map[string]any{"message": message, "type": errType},
 	}))
 }
 
@@ -487,10 +487,10 @@ func (s *AnthropicStreamer) Done(finishReason string, usage *types.UsageInfo) []
 
 // AnthropicErrorEvent returns a single Anthropic error event for mid-stream
 // failures, so clients see a typed error instead of a truncated stream.
-func AnthropicErrorEvent(message string) string {
+func AnthropicErrorEvent(errType, message string) string {
 	return sseEvent("error", map[string]any{
 		"type":  "error",
-		"error": map[string]any{"type": "api_error", "message": message},
+		"error": map[string]any{"type": errType, "message": message},
 	})
 }
 

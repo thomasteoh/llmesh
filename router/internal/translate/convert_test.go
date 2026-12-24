@@ -398,7 +398,7 @@ func TestResponsesStreamer_IncompleteAndFailed(t *testing.T) {
 	}
 
 	s = NewResponsesStreamer("r", "m")
-	events = s.Error("boom")
+	events = s.Error("server_error", "boom")
 	name, p = parseSSE(t, events[len(events)-1])
 	if name != "response.failed" || p["response"].(map[string]any)["error"].(map[string]any)["message"] != "boom" {
 		t.Errorf("failure event = %s %v", name, p)

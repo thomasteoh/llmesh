@@ -667,9 +667,9 @@ func (s *ResponsesStreamer) Done(finishReason string, usage *types.UsageInfo) []
 
 // Error returns a response.failed event for a mid-stream failure, carrying
 // the output produced so far.
-func (s *ResponsesStreamer) Error(message string) []string {
+func (s *ResponsesStreamer) Error(code, message string) []string {
 	out := s.start()
 	resp := responseObject(s.id, s.model, s.created, "failed", s.output)
-	resp["error"] = map[string]any{"code": "server_error", "message": message}
+	resp["error"] = map[string]any{"code": code, "message": message}
 	return append(out, s.event("response.failed", map[string]any{"response": resp}))
 }

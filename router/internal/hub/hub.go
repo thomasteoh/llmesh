@@ -517,8 +517,10 @@ type inboundMsg struct {
 	Native         string           `json:"native"`
 	NativeBody     json.RawMessage  `json:"native_body"`
 	// error
-	Message string `json:"message"`
-	Final   bool   `json:"final"`
+	Message    string `json:"message"`
+	Final      bool   `json:"final"`
+	Status     int    `json:"status"`
+	RetryAfter int    `json:"retry_after"`
 	// release
 	Reason string `json:"reason"`
 	// local_busy
@@ -669,10 +671,12 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 
 	case "error":
 		msg := types.ErrorMsg{
-			Type:      in.Type,
-			RequestID: in.RequestID,
-			Message:   in.Message,
-			Final:     in.Final,
+			Type:       in.Type,
+			RequestID:  in.RequestID,
+			Message:    in.Message,
+			Final:      in.Final,
+			Status:     in.Status,
+			RetryAfter: in.RetryAfter,
 		}
 		rec, ok := h.untrackJob(msg.RequestID, client.ID)
 		if !ok {

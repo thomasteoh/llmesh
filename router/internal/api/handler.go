@@ -593,6 +593,9 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 		return
 	}
 
+	tracked := &writeTracker{ResponseWriter: w}
+	w = tracked
+
 	ttft := h.ttftTimeout()
 	activity := h.activityTimeout()
 
@@ -610,7 +613,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	openAIStreamer := translate.NewOpenAIStreamer(req.ID, req.Model)
 	nativeStream := false
 	streamError := func(message string) {
-		h.writeStreamError(w, flusher, req, responsesStreamer, message)
+		h.writeStreamError(w, flusher, req, responsesStreamer, message, http.StatusInternalServerError)
 	}
 
 	// Phase 1 — queue + TTFT timer: covers queue wait, prompt evaluation, and
@@ -690,7 +693,13 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, firstTokenAt, true, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
-				streamError(chunk.Error)
+				if !tracked.wrote {
+					// Nothing has gone out yet, so the caller can still get
+					// a real error status, which SDKs know when to retry.
+					workerError(w, chunk)
+					return
+				}
+				h.writeStreamError(w, flusher, req, responsesStreamer, chunk.Error, chunk.ErrorStatus)
 				return
 			}
 			// A worker that served the caller's own body sends the upstream's
@@ -877,7 +886,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, time.Time{}, false, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
-				workerError(w, chunk.Error)
+				workerError(w, chunk)
 				return
 			}
 			if chunk.Done {
@@ -1334,19 +1343,25 @@ func writeSSE(w io.Writer, payload string) {
 //
 // rs is the request's Responses streamer, nil for other formats: a Responses
 // failure event carries the output so far and continues its sequence numbers.
-func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types.InferenceRequest, rs *translate.ResponsesStreamer, message string) {
+// status is what the failure would have been reported with, and picks the
+// error's type.
+func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types.InferenceRequest, rs *translate.ResponsesStreamer, message string, status int) {
 	switch req.SourceFmt {
 	case "anthropic":
-		writeSSE(w, translate.AnthropicErrorEvent(message))
+		writeSSE(w, translate.AnthropicErrorEvent(anthropicErrorType(status), message))
 	case "openai-responses":
 		if rs == nil {
 			rs = translate.NewResponsesStreamer(req.ID, req.Model)
 		}
-		for _, l := range rs.Error(message) {
+		for _, l := range rs.Error(responsesErrorCode(status), message) {
 			writeSSE(w, l)
 		}
 	default:
-		writeSSE(w, translate.OpenAISSEError(message))
+		errType := "server_error"
+		if status != http.StatusInternalServerError {
+			errType = workerErrorType(status)
+		}
+		writeSSE(w, translate.OpenAISSEError(errType, message))
 		writeSSE(w, translate.OpenAISSEDone())
 	}
 	flusher.Flush()
