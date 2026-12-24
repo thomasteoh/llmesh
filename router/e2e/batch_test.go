@@ -34,7 +34,8 @@ func startWorker(t *testing.T, s *testStack, model string, serve func(id string,
 		c.Type = "chunk"
 		b, _ := json.Marshal(c)
 		if c.Error != "" { // a worker reports failure in its own message
-			b, _ = json.Marshal(types.ErrorMsg{Type: "error", RequestID: c.RequestID, Message: c.Error})
+			b, _ = json.Marshal(types.ErrorMsg{Type: "error", RequestID: c.RequestID, Message: c.Error,
+				Status: c.ErrorStatus, RetryAfter: c.RetryAfter, Final: c.FinishReason == "final"})
 		}
 		mu.Lock()
 		defer mu.Unlock()

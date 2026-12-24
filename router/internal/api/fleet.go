@@ -239,7 +239,7 @@ func (f fleet) slots() []types.ModelSlots {
 			s.ContextSize = max(s.ContextSize, c.ModelContextSizes[m])
 			total := c.MaxConcurrent
 			free := max(0, c.MaxConcurrent-c.InFlight)
-			if c.Draining {
+			if c.Draining || c.Limited(m) {
 				free = 0
 			}
 			if !c.pairing.OwnerSide {

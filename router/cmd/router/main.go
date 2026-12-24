@@ -116,6 +116,7 @@ func main() {
 	// Wire hub callbacks that wake the scheduler (moved here from scheduler.New since
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).
 	h.OnAvailable = func() { sched.Wake() }
+	h.CanRunElsewhere = sched.CanRun
 	h.OnRelease = func(req types.InferenceRequest) {
 		store.Send(api.RequeuedChunk(req.ID))
 		q.Push(req)

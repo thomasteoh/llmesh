@@ -108,17 +108,20 @@ type Client struct {
 	localBusy atomic.Int32
 	// draining is set once the worker says it is shutting down; it gets no
 	// more jobs.
-	draining   atomic.Bool
-	Name       string
-	Owner      string
-	Token      string         // token hash (SHA-256 hex) — the hub never holds plaintext tokens
-	Version    string         // client version from register message
-	Kind       string         // "llama.cpp", "shim", or "" from older workers
-	OwnerSlots map[string]int // model → slots reserved for owner; 0/unset = fully shared
-	wg         sync.WaitGroup // tracks writeLoop + readLoop goroutines
-	closeOnce  sync.Once      // ensures conn.Close() happens exactly once
-	sendMu     sync.Mutex     // guards send channel close/send to prevent data race
-	sendClosed bool
+	draining atomic.Bool
+	// limitedUntil is per model; see ClientSummary.LimitedUntil. Guarded by
+	// the hub's lock.
+	limitedUntil map[string]time.Time
+	Name         string
+	Owner        string
+	Token        string         // token hash (SHA-256 hex) — the hub never holds plaintext tokens
+	Version      string         // client version from register message
+	Kind         string         // "llama.cpp", "shim", or "" from older workers
+	OwnerSlots   map[string]int // model → slots reserved for owner; 0/unset = fully shared
+	wg           sync.WaitGroup // tracks writeLoop + readLoop goroutines
+	closeOnce    sync.Once      // ensures conn.Close() happens exactly once
+	sendMu       sync.Mutex     // guards send channel close/send to prevent data race
+	sendClosed   bool
 }
 
 // ClientSummary is an alias for types.ClientSummary for backward compatibility.
@@ -298,6 +301,9 @@ type Hub struct {
 	// OnRelease is called when a client releases a job back to the queue.
 	// The caller should push the request back to the queue and wake the scheduler.
 	OnRelease func(req types.InferenceRequest)
+	// CanRunElsewhere reports whether a client whose backend is not limiting
+	// requests could take req. Without it a rate-limited request is not retried.
+	CanRunElsewhere func(req types.InferenceRequest) bool
 
 	// Latency records per-model queue wait, TTFT, and job duration observations.
 	// Optional; nil disables latency tracking.
@@ -687,10 +693,16 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			return
 		}
 		client.DecrInFlight()
+		limited := h.noteLimit(client, rec.Req.Model, msg)
 		if h.OnAvailable != nil {
 			h.OnAvailable()
 		}
 		req := retryRequest(rec.Req)
+		// A limited backend is final for this client only: another one, with
+		// its own key or machine, may take the request now.
+		if limited && h.CanRunElsewhere != nil && h.CanRunElsewhere(req) {
+			msg.Final = false
+		}
 		// Only retry if no output has been delivered yet. Retrying after the
 		// caller has already received partial tokens would concatenate the new
 		// attempt's full response onto the partial one.
@@ -761,6 +773,40 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 	}
 }
 
+// defaultLimit is how long to avoid a rate-limited backend that did not say
+// how long it wants, and maxLimit the longest its answer is believed.
+const (
+	defaultLimit = 10 * time.Second
+	maxLimit     = time.Hour
+)
+
+// noteLimit records that a client's backend for model is limiting requests, if
+// that is what msg says, so the scheduler prefers other clients meanwhile.
+func (h *Hub) noteLimit(client *Client, model string, msg types.ErrorMsg) bool {
+	switch {
+	case msg.Status == http.StatusTooManyRequests, msg.Status == statusOverloaded:
+	case msg.Status == http.StatusServiceUnavailable && msg.RetryAfter > 0:
+	default:
+		return false
+	}
+	wait := defaultLimit
+	if msg.RetryAfter > 0 {
+		wait = min(time.Duration(min(msg.RetryAfter, int(maxLimit/time.Second)))*time.Second, maxLimit)
+	}
+	h.mu.Lock()
+	if client.limitedUntil == nil {
+		client.limitedUntil = make(map[string]time.Time)
+	}
+	client.limitedUntil[model] = time.Now().Add(wait)
+	h.mu.Unlock()
+	h.log.Info("hub: backend is limiting requests, preferring other clients",
+		"client_id", client.ID, "model", model, "status", msg.Status, "for", wait)
+	return true
+}
+
+// statusOverloaded is Anthropic's non-standard "overloaded" status.
+const statusOverloaded = 529
+
 // retryRequest prepares an in-flight request to go back on the queue after a
 // failed attempt: it counts the attempt and restores the model name the caller
 // originally asked for.
@@ -823,6 +869,7 @@ func (c *Client) summary() ClientSummary {
 		OwnerSlots:        maps.Clone(c.OwnerSlots),
 		ModelModalities:   c.ModelModalities,
 		ModelNative:       c.ModelNative,
+		LimitedUntil:      maps.Clone(c.limitedUntil),
 	}
 }
 
@@ -1643,7 +1690,8 @@ type ConnectedClientInfo struct {
 	ModelContextTrainSizes map[string]int
 	MaxConcurrent          int
 	InFlight               int
-	OwnerSlots             map[string]int // model → slots reserved for owner; 0/unset = fully shared
+	OwnerSlots             map[string]int       // model → slots reserved for owner; 0/unset = fully shared
+	LimitedUntil           map[string]time.Time // see types.ClientSummary
 }
 
 // ConnectedClientsByToken returns a snapshot of all currently connected clients
@@ -1673,6 +1721,7 @@ func (h *Hub) ConnectedClientsByToken(token string) []ConnectedClientInfo {
 				MaxConcurrent:          c.MaxConcurrent,
 				InFlight:               c.InFlight(),
 				OwnerSlots:             ownerSlots,
+				LimitedUntil:           maps.Clone(c.limitedUntil),
 			})
 		}
 	}

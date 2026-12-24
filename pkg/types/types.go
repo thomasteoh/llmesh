@@ -513,6 +513,16 @@ type ClientSummary struct {
 	// ModelNative maps model name → the caller API formats it takes verbatim
 	// (ModelInfo.Native). Absent means none.
 	ModelNative map[string][]string
+	// LimitedUntil is when to try a model again whose backend answered that it
+	// is limiting requests. Absent means it has not.
+	LimitedUntil map[string]time.Time
+}
+
+// Limited reports whether the backend behind model on this client has lately
+// said it is limiting requests, and asked for longer than has passed.
+func (c ClientSummary) Limited(model string) bool {
+	until, ok := c.LimitedUntil[model]
+	return ok && time.Now().Before(until)
 }
 
 // Pairing is whether a requester may run on a client and on what terms,

@@ -236,6 +236,9 @@ func (a *Admin) modelCapacity(username string) map[string]*viewerCapacity {
 			}
 			for _, m := range ci.Models {
 				slots, free := ci.MaxConcurrent, room[ci.ID]
+				if time.Now().Before(ci.LimitedUntil[m]) {
+					free = 0
+				}
 				if !pair.OwnerSide {
 					slots -= pair.ReservedFor(m)
 					free = min(free, slots-others[m])

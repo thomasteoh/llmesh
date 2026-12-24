@@ -690,7 +690,7 @@ Errors come in the shape of the API you called. If output has already been strea
 | Backend's answer | What the caller gets | Retried by the router |
 |------------------|----------------------|-----------------------|
 | 400, 413, 422 | The same status, with the backend's reason | No |
-| 429, 529 | The same status, and its `Retry-After` if it sent one | No, so the caller can back off |
+| 429, 529 | The same status, and its `Retry-After` if it sent one | On another client that can serve it, if there is one. Otherwise no, so the caller can back off |
 | 503 | 503, after the retries | Up to 3 attempts |
 | Anything else, including 401 and 403 | 502 without details. The key refused was the worker's, not the caller's. | Up to 3 attempts |
 

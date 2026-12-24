@@ -286,6 +286,16 @@ func (s *Scheduler) drainQueue() {
 		return false
 	}
 
+	elsewhere := map[string]bool{}
+	runsElsewhere := func(req *types.InferenceRequest) bool {
+		v, ok := elsewhere[req.ID]
+		if !ok {
+			v = s.CanRun(*req)
+			elsewhere[req.ID] = v
+		}
+		return v
+	}
+
 	// IDs selected for dispatch that the queue then refused to hand over. See
 	// the PopByID failure below for why one repeat is fatal to the drain.
 	var unpoppable map[string]bool
@@ -324,7 +334,7 @@ func (s *Scheduler) drainQueue() {
 						}
 					}
 				}
-				return placeOn(req, client, aliasTargets, func(model string) bool {
+				allow := func(model string) bool {
 					// Slots the client keeps back from non-owner-side requesters.
 					if p.OwnerSide {
 						return true
@@ -340,7 +350,20 @@ func (s *Scheduler) drainQueue() {
 						}
 					}
 					return others < client.MaxConcurrent-reserved
+				}
+				m, tier, ok := placeOn(req, client, aliasTargets, func(model string) bool {
+					return !client.Limited(model) && allow(model)
 				})
+				if ok || len(client.LimitedUntil) == 0 {
+					return m, tier, ok
+				}
+				// Only rate-limited models here would do. Leave the request
+				// for a client that is not limited, or if there is none, let
+				// this one answer for itself.
+				if m, tier, ok = placeOn(req, client, aliasTargets, allow); !ok || runsElsewhere(req) {
+					return "", 0, false
+				}
+				return m, tier, true
 			}
 			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, func(r *types.InferenceRequest) bool {
 				_, _, ok := place(r)
@@ -463,6 +486,39 @@ func (s *Scheduler) drainQueue() {
 
 		s.log.Info("scheduler: dispatched", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "client_id", best.client.ID, "client_owner", best.client.Owner)
 	}
+}
+
+// fleetLister is the optional hub method listing busy clients too.
+type fleetLister interface {
+	Clients() []types.ClientSummary
+}
+
+// CanRun reports whether some connected client could take req, now or once it
+// has room, on a model whose backend is not limiting requests. Safe to call
+// from any goroutine.
+func (s *Scheduler) CanRun(req types.InferenceRequest) bool {
+	var clients []types.ClientSummary
+	if l, ok := s.hub.(fleetLister); ok {
+		clients = l.Clients()
+	} else {
+		clients = s.hub.AvailableClientList()
+	}
+	aliases := s.aliases.AliasTargets()
+	for _, c := range clients {
+		if c.Draining || (req.TargetClient != "" && req.TargetClient != c.Token) {
+			continue
+		}
+		p := s.pairing.Pair(req.Owner, c)
+		if !p.Allowed {
+			continue
+		}
+		if _, _, ok := placeOn(&req, c, aliases, func(model string) bool {
+			return !c.Limited(model) && (p.OwnerSide || p.ReservedFor(model) < c.MaxConcurrent)
+		}); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // betterCandidate reports whether candidate a should beat b. Ordering:

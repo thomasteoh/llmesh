@@ -157,6 +157,7 @@ func setupTestStack(t *testing.T) *testStack {
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
 	sched.Start()
 	h.OnAvailable = func() { sched.Wake() }
+	h.CanRunElsewhere = sched.CanRun
 	h.OnRelease = func(req types.InferenceRequest) {
 		store.Send(api.RequeuedChunk(req.ID))
 		q.Push(req)
