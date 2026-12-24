@@ -726,6 +726,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	case "openai-responses":
 		responsesStreamer = translate.NewResponsesStreamer(req.ID, req.Model)
 	}
+	openAIStreamer := translate.NewOpenAIStreamer(req.ID, req.Model)
 	nativeStream := false
 	streamError := func(message string) {
 		h.writeStreamError(w, flusher, req, responsesStreamer, message)
@@ -867,7 +868,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 					content.Done = false
 					content.FinishReason = ""
 					content.Usage = nil
-					writeSSE(w, translate.OpenAISSEChunk(req.ID, req.Model, content))
+					writeSSE(w, openAIStreamer.Chunk(content))
 					flusher.Flush()
 				}
 				if chunk.Done {
@@ -879,7 +880,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 					final.Delta = ""
 					final.ReasoningDelta = ""
 					final.ToolCallsDelta = nil
-					writeSSE(w, translate.OpenAISSEChunk(req.ID, req.Model, final))
+					writeSSE(w, openAIStreamer.Chunk(final))
 					flusher.Flush()
 					writeSSE(w, translate.OpenAISSEDone())
 					flusher.Flush()
