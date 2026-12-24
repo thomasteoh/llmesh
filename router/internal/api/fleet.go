@@ -1,8 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"llmesh/pkg/types"
 )
@@ -91,6 +93,61 @@ func (f fleet) candidates(name string, aliases map[string][]string) []string {
 		return slices.Clone(targets)
 	}
 	return []string{name}
+}
+
+// target splits a requested name of the form "model@client", which pins the
+// request to one client, into the model, the fleet narrowed to that client and
+// the client's token hash. The client is "owner/name", or a bare name when it
+// is the requester's own or no other usable client has it.
+//
+// A name that is itself a model or alias is never split, and neither is one
+// whose client part matches nothing the requester can use: it comes back
+// unchanged, to be refused like any unknown model, which does not reveal
+// whether someone else's client exists.
+func (f fleet) target(name string, aliases map[string][]string) (model string, narrowed fleet, token string, err error) {
+	if _, isAlias := aliases[name]; isAlias || !strings.Contains(name, "@") || f.serves([]string{name}) {
+		return name, f, "", nil
+	}
+	// Model, owner and client names may all contain "@", so try each.
+	for i, r := range name {
+		if r != '@' || i == 0 {
+			continue
+		}
+		selector := name[i+1:]
+		// One token may hold several connections; they are one client here.
+		byToken := map[string][]fleetClient{}
+		var full, own string
+		for _, c := range f.clients {
+			switch selector {
+			case c.Owner + "/" + c.Name:
+				full = c.Token
+			case c.Name:
+				if c.Owner == c.requester {
+					own = c.Token
+				}
+			default:
+				continue
+			}
+			byToken[c.Token] = append(byToken[c.Token], c)
+		}
+		token = full
+		if token == "" {
+			token = own
+		}
+		if token == "" && len(byToken) > 1 {
+			return "", f, "", fmt.Errorf("more than one client is named %q: use %q", selector, name[:i]+"@owner/"+selector)
+		}
+		for t := range byToken {
+			if token == "" {
+				token = t
+			}
+		}
+		if token != "" {
+			f.clients = byToken[token]
+			return name[:i], f, token, nil
+		}
+	}
+	return name, f, "", nil
 }
 
 // serving calls fn for each client and model pair that could serve one of the

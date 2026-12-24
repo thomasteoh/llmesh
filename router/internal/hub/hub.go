@@ -808,6 +808,7 @@ func (c *Client) summary() ClientSummary {
 	return ClientSummary{
 		ID:                c.ID,
 		Owner:             c.Owner,
+		Name:              c.Name,
 		Token:             c.Token,
 		Models:            c.Models,
 		MaxConcurrent:     c.MaxConcurrent,

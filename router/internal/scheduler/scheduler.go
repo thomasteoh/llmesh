@@ -301,6 +301,9 @@ func (s *Scheduler) drainQueue() {
 			// take would otherwise shadow the ones it can and leave it idle.
 			client := c
 			place := func(req *types.InferenceRequest) (string, int, bool) {
+				if req.TargetClient != "" && req.TargetClient != client.Token {
+					return "", 0, false
+				}
 				p := pair(req.Owner, client)
 				if !p.Allowed {
 					return "", 0, false

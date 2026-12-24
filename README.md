@@ -94,6 +94,8 @@ A request that no connected client may serve is refused with a 503 rather than s
 
 Model aliases allow multiple clients serving different implementations of the same model to be addressed by a single logical name (e.g., `gpt-4o` → `unsloth/qwen3-30b` or `llama3.1:70b`).
 
+To send a request to one particular client, ask for `model@owner/client`, for example `qwen3@thomas/gpu-box`, where `client` is the name of its client token. The owner can be left out when the client is your own or no other client you can use has that name. This works with aliases and `any` as well. The request goes to that client or nowhere: it waits if the client is busy, gets a `503` if the client is offline, and retries stay on it. Sharing rules, reserved slots and model access apply as usual. These names are not listed by `/v1/models`.
+
 An alias pointing at several *different* models is also a **fallback chain**. Each target carries a preference tier, ordered from the Dashboard under "Alias fallback order": a request goes to the most-preferred tier that has a free slot at that moment, and spills to the next while the one above is busy or has no worker online. That is how local hardware overflows to a paid API only under load. Targets sharing a tier are load-spread rather than ordered — the behaviour every alias had before tiers existed, and new targets land in tier 0, so upgrading changes no routing decision. Retries re-resolve the alias, so a failing model cannot trap a request on itself.
 
 ---

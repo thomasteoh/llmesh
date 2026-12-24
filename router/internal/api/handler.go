@@ -331,7 +331,13 @@ func (h *Handler) enqueue(
 	// client that takes its owner's work is serving. Everything below is judged
 	// against that set, so nothing is accepted that could only ever wait.
 	fl := h.fleetFor(owner)
-	candidates := fl.candidates(req.Model, aliases)
+	model, fl, target, err := fl.target(req.Model, aliases)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	req.TargetClient = target
+	candidates := fl.candidates(model, aliases)
 	if !fl.serves(candidates) {
 		apiLogger().Warn("api: no worker for model", "model", req.Model, "owner", owner, "ip", clientIP(r))
 		writeError(w, http.StatusServiceUnavailable, "server_error", "", fmt.Sprintf("no worker available for model %q — none that serves it is online and open to you", req.Model))
@@ -465,7 +471,11 @@ func (h *Handler) enqueue(
 		}
 	}()
 
-	if !h.Queue.TryPush(*req) {
+	// The queue gets the bare model name to resolve; req keeps the name the
+	// caller used, which the answer repeats.
+	queued := *req
+	queued.Model = model
+	if !h.Queue.TryPush(queued) {
 		apiLogger().Warn("api: queue full, rejecting request", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "queue_depth", h.Queue.Len())
 		writeError(w, http.StatusTooManyRequests, "server_error", "", "server busy, queue is full — try again shortly")
 		return
@@ -1119,11 +1129,16 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 		if h.Aliases != nil {
 			aliases = h.Aliases.AliasMap()
 		}
-		candidates := h.fleetFor(h.Keys.OwnerFor(key)).candidates(req.Model, aliases)
+		model, fl, _, err := h.fleetFor(h.Keys.OwnerFor(key)).target(req.Model, aliases)
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		candidates := fl.candidates(model, aliases)
 		if len(candidates) == 0 {
 			// No worker serves it right now. Counting needs none, so
 			// judge the name as asked rather than refuse outright.
-			candidates = []string{req.Model}
+			candidates = []string{model}
 		}
 		if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
 			b, _ := json.Marshal(fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
