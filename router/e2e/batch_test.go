@@ -33,6 +33,9 @@ func startWorker(t *testing.T, s *testStack, model string, serve func(id string,
 	send := func(c types.ChunkMsg) {
 		c.Type = "chunk"
 		b, _ := json.Marshal(c)
+		if c.Error != "" { // a worker reports failure in its own message
+			b, _ = json.Marshal(types.ErrorMsg{Type: "error", RequestID: c.RequestID, Message: c.Error})
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		conn.WriteMessage(websocket.TextMessage, b)

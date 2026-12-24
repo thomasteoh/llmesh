@@ -117,6 +117,9 @@ type InferenceRequest struct {
 	// ContextTokens is the context window a client needs for this request,
 	// estimated at admission; 0 is unknown. Router-internal.
 	ContextTokens int `json:"-"`
+	// TargetClient is the client token hash the caller pinned this request to
+	// ("model@client"); empty means any client. Router-internal.
+	TargetClient string `json:"-"`
 	// Coalesced marks a request answered from another's run, whose tokens
 	// are counted there. Router-internal.
 	Coalesced bool `json:"-"`
@@ -474,6 +477,8 @@ type AliasTarget struct {
 type ClientSummary struct {
 	ID    string
 	Owner string
+	// Name is the client token's name, unique among its owner's.
+	Name string
 	// Token is the hash of the client token the connection authenticated
 	// with; access management looks up the client's sharing setting by it.
 	Token         string
@@ -484,7 +489,7 @@ type ClientSummary struct {
 	// work for whoever sits at that machine, which share-when-idle yields to.
 	LocalBusy int
 	// Draining is set while the client shuts down; it takes no new jobs.
-	Draining bool
+	Draining          bool
 	ModelContextSizes map[string]int // n_ctx per model; 0 = unknown
 	OwnerSlots        map[string]int // model → slots reserved for owner; 0/unset = fully shared
 	// ModelModalities maps model name → advertised input modalities. A model
