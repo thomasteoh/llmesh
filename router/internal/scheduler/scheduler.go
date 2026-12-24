@@ -373,7 +373,7 @@ func (s *Scheduler) drainQueue() {
 			// Skip this client if its context window is too small for the estimated token count.
 			if req.WordCount > 0 {
 				if ctxSize := c.ModelContextSizes[resolved]; ctxSize > 0 {
-					if needed := types.EstimateTokens(req.WordCount, req.MaxTokens); needed > ctxSize {
+					if needed := types.EstimateTokens(req.WordCount, 0); needed > ctxSize {
 						s.log.Debug("scheduler: skipping client — context too small",
 							"client_id", c.ID, "model", resolved,
 							"context_size", ctxSize, "estimated_tokens", needed)

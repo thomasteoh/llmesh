@@ -167,6 +167,8 @@ func setupTestStack(t *testing.T) *testStack {
 		Scheduler:   sched,
 		Canceller:   h,
 		Native:      h,
+
+		ContextSizes: h,
 	}
 
 	mux := http.NewServeMux()

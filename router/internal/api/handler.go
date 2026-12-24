@@ -448,7 +448,7 @@ func (h *Handler) enqueue(
 		if wordCount > 0 {
 			maxCtx := h.ContextSizes.MaxContextForModel(req.Model, aliases)
 			if maxCtx > 0 {
-				needed := types.EstimateTokens(wordCount, req.MaxTokens)
+				needed := types.EstimateTokens(wordCount, 0)
 				if needed > maxCtx {
 					apiLogger().Warn("api: context too large for model",
 						"model", req.Model, "estimated_tokens", needed,
