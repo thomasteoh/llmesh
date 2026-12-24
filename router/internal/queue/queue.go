@@ -158,22 +158,23 @@ func (q *Queue) popBestLocked(models map[string]bool, aliases map[string][]strin
 // supporting the given models and aliases, preferring requests from preferOwner.
 // Comparison order: affinity match > priority tier > FIFO.
 //
-// eligible, when non-nil, is an extra hard filter: a request whose owner it
-// rejects is skipped as if the client could not serve it. This is how request
-// isolation is enforced — filtering here (rather than after selection) means a
-// request the client may not serve never shadows one it can, so an isolated
-// request cannot starve other work on the client.
+// eligible, when non-nil, is an extra hard filter: a request it rejects is
+// skipped as if the client could not serve it. Everything that can rule out
+// this client for a request belongs here rather than after selection, so that
+// a request the client cannot take never shadows one it can. It is called with
+// the queue locked and must not call back into the queue.
 //
 // Returns nil if no matching, eligible request exists.
-func (q *Queue) PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, eligible func(reqOwner string) bool) *types.InferenceRequest {
+func (q *Queue) PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, eligible func(req *types.InferenceRequest) bool) *types.InferenceRequest {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	bestIdx := -1
-	for i, req := range q.items {
+	for i := range q.items {
+		req := q.items[i]
 		if !canHandle(req, models, aliases) {
 			continue
 		}
-		if eligible != nil && !eligible(req.Owner) {
+		if eligible != nil && !eligible(&q.items[i]) {
 			continue
 		}
 		if bestIdx == -1 {

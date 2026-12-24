@@ -3,6 +3,7 @@ package scheduler
 
 import (
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -51,9 +52,7 @@ type candidate struct {
 	req      types.InferenceRequest
 	affinity bool
 	// resolved is the concrete model name this client would serve for req.Model,
-	// computed once so the owner-slot check, context check, and the final
-	// dispatch all agree (map iteration for "any"/aliases is otherwise
-	// nondeterministic and could disagree across those three sites).
+	// chosen by placeOn from those the client can take the request on.
 	resolved string
 	// tier is the alias preference tier of resolved (0 for a concrete model or
 	// "any"). Lower is preferred. Only comparable between candidates holding the
@@ -66,7 +65,7 @@ type candidate struct {
 // selection and removal disagree, which is what the drain loop's termination
 // guard exists to survive.
 type JobQueue interface {
-	PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, eligible func(reqOwner string) bool) *types.InferenceRequest
+	PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, eligible func(req *types.InferenceRequest) bool) *types.InferenceRequest
 	PopByID(id string) *types.InferenceRequest
 	Push(req types.InferenceRequest)
 }
@@ -316,88 +315,58 @@ func (s *Scheduler) drainQueue() {
 			if inFlight[c.ID] >= c.MaxConcurrent {
 				continue
 			}
-			// Sharing filter: never offer this client a request it may not
-			// serve. Applied during selection so a blocked request cannot
-			// shadow one the client may run.
+			// Everything that can rule this client out for a request is part of
+			// the selection, never a check after it: a request the client cannot
+			// take would otherwise shadow the ones it can and leave it idle.
 			client := c
-			eligible := func(reqOwner string) bool {
-				p := pair(reqOwner, client)
+			place := func(req *types.InferenceRequest) (string, int, bool) {
+				p := pair(req.Owner, client)
 				if !p.Allowed {
-					return false
+					return "", 0, false
 				}
-				if p.OwnerSide {
-					return true
-				}
-				if p.IdleOnly && ownerSideBusy(client) {
-					return false
-				}
-				if p.PerRequesterMax > 0 {
-					n := 0
-					for _, j := range runningOn(client.ID) {
-						if j.Owner == reqOwner {
-							n++
+				if !p.OwnerSide {
+					if p.IdleOnly && ownerSideBusy(client) {
+						return "", 0, false
+					}
+					if p.PerRequesterMax > 0 {
+						n := 0
+						for _, j := range runningOn(client.ID) {
+							if j.Owner == req.Owner {
+								n++
+							}
+						}
+						if n >= p.PerRequesterMax {
+							return "", 0, false
 						}
 					}
-					if n >= p.PerRequesterMax {
-						return false
-					}
 				}
-				return true
+				return placeOn(req, client, aliasTargets, func(model string) bool {
+					// Slots the client keeps back from non-owner-side requesters.
+					if p.OwnerSide {
+						return true
+					}
+					reserved := p.reservedFor(model)
+					if reserved <= 0 {
+						return true
+					}
+					others := 0
+					for _, j := range runningOn(client.ID) {
+						if j.Model == model && !pair(j.Owner, client).OwnerSide {
+							others++
+						}
+					}
+					return others < client.MaxConcurrent-reserved
+				})
 			}
-			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, eligible)
+			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, func(r *types.InferenceRequest) bool {
+				_, _, ok := place(r)
+				return ok
+			})
 			if req == nil {
 				continue
 			}
-			// Resolve the concrete model once and reuse it everywhere below so
-			// the reserved-slot cap, context check, and dispatch cannot disagree.
-			resolved, tier := resolveModel(req, c.Models, aliasTargets)
-			// Slots the client keeps back from non-owner-side requesters.
-			if p := pair(req.Owner, c); !p.OwnerSide {
-				reserved := p.reservedFor(resolved)
-				capacity := c.MaxConcurrent - reserved
-				if capacity <= 0 {
-					continue
-				}
-				others := 0
-				for _, j := range runningOn(c.ID) {
-					if j.Model == resolved && !pair(j.Owner, c).OwnerSide {
-						others++
-					}
-				}
-				if others >= capacity {
-					s.log.Debug("scheduler: reserved slots hold this client back",
-						"client_id", c.ID, "model", resolved, "reserved", reserved)
-					continue
-				}
-			}
-			// Skip this client if its context window is too small for the estimated token count.
-			if req.WordCount > 0 {
-				if ctxSize := c.ModelContextSizes[resolved]; ctxSize > 0 {
-					if needed := types.EstimateTokens(req.WordCount, req.MaxTokens); needed > ctxSize {
-						s.log.Debug("scheduler: skipping client — context too small",
-							"client_id", c.ID, "model", resolved,
-							"context_size", ctxSize, "estimated_tokens", needed)
-						continue
-					}
-				}
-			}
-			// Skip this client if the request needs input modalities the client
-			// positively does not support. Clients with unknown capabilities
-			// (no advertised modalities) are never skipped, preserving
-			// pass-through for backends that don't report capability.
-			if len(req.Modalities) > 0 {
-				if !types.ModalitiesCompatible(c.ModelModalities[resolved], req.Modalities) {
-					s.log.Debug("scheduler: skipping client — model lacks required modalities",
-						"client_id", c.ID, "model", resolved,
-						"required", req.Modalities, "advertised", c.ModelModalities[resolved])
-					continue
-				}
-			}
-			// A request the router could not convert can only go to a model
-			// that takes the caller's format verbatim.
-			if req.Native != nil && req.Native.Required && !req.TakesNative(c.ModelNative[resolved]) {
-				s.log.Debug("scheduler: skipping client — model does not take the native format",
-					"client_id", c.ID, "model", resolved, "format", req.Native.Format)
+			resolved, tier, ok := place(req)
+			if !ok {
 				continue
 			}
 			// Compare using the locally-tracked in-flight count, not the
@@ -579,27 +548,54 @@ func betterClient(a, b types.ClientSummary) bool {
 	return (a.MaxConcurrent - a.InFlight) > (b.MaxConcurrent - b.InFlight)
 }
 
-// resolveModel maps a request model name to the concrete model name that
-// clientModels actually serves, plus that model's alias preference tier. Handles
-// "any" (pick first available) and aliases (pick the most-preferred matching
-// target, since targets are ordered preferred-first). Returns reqModel unchanged
-// at tier 0 if it is already a concrete name served by this client.
-func resolveModel(req *types.InferenceRequest, clientModels map[string]bool, aliases map[string][]types.AliasTarget) (string, int) {
-	reqModel := req.Model
-	if reqModel == "any" {
-		for m := range clientModels {
-			if req.ModelAllowed(m) {
-				return m, 0
-			}
-		}
-		return reqModel, 0
-	}
-	if targets, ok := aliases[reqModel]; ok {
-		for _, t := range targets {
-			if clientModels[t.Model] && req.ModelAllowed(t.Model) {
-				return t.Model, t.Priority
-			}
+// fitsModel reports whether client can run req on model: its context window is
+// large enough for the estimate, it is not known to lack an input modality the
+// request carries (unknown capabilities pass), and it takes the caller's own
+// format when the router could not convert the request.
+func fitsModel(req *types.InferenceRequest, client types.ClientSummary, model string) bool {
+	if req.WordCount > 0 {
+		if ctx := client.ModelContextSizes[model]; ctx > 0 && types.EstimateTokens(req.WordCount, req.MaxTokens) > ctx {
+			return false
 		}
 	}
-	return reqModel, 0
+	if len(req.Modalities) > 0 && !types.ModalitiesCompatible(client.ModelModalities[model], req.Modalities) {
+		return false
+	}
+	if req.Native != nil && req.Native.Required && !req.TakesNative(client.ModelNative[model]) {
+		return false
+	}
+	return true
+}
+
+// placeOn picks the concrete model client would run req on, with that model's
+// alias preference tier, or reports that there is none. Alias targets are tried
+// in preference order and "any" in name order; the first that the caller may
+// use, that fits the request, and that allow accepts wins. So a target that
+// cannot take the request does not hide another on the same client that can.
+func placeOn(req *types.InferenceRequest, client types.ClientSummary, aliases map[string][]types.AliasTarget, allow func(model string) bool) (string, int, bool) {
+	ok := func(model string) bool {
+		return client.Models[model] && req.ModelAllowed(model) && fitsModel(req, client, model) && allow(model)
+	}
+	if req.Model == "any" {
+		names := make([]string, 0, len(client.Models))
+		for m := range client.Models {
+			names = append(names, m)
+		}
+		sort.Strings(names)
+		for _, m := range names {
+			if ok(m) {
+				return m, 0, true
+			}
+		}
+		return "", 0, false
+	}
+	for _, t := range aliases[req.Model] {
+		if ok(t.Model) {
+			return t.Model, t.Priority, true
+		}
+	}
+	if ok(req.Model) {
+		return req.Model, 0, true
+	}
+	return "", 0, false
 }

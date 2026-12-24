@@ -269,6 +269,28 @@ func (r *Registry) HasSubscribers(hash string) bool {
 	return !e.done && len(e.subs) > 0
 }
 
+// Unsubscribe removes the follower that holds live, which RegisterOrSubscribe
+// gave it. A follower must call it when it leaves: until it does, the entry
+// counts it as someone still waiting, and a request whose original caller has
+// gone would run on for nobody. A no-op once the entry has finished.
+func (r *Registry) Unsubscribe(hash string, live <-chan types.ChunkMsg) {
+	r.mu.Lock()
+	e, ok := r.entries[hash]
+	r.mu.Unlock()
+	if !ok || live == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, sub := range e.subs {
+		if (<-chan types.ChunkMsg)(sub.ch) == live {
+			e.subs = append(e.subs[:i:i], e.subs[i+1:]...)
+			close(sub.ch)
+			return
+		}
+	}
+}
+
 // Unregister removes hash from the registry and closes any remaining subscriber
 // channels. Called when the original request finishes (normally or via cancel/timeout).
 func (r *Registry) Unregister(hash string) {

@@ -14,3 +14,11 @@ server:
   # max_request_mb: 8   # optional - max inbound request body size in MiB (default 8, capped at 15).
   #                     # Raise to accept multimodal requests (base64 images/audio) that exceed a
   #                     # text-only budget; the cap keeps a body within the client WebSocket frame limit.
+
+# timeouts:                 # optional - shown with their defaults
+#   ttft_minutes: 15        # from enqueue until a worker first reports in
+#   activity_minutes: 5     # silence from the worker after that
+#   batch_minutes: 60       # longest one non-streaming answer may take, even with the worker reporting in
+#   lease_minutes: 20       # when a job's slot is reclaimed; keep >= ttft_minutes + activity_minutes
+#   keep_alive_seconds: 15  # SSE keep-alive comments to streaming callers
+#   queue_max_depth: 0      # requests queued before new ones get a 429; 0 = no limit

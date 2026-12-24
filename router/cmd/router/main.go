@@ -116,7 +116,11 @@ func main() {
 	// Wire hub callbacks that wake the scheduler (moved here from scheduler.New since
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).
 	h.OnAvailable = func() { sched.Wake() }
-	h.OnRelease = func(req types.InferenceRequest) { q.Push(req); sched.Wake() }
+	h.OnRelease = func(req types.InferenceRequest) {
+		store.Send(api.RequeuedChunk(req.ID))
+		q.Push(req)
+		sched.Wake()
+	}
 	h.StartLeaseReaper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -216,7 +220,11 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
+	// Serving stops as soon as Shutdown is called, well before the work below
+	// is done, so main waits for this rather than for ListenAndServe.
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-sigCh
 		log.Info("shutting down...")
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -235,6 +243,7 @@ func main() {
 					RequestID:    req.ID,
 					Done:         true,
 					FinishReason: "error",
+					Error:        shutdownReason,
 				})
 			}
 		}
@@ -242,7 +251,7 @@ func main() {
 		// Drain in-flight requests (already dispatched to workers). This sends a
 		// terminal error chunk to every waiting SSE handler so they close their
 		// streams immediately rather than blocking srv.Shutdown until the 30s timeout.
-		if n := store.DrainAll(); n > 0 {
+		if n := store.DrainAll(shutdownReason); n > 0 {
 			log.Info("shutdown: terminating active SSE streams", "count", n)
 		}
 
@@ -253,13 +262,18 @@ func main() {
 		// Flush buffered counters after in-flight requests have settled.
 		usageRec.Close()
 		perfRec.Close()
+		log.Info("shutdown complete")
 	}()
 
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "error", err)
 		os.Exit(1)
 	}
+	<-stopped
 }
+
+// shutdownReason is what callers still waiting at shutdown are told.
+const shutdownReason = "the router is shutting down, try again shortly"
 
 // perfBridge lets the hub hand performance samples to the admin recorder without
 // either package importing the other, following the same decoupling the api

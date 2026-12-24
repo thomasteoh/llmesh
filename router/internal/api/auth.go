@@ -61,6 +61,11 @@ func WorkerErrorChunk(msg types.ErrorMsg) types.ChunkMsg {
 	}
 }
 
+// RequeuedChunk tells a request's handler that it is queued again.
+func RequeuedChunk(requestID string) types.ChunkMsg {
+	return types.ChunkMsg{Type: "chunk", RequestID: requestID, Requeued: true}
+}
+
 // workerError reports a request the worker failed, with the reason it gave.
 func workerError(w http.ResponseWriter, msg string) {
 	b, _ := json.Marshal(msg)

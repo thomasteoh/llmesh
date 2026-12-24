@@ -19,7 +19,7 @@ type zombieQueue struct {
 	peeks atomic.Int64
 }
 
-func (z *zombieQueue) PeekBestForClient(map[string]bool, map[string][]string, string, func(string) bool) *types.InferenceRequest {
+func (z *zombieQueue) PeekBestForClient(map[string]bool, map[string][]string, string, func(*types.InferenceRequest) bool) *types.InferenceRequest {
 	z.peeks.Add(1)
 	cp := z.req
 	return &cp
@@ -108,7 +108,7 @@ func TestDrainQueue_ContinuesAfterConcurrentConsumption(t *testing.T) {
 // moves on — unlike zombieQueue, which never lets go.
 type drainingQueue struct{ reqs []types.InferenceRequest }
 
-func (d *drainingQueue) PeekBestForClient(map[string]bool, map[string][]string, string, func(string) bool) *types.InferenceRequest {
+func (d *drainingQueue) PeekBestForClient(map[string]bool, map[string][]string, string, func(*types.InferenceRequest) bool) *types.InferenceRequest {
 	if len(d.reqs) == 0 {
 		return nil
 	}

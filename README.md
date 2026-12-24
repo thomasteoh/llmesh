@@ -160,6 +160,12 @@ server:
 | `server.max_request_mb` | No | `8` | Max inbound request body size in MiB. Raise to accept multimodal requests (base64 images/audio); clamped to 15 so a body that clears ingress still fits the client WebSocket frame limit. |
 | `server.trust_proxy_headers` | No | `false` | Believe `X-Forwarded-For`, `-Proto` and `-Host`. Set only when a reverse proxy in front of the router sets them. |
 | `server.trusted_proxy_hops` | No | `1` | With `trust_proxy_headers`, how many proxies in a row add to `X-Forwarded-For`. The caller's address is that many entries from the right; anything further left was sent by the caller and is ignored. Set `2` for a CDN in front of nginx, for example, or every caller appears to be the CDN. |
+| `timeouts.ttft_minutes` | No | `15` | How long a request may wait for a worker to first report in, queueing included. |
+| `timeouts.activity_minutes` | No | `5` | How long a worker may go silent before its request is given up on (or, for a non-streaming request, retried). Workers report in at least once a minute while they work. |
+| `timeouts.batch_minutes` | No | `60` | The longest one non-streaming answer may take, counted from the worker's first report. The request then fails and is not retried. |
+| `timeouts.lease_minutes` | No | `20` | When a dispatched job's slot is reclaimed. Keep it at or above `ttft_minutes` + `activity_minutes`. |
+| `timeouts.keep_alive_seconds` | No | `15` | Interval of keep-alive comments to streaming callers. |
+| `timeouts.queue_max_depth` | No | `0` | Queued requests allowed before new ones get a 429. `0` is no limit. |
 
 **Start**
 
