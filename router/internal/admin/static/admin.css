@@ -296,6 +296,7 @@ main > .disclosure:not(.panel) { margin-bottom: var(--sp-6); }
 /* ─── State badges and tags ─────────────────────────────────── */
 
 /* A badge is a state, so it has a state colour. A tag is a fact, so it does not. */
+.bad { color: var(--bad); }
 .badge { white-space: nowrap; font-size: var(--fs-s); color: var(--muted); }
 .badge.connected, .badge.multi_connected, .badge.active { color: var(--ok); }
 .badge.offline, .badge-warning { color: var(--warn); }
@@ -401,6 +402,19 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .alias-tier-num { color: var(--muted); font-size: var(--fs-xs); width: 1.5em; font-variant-numeric: tabular-nums; }
 .alias-tier-model { font-family: var(--mono); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .alias-tier-actions { display: inline-flex; margin-left: auto; }
+
+/* ─── Budgets ───────────────────────────────────────────────── */
+
+.budget-line { font-size: var(--fs-s); white-space: nowrap; }
+.budget-line.reached { color: var(--bad); }
+.budget-bar { height: 4px; margin: 2px 0 var(--sp-1); background: var(--surface-alt); border-radius: 2px; max-width: 220px; overflow: hidden; }
+.budget-bar > div { height: 100%; background: var(--accent); }
+.reached .budget-bar > div { background: var(--bad); }
+.budget-edit > summary { font-size: var(--fs-xs); }
+.budget-fields { display: grid; grid-template-columns: repeat(2, 104px); gap: var(--sp-2); margin: var(--sp-2) 0; }
+.budget-fields label { font-size: var(--fs-xs); margin-bottom: 0; }
+.budget-fields input { width: 100%; }
+.budget-block .budget-fields { grid-template-columns: repeat(auto-fit, minmax(120px, 160px)); }
 
 /* ─── Clients ───────────────────────────────────────────────── */
 

@@ -42,6 +42,8 @@
     <h2>Features</h2>
     <a class="docs-link" href="#model-aliases" data-doc="model-aliases">Model aliases</a>
     <a class="docs-link" href="#cost-tracking" data-doc="cost-tracking">Cost tracking</a>
+    <a class="docs-link" href="#budgets" data-doc="budgets">Budgets</a>
+    <a class="docs-link" href="#portal-tokens" data-doc="portal-tokens">Portal tokens</a>
     <a class="docs-link" href="#tool-calling" data-doc="tool-calling">Tool calling</a>
     <a class="docs-link" href="#chat-templates" data-doc="chat-templates">Chat templates</a>
     <a class="docs-link" href="#performance" data-doc="performance">Performance metrics</a>
@@ -375,7 +377,7 @@ flowchart LR
       <p class="docs-p">Targets sharing a tier are load-spread across rather than ordered, which is the behaviour every alias had before tiers existed &mdash; adding a target puts it in tier 0 by default, so nothing is silently demoted. Set a tier when adding a target, or move it up or down afterwards.</p>
       <p class="docs-p">Preference outranks prefix affinity: a conversation that spilled to a fallback tier returns to the preferred model as soon as it has capacity, at the cost of a cold prompt cache. It does <em>not</em> outrank priority or queue order &mdash; a fallback-tier request never jumps ahead of a higher-priority or older one.</p>
       <p class="docs-p">Retries re-resolve the alias. If a worker dies or reports an error before any output is streamed, the request goes back on the queue under the name the caller used, so the next of its three attempts can land on another worker in the same tier, or drop to the next tier &mdash; rather than being pinned to the model that just failed.</p>
-      <p class="docs-p">Some errors are not retried. When the model's server rejects the request itself (400, 413 or 422), you get that status and its reason. When it is limiting requests (429, or Anthropic's 529), the request moves to another client that can serve it, and the limited one is avoided until its <code>Retry-After</code> has passed (10 seconds if it gave none). With no other client, you get the status and the <code>Retry-After</code>, so your client can wait. Other failures come back as a 502 with no details, including an API key the server refused: that key is the worker's, not yours.</p>
+      <p class="docs-p">Some errors are not retried. When the model's server rejects the request itself (400, 413 or 422), you get that status and its reason. When it is limiting requests (429, or Anthropic's 529), the request moves to another client that can serve it, and the limited one is avoided until its <code>Retry-After</code> has passed (10 seconds if it gave none). With no other client, you get the status and the <code>Retry-After</code>, so your client can wait. A <code>429</code> with the code <code>insufficient_quota</code> comes from this router instead: a <a href="#budgets">budget</a> is used up. Other failures come back as a 502 with no details, including an API key the server refused: that key is the worker's, not yours.</p>
 
       <h3 class="docs-label" id="target-client">Target one client</h3>
       <p class="docs-p">To send a request to one machine, add <code>@owner/client</code> to the model name, where <code>client</code> is the name of its client token:</p>
@@ -419,6 +421,72 @@ flowchart LR
 
       <h3 class="docs-label">Currency</h3>
       <p class="docs-p">The currency is a display label only, defaulting to <code>USD</code>. llmesh performs no conversion, so use a single currency across all rates; mixing them would add unlike amounts into one total without warning.</p>
+    </div>
+
+    {{/* ── Budgets ────────────────────────────────────────────── */}}
+    <div class="docs-section" id="budgets">
+      <h2 class="docs-title">Budgets</h2>
+      <p class="docs-subtitle">Stop a key, a person or a team at a number of tokens or an amount of money</p>
+
+      <p class="docs-p">A budget has up to four limits: tokens a day, tokens a month, cost a day and cost a month. Leave a field blank for no limit, which is how every budget starts. A limit of <code>0</code> allows nothing.</p>
+
+      <h3 class="docs-label">Who sets what</h3>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Budget of</th><th>Covers</th><th>Set on</th><th>By</th></tr></thead>
+          <tbody>
+            <tr><td>An API key</td><td>Requests made with that key</td><td><a href="/portal/api-keys">API keys</a></td><td>Anyone who can manage the key</td></tr>
+            <tr><td>A user</td><td>All the keys they own, but not the keys of their teams</td><td><a href="/portal/settings#tab-users">Settings &rarr; Users</a></td><td>Admins and owners (<code>budget.manage</code>)</td></tr>
+            <tr><td>A team</td><td>All the keys the team owns</td><td><a href="/portal/teams">Teams</a></td><td>Admins and owners (<code>budget.manage</code>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="docs-p">A request must be within both its key&rsquo;s budget and the owner&rsquo;s. A key&rsquo;s budget guards against a runaway program: its owner can raise it or create another key. To hold a person to a limit, set one on the user, and on any team whose keys they use.</p>
+
+      <h3 class="docs-label">Days and months are in UTC</h3>
+      <p class="docs-p">A day starts at 00:00 UTC and a month on the 1st at 00:00 UTC, whatever your own time zone, because usage is stored in UTC hours.</p>
+
+      <h3 class="docs-label">What happens at the limit</h3>
+      <p class="docs-p">New requests get a <code>429</code> with the code <code>insufficient_quota</code>. The message says which limit was reached and when it resets, and <code>Retry-After</code> gives the same in seconds. Budgets are checked only when a request arrives: <strong>requests already accepted run to their end, so a budget can be overrun by what is in flight.</strong> A concurrency limit on the key keeps that small.</p>
+
+      <h3 class="docs-label">Models without a rate</h3>
+      <p class="docs-p">Cost uses the rates under <a href="/portal/settings#tab-pricing">Settings &rarr; Pricing</a>, charged and estimated added together. A model without a rate costs nothing, so it counts towards token limits only, and can still be used when a cost limit is reached. An alias then goes to those of its models that are free. Changing a rate changes what has been spent this month, as it does every other cost figure.</p>
+
+      <h3 class="docs-label">What is counted</h3>
+      <p class="docs-p">Prompt and completion tokens as the model&rsquo;s backend reports them. When it reports none, or the caller hangs up before the end, the router estimates them from the length of the text so far. A request that joined an identical one already running adds nothing. Revoking a key and creating another with the same name keeps what was used under that name.</p>
+    </div>
+
+    {{/* ── Portal tokens ──────────────────────────────────────── */}}
+    <div class="docs-section" id="portal-tokens">
+      <h2 class="docs-title">Portal tokens</h2>
+      <p class="docs-subtitle">Let a script manage the router without signing in</p>
+
+      <p class="docs-p">Create a token under <a href="/portal/settings#tab-password">Settings &rarr; Account</a>, tick the permissions it needs, and send it as a bearer token. It is shown once, expires after at most 365 days, and can be revoked at any time.</p>
+      <div class="docs-code">curl https://{{.Host}}/portal/api-keys \
+  -H "Authorization: Bearer $LLMESH_PORTAL_TOKEN" \
+  -d label=ci -d expires_days=30</div>
+
+      <h3 class="docs-label">What a token may do</h3>
+      <p class="docs-p">A token acts as the user who made it. Each request needs a permission that the token has <strong>and</strong> that its owner still has, so taking a role away from someone takes it from their tokens too, and disabling the account stops them. A policy that denies the owner&rsquo;s sessions denies their tokens; to write one for tokens alone, use <code>context.credential_kind</code> with the value <code>token</code>.</p>
+      <p class="docs-p">No token can create or change portal tokens, passwords, sign-in methods, roles, policies, users, teams or router settings, whatever its owner can do. A token with <code>budget.manage</code> can set the budgets of teams and of users who hold only the member role.</p>
+      <p class="docs-p">API keys and clients that a token creates keep working after the token is gone. Give a token <code>key.create</code> or <code>client.create</code> only if that is its job.</p>
+
+      <h3 class="docs-label">Endpoints</h3>
+      <p class="docs-p">These, and no others, accept a token. Send the fields of a <code>GET</code> in the query and those of a <code>POST</code> as a form.</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Endpoint</th><th>Does</th><th>Permission</th><th>Fields</th></tr></thead>
+          <tbody>
+            {{range .TokenRoutes}}<tr><td class="cell-wrap"><code>{{.Method}} {{.Path}}</code></td><td class="cell-wrap">{{.Does}}</td><td class="cell-wrap">{{range $i, $a := .Actions}}{{if $i}} or {{end}}<code>{{$a}}</code>{{end}}</td><td class="cell-wrap">{{.Fields}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">Answers</h3>
+      <p class="docs-p">Answers are JSON. An action answers <code>{"ok": true}</code>, with the new secret when it created one. An error has a 4xx or 5xx status and <code>{"error": "&hellip;"}</code>: 401 when the token is not valid, 403 when it or its owner may not do this, 400 when a field is wrong, 429 when requests come too fast.</p>
+      <p class="docs-p">Do not send cookies. A request with a portal session cookie is treated as coming from a browser: its token is ignored and it needs a CSRF token.</p>
+      <p class="docs-p">The audit log names both the user and the token, as in <code>alice (token ci)</code>.</p>
     </div>
 
     {{/* ── Tool calling ───────────────────────────────────────── */}}

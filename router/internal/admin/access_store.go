@@ -87,7 +87,7 @@ func createAccessSchema(db *sql.DB) error {
 			last_seen_at TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
-	`); err != nil {
+	` + budgetSchema + portalTokenSchema); err != nil {
 		return fmt.Errorf("create access schema: %w", err)
 	}
 	// Additive columns on existing tables. Errors mean "already there".

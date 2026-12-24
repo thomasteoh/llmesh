@@ -109,7 +109,10 @@ func TestPumpForFollowers_FinishesAfterOriginalDisconnects(t *testing.T) {
 
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
-	go func() { h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch); close(done) }()
+	go func() {
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+		close(done)
+	}()
 
 	ch <- types.ChunkMsg{Delta: "still "}
 	ch <- types.ChunkMsg{Delta: "working"}
@@ -145,7 +148,10 @@ func TestPumpForFollowers_CancelsWhenAllFollowersLeave(t *testing.T) {
 
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
-	go func() { h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch); close(done) }()
+	go func() {
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+		close(done)
+	}()
 
 	ch <- types.ChunkMsg{Delta: "first"}
 	if _, open := <-sub; !open {
@@ -174,7 +180,7 @@ func TestPumpForFollowers_CancelsOnSilentWorker(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", make(chan types.ChunkMsg))
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", make(chan types.ChunkMsg), partialAnswer{})
 		close(done)
 	}()
 
@@ -198,7 +204,7 @@ func TestPumpForFollowers_TruncatedStreamFailsFollowers(t *testing.T) {
 	ch <- types.ChunkMsg{Delta: "half an ans"}
 	close(ch)
 
-	h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch)
+	h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
 
 	text, sawDone := collect(t, sub)
 	if text != "half an ans" {
@@ -218,7 +224,10 @@ func TestPumpForFollowers_NoticesAFollowerLeaving(t *testing.T) {
 
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
-	go func() { h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch); close(done) }()
+	go func() {
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+		close(done)
+	}()
 	reg.Unsubscribe("h", live)
 	ch <- types.ChunkMsg{Delta: "for nobody"}
 

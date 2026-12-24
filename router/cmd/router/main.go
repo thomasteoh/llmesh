@@ -152,6 +152,7 @@ func main() {
 		Canceller:         h,
 		Limits:            adminHandler.State(),
 		Access:            adminHandler.State(),
+		Budgets:           adminHandler.State(),
 		ModelAttrs:        []api.ModelAttrSource{h, adminHandler.State()},
 		ProxyHops:         cfg.ProxyHops(),
 		Dedup:             dedup.New(logring.NewLogger(sink, "dedup", slog.LevelInfo)),

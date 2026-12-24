@@ -266,8 +266,9 @@ func (r *UsageRecorder) RecordUsage(model, owner, keyLabel string, prompt, cache
 	prompt = min(max(prompt, 0), maxTokensPerRequest)
 	cached = min(max(cached, 0), prompt)
 	completion = min(max(completion, 0), maxTokensPerRequest)
+	now := r.state.now()
 	k := usageKey{
-		bucket:   time.Now().UTC().Truncate(time.Hour),
+		bucket:   now.UTC().Truncate(time.Hour),
 		owner:    owner,
 		keyLabel: keyLabel,
 		model:    model,
@@ -283,6 +284,8 @@ func (r *UsageRecorder) RecordUsage(model, owner, keyLabel string, prompt, cache
 	d.CompletionTokens += int64(completion)
 	d.CachedPromptTokens += int64(cached)
 	r.mu.Unlock()
+	r.state.ledger.record(now, owner, keyLabel, model,
+		tokenCount{prompt: int64(prompt), cached: int64(cached), completion: int64(completion)})
 }
 
 func (r *UsageRecorder) loop() {
@@ -307,6 +310,7 @@ func (r *UsageRecorder) loop() {
 }
 
 func (r *UsageRecorder) pruneOld() {
+	r.state.ledger.prune(r.state.now())
 	if err := r.state.PruneUsageBefore(time.Now().Add(-usageRetention)); err != nil {
 		r.log.Warn("usage: prune failed", "error", err)
 	}

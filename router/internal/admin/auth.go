@@ -46,8 +46,13 @@ func (a *Admin) sessionUser(r *http.Request) (User, bool) {
 }
 
 // requireAuth wraps a handler, redirecting to /portal/login if no valid session.
+// Routes that accept portal tokens take one here too; see portal_tokens.go.
 func (a *Admin) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if secret, ok := bearerPortalToken(r); ok {
+			a.serveToken(w, r, secret, next)
+			return
+		}
 		u, ok := a.sessionUser(r)
 		if !ok {
 			// A script-issued request follows redirects transparently, so a 302

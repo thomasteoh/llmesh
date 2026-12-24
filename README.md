@@ -260,6 +260,8 @@ The **role mapping** (`provider-role=llmesh-role`, one per line) can grant any l
 
 The provider's userinfo endpoint says whose token it is but not which application it was issued to, so llmesh cannot check a token's audience. A listed subject can sign in with any access token the provider issued to it; list accounts used only by machines, not people.
 
+For scripts, a [portal token](#portal-tokens) is simpler and can do less. Token sign-in keeps working as described here.
+
 An address is only a sign-in identity once its owner has followed a link sent to it, so claiming someone else's gets you nothing. Sign-in links last 15 minutes, work once, and are invalidated by requesting another or by changing the address. Requesting one tells you nothing about whether the address has an account here.
 
 OAuth client secrets and the SMTP password are stored in the state database in plaintext. None is ever rendered back into the portal — each form shows only whether a secret is stored, and leaving its field blank keeps it. Protect the database file accordingly.
@@ -286,6 +288,73 @@ The two are **never added together**. Totals always report them side by side, be
 Requests on a model with no rate contribute nothing to cost, and are counted separately and shown as *N requests unpriced* beside the totals — an incomplete figure should look incomplete. Models appear in the pricing table if they are configured, currently served, **or** merely present in usage history, so a model you have since retired can still be priced.
 
 Currency is a display label only (default `USD`). llmesh applies no conversion, so use one currency across every rate or the totals will silently add unlike amounts.
+
+### Budgets
+
+A budget limits the tokens or the cost of an API key, or of a user or team across all the keys they own, per calendar day and per month. Every limit is optional and blank by default, so nothing changes until you set one; `0` allows nothing.
+
+| Budget of | Set on | By |
+|---|---|---|
+| API key | **API keys** | Anyone who can manage the key |
+| User, for their own keys | **Settings → Users** | Admins and owners (the `budget.manage` permission) |
+| Team, for the team's keys | **Teams** | Admins and owners (the `budget.manage` permission) |
+
+A key's budget guards against a runaway program, since its owner can raise it. To hold a person to a limit, set one on the user and on any team whose keys they use. Changes are audited.
+
+- Days and months are in **UTC**.
+- Budgets are checked when a request arrives. **Requests already accepted run to their end, so a budget can be overrun by what is in flight.**
+- At the limit, requests get a 429 with the code `insufficient_quota`, a message saying which limit was reached and when it resets, and `Retry-After`.
+- Cost uses the rates above, charged and estimated together. A model with no rate counts towards token limits only, and stays usable when a cost limit is reached; an alias falls back to its targets that are free.
+- When a backend reports no usage, or the caller hangs up early, tokens are estimated from the length of the text. A request that joined an identical one adds nothing.
+- Usage counts as soon as a request ends and is kept across restarts. A crash can lose the last 30 seconds of it.
+
+---
+
+### Portal tokens
+
+A portal token lets a script use the portal's HTTP API without a session. Create one under **Settings → Account**, choosing its permissions and an expiry of up to 365 days. It is stored hashed, shown once, and can be revoked there.
+
+```bash
+curl https://[HOST]/portal/api-keys \
+  -H "Authorization: Bearer $LLMESH_PORTAL_TOKEN" \
+  -d label=ci -d expires_days=30
+```
+
+- A token acts as the user who made it. Every request needs a permission that the token has **and** its owner still has. Disabling the owner stops their tokens.
+- No token can create or change portal tokens, passwords, sign-in methods, roles, policies, users, teams or router settings.
+- API keys and clients that a token creates outlive it.
+- Answers are JSON, and errors are `{"error": "..."}` with a 4xx or 5xx status. No CSRF token is needed, but a request that also carries a session cookie is treated as a browser's: its token is ignored.
+- The audit log names the token, as in `alice (token ci)`.
+
+Tokens work on these endpoints only. **Help → Portal tokens** also lists their fields.
+
+| Endpoint | Permission |
+|---|---|
+| `GET /portal/api/usage` | `usage.view` |
+| `GET /portal/api/perf` | `usage.view` |
+| `GET /portal/api/jobs` | `job.view` or `client.manage` |
+| `GET /portal/api/connections` | `client.view` |
+| `GET /portal/api/logs` | `settings.view` |
+| `GET /portal/api/audit` | `audit.view` |
+| `GET /portal/api-keys` | `key.view` |
+| `POST /portal/api-keys` | `key.create` |
+| `POST /portal/api-keys/revoke` | `key.manage` |
+| `POST /portal/api-keys/budget` | `key.manage` |
+| `POST /portal/api-keys/priority` | `key.limits` |
+| `POST /portal/api-keys/max-concurrent` | `key.limits` |
+| `GET /portal/clients` | `client.view` |
+| `POST /portal/clients` | `client.create` |
+| `POST /portal/clients/revoke` | `client.manage` |
+| `POST /portal/clients/owner-slots` | `client.share` |
+| `POST /portal/clients/sharing` | `client.share` |
+| `POST /portal/jobs/cancel` | `job.cancel` or `client.manage` |
+| `POST /portal/queue/cancel` | `queue.cancel` |
+| `POST /portal/model-aliases` | `alias.manage` |
+| `POST /portal/model-aliases/reorder` | `alias.manage` |
+| `POST /portal/model-aliases/delete` | `alias.manage` |
+| `POST /portal/settings/pricing` | `pricing.manage` |
+| `POST /portal/settings/pricing/delete` | `pricing.manage` |
+| `POST /portal/budgets/owner` | `budget.manage` |
 
 ---
 
@@ -632,6 +701,7 @@ Replace `[HOST]` and `[PORT]` with your router's address (port default: `53002`)
 | `GET /metrics` | Prometheus metrics, including inference speed percentiles; per model, never per user (no auth) |
 | `GET /` | Redirects to the portal |
 | `GET /portal` | Portal: sign-in, then the admin dashboard |
+| `/portal/...` with a portal token | Manage keys, clients, aliases, rates and budgets, and read usage and logs; see [Portal tokens](#portal-tokens) |
 | `POST /portal/api/token-login` | Portal session for an allowlisted machine account (off by default; needs a provider access token) |
 
 All `/v1/*` endpoints require `Authorization: Bearer <api-key>`.
@@ -694,6 +764,8 @@ Errors come in the shape of the API you called. If output has already been strea
 | 429, 529 | The same status, and its `Retry-After` if it sent one | On another client that can serve it, if there is one. Otherwise no, so the caller can back off |
 | 503 | 503, after the retries | Up to 3 attempts |
 | Anything else, including 401 and 403 | 502 without details. The key refused was the worker's, not the caller's. | Up to 3 attempts |
+
+A 429 with the code `insufficient_quota` comes from the router itself: a [budget](#budgets) is used up.
 
 Workers from before this was added send no status. Their errors are reported as 502.
 
