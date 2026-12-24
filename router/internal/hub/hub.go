@@ -101,6 +101,7 @@ type Client struct {
 	ModelContextTrainSizes map[string]int      // model name → n_ctx_train in tokens (0 = unknown)
 	ModelModalities        map[string][]string // model name → advertised input modalities; absent = unknown
 	ModelNative            map[string][]string // model name → API formats it takes verbatim; absent = none
+	ModelSlots             map[string]int      // model name → its own job limit; absent = MaxConcurrent
 	MaxConcurrent          int                 // 0 until "register" message received
 	inFlight               atomic.Int32
 	// localBusy is how many slots the worker reports its local API using or
@@ -554,6 +555,7 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		client.ModelContextTrainSizes = make(map[string]int)
 		client.ModelModalities = make(map[string][]string)
 		client.ModelNative = make(map[string][]string)
+		client.ModelSlots = make(map[string]int)
 		for _, m := range msg.Models {
 			client.Models[m.Name] = true
 			if m.ContextSize > 0 {
@@ -564,6 +566,9 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			}
 			if len(m.Modalities) > 0 {
 				client.ModelModalities[m.Name] = m.Modalities
+			}
+			if m.MaxConcurrent > 0 {
+				client.ModelSlots[m.Name] = m.MaxConcurrent
 			}
 			if len(m.Native) > 0 {
 				client.ModelNative[m.Name] = m.Native
@@ -869,6 +874,7 @@ func (c *Client) summary() ClientSummary {
 		OwnerSlots:        maps.Clone(c.OwnerSlots),
 		ModelModalities:   c.ModelModalities,
 		ModelNative:       c.ModelNative,
+		ModelSlots:        c.ModelSlots,
 		LimitedUntil:      maps.Clone(c.limitedUntil),
 	}
 }
@@ -1073,7 +1079,11 @@ func (h *Hub) ActivityByModel() []ModelActivity {
 		for m := range c.Models {
 			a := at(m)
 			a.clients++
-			a.totalSlots += c.MaxConcurrent
+			slots := c.MaxConcurrent
+			if n := c.ModelSlots[m]; n > 0 {
+				slots = min(slots, n)
+			}
+			a.totalSlots += slots
 			if sz := c.ModelContextSizes[m]; sz > a.ctx {
 				a.ctx = sz
 			}
@@ -1690,7 +1700,8 @@ type ConnectedClientInfo struct {
 	ModelContextTrainSizes map[string]int
 	MaxConcurrent          int
 	InFlight               int
-	OwnerSlots             map[string]int       // model → slots reserved for owner; 0/unset = fully shared
+	OwnerSlots             map[string]int // model → slots reserved for owner; 0/unset = fully shared
+	ModelSlots             map[string]int
 	LimitedUntil           map[string]time.Time // see types.ClientSummary
 }
 
@@ -1721,6 +1732,7 @@ func (h *Hub) ConnectedClientsByToken(token string) []ConnectedClientInfo {
 				MaxConcurrent:          c.MaxConcurrent,
 				InFlight:               c.InFlight(),
 				OwnerSlots:             ownerSlots,
+				ModelSlots:             c.ModelSlots,
 				LimitedUntil:           maps.Clone(c.limitedUntil),
 			})
 		}

@@ -223,8 +223,9 @@ func (a *Admin) modelCapacity(username string) map[string]*viewerCapacity {
 			// What sharing leaves this person: jobs from others count against
 			// the reserved-slot limit, their own against the per-person cap.
 			mine, ownerBusy := 0, localBusy[ci.ID]
-			others := make(map[string]int)
+			others, running := make(map[string]int), make(map[string]int)
 			for _, j := range a.hub.JobRefsOn(ci.ID) {
+				running[j.Model]++
 				if j.Owner == username {
 					mine++
 				}
@@ -236,6 +237,9 @@ func (a *Admin) modelCapacity(username string) map[string]*viewerCapacity {
 			}
 			for _, m := range ci.Models {
 				slots, free := ci.MaxConcurrent, room[ci.ID]
+				if n := ci.ModelSlots[m]; n > 0 && n < slots {
+					slots, free = n, min(free, n-running[m])
+				}
 				if time.Now().Before(ci.LimitedUntil[m]) {
 					free = 0
 				}

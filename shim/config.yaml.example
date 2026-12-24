@@ -15,6 +15,7 @@ models:
   # ── OpenAI ────────────────────────────────────────────────────────────────────
   - name: "gpt-4o"
     context_size: 128000
+    # max_concurrent: 2    # optional - this model's own limit, below the total above
     backend:
       type: http
       url: "https://api.openai.com"

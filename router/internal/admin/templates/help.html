@@ -185,6 +185,7 @@ models:
             <tr><td><code>models[].name</code></td><td>no</td><td>auto</td><td>Model name as callers will request it. When omitted, auto-detected from the endpoint&rsquo;s <code>/v1/models</code> at connect time. Aliases are managed server-side &mdash; see <a href="#model-aliases" data-doc="model-aliases">Model aliases</a>.</td></tr>
             <tr><td><code>models[].endpoint</code></td><td>yes</td><td>&mdash;</td><td>llama.cpp base URL. Client appends <code>/v1/chat/completions</code>.</td></tr>
             <tr><td><code>models[].context_size</code></td><td>no</td><td>auto</td><td>Context window in tokens. Auto-detected from llama.cpp and vLLM. Set it for backends that report none, such as MLX&rsquo;s server.</td></tr>
+            <tr><td><code>models[].max_concurrent</code></td><td>no</td><td>auto</td><td>Limit on this model&rsquo;s jobs, below the total <code>max_concurrent</code>. When neither is set, each model is limited to the slots its own endpoint reports.</td></tr>
             <tr><td><code>models[].chat_template</code></td><td>no</td><td>&mdash;</td><td>Jinja2 chat template sent with each request, for backends that accept one. llama.cpp ignores it. See <a href="#chat-templates" data-doc="chat-templates">Chat templates</a>.</td></tr>
           </tbody>
         </table>
@@ -240,6 +241,7 @@ models:
             <tr><td><code>shutdown_drain</code></td><td>no</td><td>60s</td><td>How long SIGTERM lets jobs in flight finish before the rest are handed back to the router. A second signal stops at once.</td></tr>
             <tr><td><code>models[].name</code></td><td>yes</td><td>&mdash;</td><td>Model name as used by callers (e.g. <code>gpt-4o</code>). Must match what clients request.</td></tr>
             <tr><td><code>models[].context_size</code></td><td>no</td><td>0</td><td>Context window in tokens, reported to the router scheduler. Set for better scheduling decisions.</td></tr>
+            <tr><td><code>models[].max_concurrent</code></td><td>no</td><td>none</td><td>Limit on this model&rsquo;s jobs, below the total <code>max_concurrent</code>.</td></tr>
             <tr><td><code>models[].backend</code></td><td>yes</td><td>&mdash;</td><td>Backend config block. See below.</td></tr>
           </tbody>
         </table>

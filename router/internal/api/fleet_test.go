@@ -124,3 +124,20 @@ func TestFleetCapabilities(t *testing.T) {
 		t.Errorf("any = %v", got)
 	}
 }
+
+func TestFleetSlots_ModelLimit(t *testing.T) {
+	f := tableFleet{clients: []types.ClientSummary{{ID: "c", Owner: "alice", MaxConcurrent: 5, InFlight: 1,
+		Models: set("small", "big"), ModelSlots: map[string]int{"small": 1}, OwnerSlots: map[string]int{"small": 1}}},
+		jobs:  map[string][]types.JobRef{"c": {{Owner: "alice", Model: "small"}}},
+		pairs: map[string]types.Pairing{}}
+	if a, n, _ := slotsFor(f.view("alice"), "small"); a != 0 || n != 1 {
+		t.Errorf("small: %d of %d, want 0 of 1", a, n)
+	}
+	if a, n, _ := slotsFor(f.view("alice"), "big"); a != 4 || n != 5 {
+		t.Errorf("big: %d of %d, want 4 of 5", a, n)
+	}
+	// The one slot is the owner's, so nobody else can count on the model.
+	if got := f.view("bob").models(); !slices.Equal(got, []string{"big"}) {
+		t.Errorf("bob sees %v, want only big", got)
+	}
+}

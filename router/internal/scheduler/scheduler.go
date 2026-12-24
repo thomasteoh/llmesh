@@ -335,6 +335,18 @@ func (s *Scheduler) drainQueue() {
 					}
 				}
 				allow := func(model string) bool {
+					slots := client.SlotsFor(model)
+					if slots < client.MaxConcurrent {
+						n := 0
+						for _, j := range runningOn(client.ID) {
+							if j.Model == model {
+								n++
+							}
+						}
+						if n >= slots {
+							return false
+						}
+					}
 					// Slots the client keeps back from non-owner-side requesters.
 					if p.OwnerSide {
 						return true
@@ -349,7 +361,7 @@ func (s *Scheduler) drainQueue() {
 							others++
 						}
 					}
-					return others < client.MaxConcurrent-reserved
+					return others < slots-reserved
 				}
 				m, tier, ok := placeOn(req, client, aliasTargets, func(model string) bool {
 					return !client.Limited(model) && allow(model)
@@ -513,7 +525,7 @@ func (s *Scheduler) CanRun(req types.InferenceRequest) bool {
 			continue
 		}
 		if _, _, ok := placeOn(&req, c, aliases, func(model string) bool {
-			return !c.Limited(model) && (p.OwnerSide || p.ReservedFor(model) < c.MaxConcurrent)
+			return !c.Limited(model) && (p.OwnerSide || p.ReservedFor(model) < c.SlotsFor(model))
 		}); ok {
 			return true
 		}

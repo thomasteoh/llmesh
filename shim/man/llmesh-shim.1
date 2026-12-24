@@ -106,6 +106,9 @@ Optional context window size in tokens, reported to the router.
 Set this to help the router's scheduler make better decisions.
 If omitted or zero the router uses a default estimate.
 .TP
+.B max_concurrent
+Optional limit on this model's jobs, below the shim's total.
+.TP
 .B backend
 Backend configuration block.
 See

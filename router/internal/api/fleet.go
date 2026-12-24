@@ -35,7 +35,7 @@ type fleetClient struct {
 // serves reports whether the requester can ever get model from this client:
 // it has the model, and does not reserve every slot of it for others.
 func (c fleetClient) serves(model string) bool {
-	return c.Models[model] && (c.pairing.OwnerSide || c.pairing.ReservedFor(model) < c.MaxConcurrent)
+	return c.Models[model] && (c.pairing.OwnerSide || c.pairing.ReservedFor(model) < c.SlotsFor(model))
 }
 
 // fleet is the connected clients as one requester sees them: clients that
@@ -208,12 +208,14 @@ func (f fleet) slots() []types.ModelSlots {
 	for _, c := range f.clients {
 		var jobs []types.JobRef
 		ownerBusy, mine := c.LocalBusy > 0, 0
-		if !c.pairing.OwnerSide {
+		if !c.pairing.OwnerSide || len(c.ModelSlots) > 0 {
 			jobs = f.source.JobRefsOn(c.ID)
 		}
+		running := map[string]int{}
 		// others[model] is the jobs counted against the reserved slots.
 		others := map[string]int{}
 		for _, j := range jobs {
+			running[j.Model]++
 			ownerSide := j.Owner == c.Owner
 			if f.policy != nil {
 				ownerSide = f.policy.Pair(j.Owner, c.ClientSummary).OwnerSide
@@ -237,8 +239,11 @@ func (f fleet) slots() []types.ModelSlots {
 				byModel[m] = s
 			}
 			s.ContextSize = max(s.ContextSize, c.ModelContextSizes[m])
-			total := c.MaxConcurrent
+			total := c.SlotsFor(m)
 			free := max(0, c.MaxConcurrent-c.InFlight)
+			if total < c.MaxConcurrent {
+				free = min(free, total-running[m])
+			}
 			if c.Draining || c.Limited(m) {
 				free = 0
 			}

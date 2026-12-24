@@ -162,3 +162,35 @@ func TestUnansweredPropsKeepsLast(t *testing.T) {
 		t.Errorf("after an unanswered probe: %+v, %d slots", ms, slots)
 	}
 }
+
+// A client's total pools its endpoints' slots, so each model says how many it
+// can use itself.
+func TestModelSlotLimits(t *testing.T) {
+	var healthy atomic.Bool
+	healthy.Store(true)
+	one, two := fakeBackend(t, &healthy), fakeBackend(t, &healthy)
+	a, b := clientPkg.ModelConfig{Name: "a", Endpoint: one}, clientPkg.ModelConfig{Name: "b", Endpoint: two}
+	limited := a
+	limited.MaxConcurrent = 1
+	for name, c := range map[string]struct {
+		total  int
+		models []clientPkg.ModelConfig
+		want   []int
+	}{
+		"one endpoint":           {0, []clientPkg.ModelConfig{a}, []int{0}},
+		"two endpoints":          {0, []clientPkg.ModelConfig{a, b}, []int{2, 2}},
+		"set for a model":        {0, []clientPkg.ModelConfig{limited, b}, []int{1, 2}},
+		"total set by hand":      {8, []clientPkg.ModelConfig{a, b}, []int{0, 0}},
+		"both set by hand":       {8, []clientPkg.ModelConfig{limited, b}, []int{1, 0}},
+		"two models, one server": {0, []clientPkg.ModelConfig{a, {Name: "b", Endpoint: one}}, []int{0, 0}},
+	} {
+		p := provider(c.models...)
+		p.cfg.MaxConcurrent = c.total
+		ms, _ := p.Models(context.Background())
+		for i, m := range ms {
+			if m.MaxConcurrent != c.want[i] {
+				t.Errorf("%s: %s limited to %d, want %d", name, m.Name, m.MaxConcurrent, c.want[i])
+			}
+		}
+	}
+}
