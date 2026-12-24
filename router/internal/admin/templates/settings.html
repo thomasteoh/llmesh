@@ -632,8 +632,13 @@
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
           <div class="form-group mb-3">
+            <label><input type="checkbox" name="reqopt.coalesce" {{if .Opt.Coalesce}}checked{{end}}> Coalesce identical requests</label>
+            <p class="table-hint">When the same user sends an identical request while the first is still running, answer both from one run. Leave off if anyone samples a prompt several times at once to get varied answers.</p>
+          </div>
+
+          <div class="form-group mb-3" style="margin-left:1.5rem">
             <label><input type="checkbox" name="reqopt.coalesce_normalize" {{if .Opt.CoalesceNormalize}}checked{{end}}> Normalize for coalescing</label>
-            <p class="table-hint">Canonicalize JSON (sort keys, drop insignificant whitespace, trim string content) when hashing for dedup, so semantically identical requests coalesce. Affects the dedup hash only; the dispatched request is unchanged.</p>
+            <p class="table-hint">Canonicalize JSON (sort keys, drop insignificant whitespace, trim string content) when hashing for dedup, so semantically identical requests coalesce. Affects the dedup hash only; the dispatched request is unchanged. Only takes effect when "Coalesce identical requests" is on.</p>
           </div>
 
           <div class="form-group mb-3">

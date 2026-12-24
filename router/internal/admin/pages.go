@@ -1585,6 +1585,7 @@ func (a *Admin) handleCostCurrencyUpdate(w http.ResponseWriter, r *http.Request)
 // optFormKeys lists the request-optimization settings keys in the order they
 // appear on the form. Each maps to a checkbox whose form field name is the key.
 var optFormKeys = []string{
+	"reqopt.coalesce",
 	"reqopt.coalesce_normalize",
 	"reqopt.prefix_affinity",
 	"reqopt.clean_requests",

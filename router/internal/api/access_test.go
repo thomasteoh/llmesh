@@ -32,29 +32,25 @@ func (f *fakeAccess) AuthorizeModels(key, endpoint, ip string, candidates []stri
 	return out, ""
 }
 
-type fakeModels struct{ infos []types.ModelInfo }
+// fakeFleet is a set of clients with nothing running on them.
+type fakeFleet []types.ClientSummary
 
-func (m fakeModels) ActiveModels() []string {
-	var out []string
-	for _, i := range m.infos {
-		out = append(out, i.Name)
+func (f fakeFleet) Clients() []types.ClientSummary  { return f }
+func (f fakeFleet) JobRefsOn(string) []types.JobRef { return nil }
+
+func fleetServing(models ...string) fakeFleet {
+	c := types.ClientSummary{ID: "c1", Owner: "bob", MaxConcurrent: 1, Models: map[string]bool{}}
+	for _, m := range models {
+		c.Models[m] = true
 	}
-	return out
-}
-func (m fakeModels) ActiveModelInfos() []types.ModelInfo { return m.infos }
-func (m fakeModels) AvailableSlotsByModel(string) []types.ModelSlots {
-	var out []types.ModelSlots
-	for _, i := range m.infos {
-		out = append(out, types.ModelSlots{Model: i.Name, AvailableSlots: 1, TotalSlots: 1})
-	}
-	return out
+	return fakeFleet{c}
 }
 
 func TestModelAccessAtAdmission(t *testing.T) {
 	keys := limitKeys{labels: map[string]string{"sk-a": "alice/k"}}
 	access := &fakeAccess{allow: map[string]bool{"qwen3": true}}
 	h := &Handler{Keys: keys, Access: access,
-		Models:  fakeModels{infos: []types.ModelInfo{{Name: "gpt-4o"}, {Name: "qwen3"}}},
+		Fleet:   fleetServing("gpt-4o", "qwen3"),
 		Aliases: fakeAliases{"smart": {"gpt-4o", "qwen3"}, "paid": {"gpt-4o"}}}
 
 	send := func(model string) (w *httptest.ResponseRecorder) {
@@ -95,7 +91,7 @@ func TestModelAccessAtAdmission(t *testing.T) {
 func TestModelListIsFiltered(t *testing.T) {
 	keys := limitKeys{labels: map[string]string{"sk-a": "alice/k"}}
 	h := &Handler{Keys: keys, Access: &fakeAccess{allow: map[string]bool{"qwen3": true}},
-		Models:  fakeModels{infos: []types.ModelInfo{{Name: "gpt-4o"}, {Name: "qwen3"}}},
+		Fleet:   fleetServing("gpt-4o", "qwen3"),
 		Aliases: fakeAliases{"smart": {"gpt-4o", "qwen3"}, "paid": {"gpt-4o"}}}
 	for _, path := range []string{"/v1/models", "/v1/models/slots"} {
 		r := httptest.NewRequest("GET", path, nil)

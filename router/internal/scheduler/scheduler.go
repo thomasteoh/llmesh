@@ -120,27 +120,8 @@ func New(q JobQueue, h Dispatcher, aliases AliasProvider, logger *slog.Logger) *
 // Must be called before Start. Safe to leave unset (prefix affinity disabled).
 func (s *Scheduler) SetOptProvider(p OptProvider) { s.opts = p }
 
-// Pairing is whether a requester may run on a client and on what terms,
-// decided by access management (see authz.ClientPairing).
-type Pairing struct {
-	Allowed bool
-	// OwnerSide is the client's owner, or a member of the team that owns it.
-	OwnerSide bool
-	// IdleOnly serves the requester only while no owner-side work runs.
-	IdleOnly bool
-	// Reserved is slots held back from the requester per model; "*" covers
-	// models not listed.
-	Reserved map[string]int
-	// PerRequesterMax caps the requester's concurrent jobs on the client.
-	PerRequesterMax int
-}
-
-func (p Pairing) reservedFor(model string) int {
-	if n, ok := p.Reserved[model]; ok {
-		return n
-	}
-	return p.Reserved["*"]
-}
+// Pairing is whether a requester may run on a client and on what terms.
+type Pairing = types.Pairing
 
 // PairingPolicy decides pairings; implementations must be cheap, since the
 // scheduler asks once per requester per client per drain.
@@ -345,7 +326,7 @@ func (s *Scheduler) drainQueue() {
 					if p.OwnerSide {
 						return true
 					}
-					reserved := p.reservedFor(model)
+					reserved := p.ReservedFor(model)
 					if reserved <= 0 {
 						return true
 					}
@@ -553,10 +534,8 @@ func betterClient(a, b types.ClientSummary) bool {
 // request carries (unknown capabilities pass), and it takes the caller's own
 // format when the router could not convert the request.
 func fitsModel(req *types.InferenceRequest, client types.ClientSummary, model string) bool {
-	if req.WordCount > 0 {
-		if ctx := client.ModelContextSizes[model]; ctx > 0 && types.EstimateTokens(req.WordCount, req.MaxTokens) > ctx {
-			return false
-		}
+	if ctx := client.ModelContextSizes[model]; ctx > 0 && req.ContextTokens > ctx {
+		return false
 	}
 	if len(req.Modalities) > 0 && !types.ModalitiesCompatible(client.ModelModalities[model], req.Modalities) {
 		return false

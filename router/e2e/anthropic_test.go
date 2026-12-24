@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"io"
+	"llmesh/pkg/types"
 	"net/http"
 	"strings"
 	"testing"
@@ -75,6 +76,8 @@ func TestE2E_AnthropicCountTokens(t *testing.T) {
 // type its SDKs map to exception classes.
 func TestE2E_AnthropicErrorShape(t *testing.T) {
 	s := setupTestStack(t)
+	connectMockClient(t, s.URL, s.ClientToken, []types.ModelInfo{{Name: "m"}})
+	waitForModel(t, s.URL, s.APIKey, "m")
 	key := map[string]string{"x-api-key": s.APIKey}
 	cases := []struct {
 		name, path, body string

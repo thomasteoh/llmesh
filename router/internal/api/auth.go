@@ -74,6 +74,17 @@ func workerError(w http.ResponseWriter, msg string) {
 	fmt.Fprintf(w, `{"error":{"message":%s,"type":"worker_error"}}`+"\n", b)
 }
 
+// writeError writes an error in OpenAI's shape. code is optional.
+func writeError(w http.ResponseWriter, status int, typ, code, msg string) {
+	e := map[string]any{"message": msg, "type": typ}
+	if code != "" {
+		e["code"] = code
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]any{"error": e})
+}
+
 func internalError(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusInternalServerError)

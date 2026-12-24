@@ -139,7 +139,8 @@ func main() {
 
 	apiHandler = &api.Handler{
 		Keys:              adminHandler.State(),
-		Models:            h,
+		Fleet:             h,
+		Pairing:           admin.SchedulerPairing{State: adminHandler.State()},
 		Aliases:           adminHandler.State(),
 		Opts:              adminHandler.State(),
 		Stats:             reqStats,
@@ -148,11 +149,6 @@ func main() {
 		Correlation:       store,
 		Scheduler:         sched,
 		Canceller:         h,
-		Workers:           h,
-		ContextSizes:      h,
-		Modalities:        h,
-		Native:            h,
-		InFlight:          h,
 		Limits:            adminHandler.State(),
 		Access:            adminHandler.State(),
 		ModelAttrs:        []api.ModelAttrSource{h, adminHandler.State()},

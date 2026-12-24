@@ -122,9 +122,6 @@ func TestShutdownReleaseStopsNewJobs(t *testing.T) {
 	if n := len(h.AvailableClientList()); n != 0 {
 		t.Error("a worker that is shutting down was still offered jobs")
 	}
-	if len(h.AvailableModels()) != 0 {
-		t.Error("a shutting-down worker's models still count as available")
-	}
 }
 
 func TestFinalErrorIsNotRetried(t *testing.T) {
