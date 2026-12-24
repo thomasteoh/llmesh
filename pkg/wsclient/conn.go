@@ -28,14 +28,20 @@ const (
 	pongWait       = 60 * time.Second
 	initialBackoff = time.Second
 	maxBackoff     = 60 * time.Second
-	// writeWait bounds a single data-frame write. Without it a stalled TCP send
-	// window holds gorilla's write mutex indefinitely, which blocks the pings
-	// that keep the router's side of this connection alive.
-	writeWait = 30 * time.Second
 	// pingWriteWait bounds a ping write. Short, because a ping that cannot go
 	// out within it is better retried on the next tick than left queued.
 	pingWriteWait = 10 * time.Second
 )
+
+// writeWait bounds a single data-frame write. Without it a stalled TCP send
+// window holds gorilla's write mutex indefinitely, which blocks the pings
+// that keep the router's side of this connection alive.
+// A variable for tests.
+var writeWait = 30 * time.Second
+
+// closeWait bounds sending the close frame at shutdown, and then waiting for
+// the router to answer it. A variable for tests.
+var closeWait = 2 * time.Second
 
 // reprobeInterval is how often a ModelWatcher's models are probed again, so a
 // backend that comes up, goes down, or is withdrawn is reflected in what the
@@ -92,6 +98,8 @@ type JobDispatcher interface {
 	Dispatch(ctx context.Context, job types.JobMsg, send func(any) error) error
 }
 
+type jobCancel struct{ cancel context.CancelFunc }
+
 // Conn manages a WebSocket connection to the router with automatic reconnection.
 // It is safe to call Run from a single goroutine.
 type Conn struct {
@@ -109,7 +117,10 @@ type Conn struct {
 	mu        sync.Mutex
 	ws        *websocket.Conn
 	cancelsMu sync.Mutex
-	cancels   map[string]context.CancelFunc
+	// cancels holds the jobs in progress by request ID. The value is a pointer
+	// so that a finishing job can tell its own entry from that of a retry the
+	// router has since sent under the same ID.
+	cancels map[string]*jobCancel
 
 	// localBusy is set while the router on the current connection has
 	// announced types.FeatureLocalBusy: it is told about local load, and a
@@ -129,6 +140,8 @@ type Conn struct {
 	// announced types.FeatureDrain; without it shutdown does not wait,
 	// since an older router would keep sending jobs meanwhile.
 	routerDrain atomic.Bool
+	// online is set while registered with the router.
+	online atomic.Bool
 	// draining is set once shutdown has begun waiting for jobs.
 	draining atomic.Bool
 }
@@ -153,7 +166,7 @@ func New(
 		jobs:        jobs,
 		log:         log,
 		pool:        newSlotPool(),
-		cancels:     make(map[string]context.CancelFunc),
+		cancels:     make(map[string]*jobCancel),
 		localKick:   make(chan struct{}, 1),
 		recheckKick: make(chan struct{}, 1),
 	}
@@ -245,6 +258,9 @@ func (c *Conn) Pool() *SlotPool { return c.pool }
 
 // Run connects to the router and reconnects on disconnect. Blocks until ctx is cancelled.
 func (c *Conn) Run(ctx context.Context) {
+	if w, ok := c.models.(ModelWatcher); ok && w.WatchModels() {
+		go c.probeWhileOffline(ctx, reprobeInterval)
+	}
 	backoff := initialBackoff
 	first := true
 	for {
@@ -256,6 +272,7 @@ func (c *Conn) Run(ctx context.Context) {
 		}
 		first = false
 		registered, err := c.connect(ctx)
+		c.online.Store(false)
 		c.st.SetConnected(false)
 		if ctx.Err() != nil {
 			return // graceful shutdown completed
@@ -428,14 +445,17 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 					Reason:    types.ReleaseShutdown,
 				})
 			}
-			// Cancel job goroutines, then send WS close so the read loop exits.
+			// Cancel job goroutines, then send WS close. The read loop exits
+			// when the router answers it, or when the timer closes the
+			// connection under it. WriteControl, because WriteMessage would
+			// use the deadline the last send left behind: on a worker idle for
+			// longer than that the close frame never went out, and shutdown
+			// hung until the read deadline.
 			connCancel()
-			c.mu.Lock()
-			if c.ws == conn {
-				conn.WriteMessage(websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-			}
-			c.mu.Unlock()
+			_ = conn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
+				time.Now().Add(closeWait))
+			time.AfterFunc(closeWait, func() { conn.Close() })
 		case <-connCtx.Done():
 		}
 	}()
@@ -462,6 +482,7 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 		return registered, err
 	}
 	registered = true
+	c.online.Store(true)
 	c.st.SetConnected(true)
 	c.log.Info("ws: registered with router", "models", models, "max_concurrent", maxConc)
 
@@ -528,21 +549,24 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 			}
 			// Register the cancel func before spawning so a "cancel" message can
 			// abort the job even while it is still waiting for a slot.
-			jobCtx, jobCancel := context.WithCancel(connCtx)
+			jobCtx, cancel := context.WithCancel(connCtx)
+			entry := &jobCancel{cancel: cancel}
 			c.cancelsMu.Lock()
-			c.cancels[job.Request.ID] = jobCancel
+			c.cancels[job.Request.ID] = entry
 			c.cancelsMu.Unlock()
 			// Acquire the slot inside the goroutine — never on the read loop.
 			// Blocking here would stall pong processing (dropping the connection
 			// after pongWait) and cancel handling. This matters because local API
 			// requests consume slots the router does not know about, so a router
 			// job can wait arbitrarily long for a slot.
-			go func(j types.JobMsg, jobCtx context.Context, jobCancel context.CancelFunc) {
+			go func(j types.JobMsg) {
 				defer func() {
 					c.cancelsMu.Lock()
-					delete(c.cancels, j.Request.ID)
+					if c.cancels[j.Request.ID] == entry {
+						delete(c.cancels, j.Request.ID)
+					}
 					c.cancelsMu.Unlock()
-					jobCancel()
+					cancel()
 				}()
 				defer func() {
 					if r := recover(); r != nil {
@@ -577,16 +601,45 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 				if err := c.jobs.Dispatch(jobCtx, j, send); err != nil {
 					c.st.IncrError()
 				}
-			}(job, jobCtx, jobCancel)
+			}(job)
 
 		case "cancel":
 			c.cancelsMu.Lock()
-			if cancel, ok := c.cancels[in.RequestID]; ok {
+			if job, ok := c.cancels[in.RequestID]; ok {
 				c.log.Info("ws: cancelling job", "request_id", in.RequestID)
-				cancel()
+				job.cancel()
 				delete(c.cancels, in.RequestID)
 			}
 			c.cancelsMu.Unlock()
+		}
+	}
+}
+
+// probeWhileOffline probes models at startup and then every interval while not
+// registered with the router, so that local requests, which do not need the
+// router, find the models' names and the real slot count during an outage.
+func (c *Conn) probeWhileOffline(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if !c.online.Load() {
+			models, slots := c.models.Models(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			// With nothing up there is no slot count to go by; keep what the
+			// pool has. Once registered, connect sets the capacity.
+			if len(models) > 0 && !c.online.Load() {
+				if c.maxConc > 0 {
+					slots = c.maxConc
+				}
+				c.pool.Init(slots)
+			}
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
 		}
 	}
 }

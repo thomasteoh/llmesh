@@ -390,3 +390,90 @@ func TestShutdownWithoutDrainSupportIsImmediate(t *testing.T) {
 		t.Error("an older router was sent a draining message")
 	}
 }
+
+// A worker that has sent nothing for longer than writeWait must still close
+// promptly: the close frame must not inherit the last send's deadline.
+func TestIdleShutdownIsPrompt(t *testing.T) {
+	old := writeWait
+	writeWait = 50 * time.Millisecond
+	t.Cleanup(func() { writeWait = old })
+
+	f := newFakeRouter(t, nil)
+	models := &switchModels{}
+	models.set(types.ModelInfo{Name: "m"})
+	c := New(f.srv.URL, "ct-test", 1, "test", nopStats{}, models, &countingJobs{}, slog.Default())
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	f.waitFor(t, "register", 1)
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("an idle worker did not shut down promptly")
+	}
+}
+
+// unwindingJobs takes a moment to return once cancelled, as an HTTP request
+// to a backend does.
+type unwindingJobs struct {
+	started chan struct{}
+	ended   atomic.Int32
+}
+
+func (*unwindingJobs) Try(types.JobMsg, func(any) error) bool { return true }
+func (j *unwindingJobs) Dispatch(ctx context.Context, _ types.JobMsg, _ func(any) error) error {
+	j.started <- struct{}{}
+	<-ctx.Done()
+	time.Sleep(20 * time.Millisecond)
+	j.ended.Add(1)
+	return nil
+}
+
+// The router cancels a job that took too long and sends it again under the
+// same ID. The first run ending must not make the second uncancellable.
+func TestRetriedJobCanBeCancelled(t *testing.T) {
+	f := newFakeRouter(t, nil)
+	jobs := &unwindingJobs{started: make(chan struct{}, 2)}
+	models := &lateModels{}
+	models.ready.Store(true) // two slots
+	c := runConn(t, f, models, jobs)
+	f.waitFor(t, "register", 1)
+	job, _ := json.Marshal(types.JobMsg{Type: "job", Request: types.InferenceRequest{ID: "j1", Model: "llama3"}})
+	cancel, _ := json.Marshal(types.CancelMsg{Type: "cancel", RequestID: "j1"})
+	f.write(job)
+	<-jobs.started
+	f.write(cancel)
+	f.write(job)
+	<-jobs.started
+	time.Sleep(100 * time.Millisecond) // the first run has unwound
+	if n := c.jobCount(); n != 1 {
+		t.Errorf("jobs held = %d, want the retry", n)
+	}
+	f.write(cancel)
+	time.Sleep(200 * time.Millisecond)
+	if n := jobs.ended.Load(); n != 2 {
+		t.Errorf("%d of 2 runs ended after both were cancelled", n)
+	}
+}
+
+// Local requests need the backend's slot count, and the client its models'
+// names, whether or not the router can be reached.
+func TestProbesWithoutRouter(t *testing.T) {
+	models := &lateModels{}
+	models.ready.Store(true) // two slots
+	c := New("ws://127.0.0.1:1", "ct-test", 0, "test", nopStats{}, models, &countingJobs{}, slog.Default())
+	c.Pool().Init(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	deadline := time.Now().Add(2 * time.Second)
+	for c.Pool().Capacity() != 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("capacity = %d with the router down, want 2", c.Pool().Capacity())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
