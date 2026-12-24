@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-
-	"llmesh/pkg/types"
 )
 
 func postAnthropic(t *testing.T, url, path, body string, header map[string]string) (int, []byte) {
