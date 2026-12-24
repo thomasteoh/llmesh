@@ -112,8 +112,10 @@ func scanAPIKey(sc rowScanner) (APIKey, error) {
 		&created, &expires, &used, &k.CreatedBy, &scope); err != nil {
 		return APIKey{}, err
 	}
-	if scope != "" {
-		_ = json.Unmarshal([]byte(scope), &k.Scope)
+	if scope != "" && json.Unmarshal([]byte(scope), &k.Scope) != nil {
+		// Without its limits the key would reach everything its owner can, so
+		// an unreadable scope expires it, as an unreadable expiry does.
+		expires = "unreadable scope"
 	}
 	k.CreatedAt, _ = time.Parse(time.RFC3339, created)
 	if expires != "" {

@@ -419,6 +419,26 @@ func TestAPIKeyExpiryAndLastUse(t *testing.T) {
 	}
 }
 
+// Dropping limits that cannot be read would widen the key to all its owner may
+// reach.
+func TestAPIKeyUnreadableScopeIsRefused(t *testing.T) {
+	s := newTestState(t)
+	s.AddUser(User{Username: "ann", Role: "member"})
+	k := testAPIKey("scoped", "ann", "sk-ann-scoped1", "normal")
+	k.Scope.Models = []string{"m"}
+	k.ExpiresAt = time.Now().Add(time.Hour)
+	s.AddAPIKey(k)
+	if !s.ValidAPIKey("sk-ann-scoped1") {
+		t.Fatal("a scoped key was refused")
+	}
+	if _, err := s.db.Exec(`UPDATE api_keys SET scope = '{"models":['`); err != nil {
+		t.Fatal(err)
+	}
+	if s.ValidAPIKey("sk-ann-scoped1") {
+		t.Error("a key whose scope cannot be read was accepted")
+	}
+}
+
 func TestAPIKeyFormSetsExpiry(t *testing.T) {
 	a := newTestAdmin(t)
 	addTestUser(t, a, "ann", "member")
