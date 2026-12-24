@@ -1,37 +1,37 @@
 {{define "content"}}
 <div class="page-head">
-  <div class="page-title">Teams</div>
-  <div class="page-sub">Groups that own API keys and clients together</div>
+  <h1 class="page-title">Teams</h1>
+  <p class="page-sub">People who share API keys and clients</p>
 </div>
 
 {{if .CanCreate}}
-<div class="card">
-  <div class="card-title">Create a team</div>
-  <p class="field-desc mb-3">A team can own API keys and client tokens. Its maintainers manage those and its members; its members use them and see the team's usage. You maintain any team you create.</p>
+<details class="disclosure panel" id="create-team"{{if .Teams}}{{else}} open{{end}}>
+  <summary>Create a team</summary>
+  <p class="field-desc mb-3">A team owns keys and clients together. Members use them and see the team's usage; maintainers also manage them and the membership. You maintain any team you create.</p>
   <form method="POST" action="/portal/teams">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     <div class="form-row">
-      <div class="form-group"><label>ID</label><input name="id" placeholder="research" autocomplete="off"></div>
-      <div class="form-group flex-2"><label>Name</label><input name="name" placeholder="Research" autocomplete="off"></div>
-      <div class="form-group flex-2"><label>Description <span class="muted">(optional)</span></label><input name="description" autocomplete="off"></div>
+      <div class="form-group"><label for="team-id">ID</label><input id="team-id" name="id" placeholder="research" autocomplete="off"></div>
+      <div class="form-group flex-2"><label for="team-name">Name</label><input id="team-name" name="name" placeholder="Research" autocomplete="off"></div>
+      <div class="form-group flex-2"><label for="team-desc">Description</label><input id="team-desc" name="description" autocomplete="off"></div>
       <button type="submit" class="btn">Create team</button>
     </div>
   </form>
-</div>
+</details>
 {{end}}
 
 {{range $t := .Teams}}
-<div class="card{{if $t.Disabled}} row-dim{{end}}">
+<section class="panel">
   <div class="section-header">
-    <div class="card-title">{{$t.Name}} <span class="muted text-mono text-xs">team:{{$t.ID}}</span>{{if $t.Disabled}} {{template "status-badge" dict "Class" "disabled" "Label" "disabled"}}{{end}}{{if $t.ManagedBy}} <span class="badge muted-badge">SSO</span>{{end}}</div>
+    <h2 class="section-title">{{$t.Name}} <span class="muted text-mono">team:{{$t.ID}}</span>{{if $t.Disabled}} {{template "status-badge" dict "Class" "disabled" "Label" "disabled"}}{{end}}{{if $t.ManagedBy}} <span class="tag" title="Membership follows the identity provider">SSO</span>{{end}}</h2>
     {{if $t.CanControl}}
     <div class="flex gap-1">
       {{if $t.Disabled}}
-      {{template "action-button" dict "Action" "/portal/teams/state" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "action" "enable") "Class" "btn-success btn-xs" "Label" "Enable"}}
+      {{template "action-button" dict "Action" "/portal/teams/state" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "action" "enable") "Class" "btn-secondary btn-xs" "Label" "Enable" "Done" (printf "%s enabled." $t.Name)}}
       {{else}}
-      {{template "action-button" dict "Action" "/portal/teams/state" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "action" "disable") "Confirm" (printf "Disable %s? Its keys and clients stop working until it is enabled." $t.Name) "Class" "btn-secondary btn-xs" "Label" "Disable"}}
+      {{template "action-button" dict "Action" "/portal/teams/state" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "action" "disable") "Confirm" (printf "Disable %s? Its keys and clients stop working until it is enabled." $t.Name) "Class" "btn-secondary btn-xs" "Label" "Disable" "Done" (printf "%s disabled." $t.Name)}}
       {{end}}
-      {{template "action-button" dict "Action" "/portal/teams/state" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "action" "delete") "Confirm" (printf "Delete %s permanently, with its API keys and client tokens? This cannot be undone." $t.Name) "Class" "btn-danger btn-xs" "Label" "Delete"}}
+      {{template "action-button" dict "Action" "/portal/teams/state" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "action" "delete") "Confirm" (printf "Delete %s permanently, with its API keys and client tokens? This cannot be undone." $t.Name) "Class" "btn-danger btn-xs" "Label" "Delete" "Done" (printf "%s deleted." $t.Name)}}
     </div>
     {{end}}
   </div>
@@ -42,42 +42,42 @@
       <tbody>
         {{range $t.Members}}
         <tr>
-          <td>{{.Username}}</td>
-          <td>{{if .Maintainer}}<span class="badge admin">maintainer</span>{{else}}<span class="badge member">member</span>{{end}}</td>
+          <td data-label="Member" class="cell-name">{{.Username}}</td>
+          <td data-label="Role in team">{{if .Maintainer}}maintainer{{else}}<span class="muted">member</span>{{end}}</td>
           <td class="cell-actions">
             {{if $t.CanManage}}
-            <div class="flex gap-1 justify-end">
+            <div class="actions">
               {{if $t.CanControl}}
               {{if .Maintainer}}
-              {{template "action-button" dict "Action" "/portal/teams/members/add" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "username" .Username) "Class" "btn-secondary btn-xs" "Label" "Make member"}}
+              {{template "action-button" dict "Action" "/portal/teams/members/add" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "username" .Username) "Class" "btn-quiet" "Label" "Make member" "Done" (printf "%s is now a member." .Username)}}
               {{else}}
-              {{template "action-button" dict "Action" "/portal/teams/members/add" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "username" .Username "maintainer" "1") "Class" "btn-secondary btn-xs" "Label" "Make maintainer"}}
+              {{template "action-button" dict "Action" "/portal/teams/members/add" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "username" .Username "maintainer" "1") "Class" "btn-quiet" "Label" "Make maintainer" "Done" (printf "%s is now a maintainer." .Username)}}
               {{end}}
               {{end}}
-              {{template "action-button" dict "Action" "/portal/teams/members/remove" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "username" .Username) "Confirm" (printf "Remove %s from %s?" .Username $t.Name) "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Remove"}}
+              {{template "action-button" dict "Action" "/portal/teams/members/remove" "CSRF" $.CSRFToken "Fields" (dict "team" $t.ID "username" .Username) "Confirm" (printf "Remove %s from %s?" .Username $t.Name) "Class" "btn-quiet danger" "Label" "Remove" "Aria" (printf "Remove %s" .Username) "Done" (printf "%s removed." .Username)}}
             </div>
             {{end}}
           </td>
         </tr>
         {{else}}
-        <tr><td colspan="3" class="muted">No members.</td></tr>
+        <tr class="empty-row"><td colspan="3">No members.</td></tr>
         {{end}}
       </tbody>
     </table>
   </div>
   {{if $t.CanManage}}
-  <form method="POST" action="/portal/teams/members/add" class="inline-form mt-2">
+  <form method="POST" action="/portal/teams/members/add" class="inline-form mt-3" data-done="Member added.">
     <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
     <input type="hidden" name="team" value="{{$t.ID}}">
-    <input name="username" list="team-user-list" placeholder="username" class="inline-input" aria-label="Add a member to {{$t.Name}}">
-    {{if $t.CanControl}}<label class="muted"><input type="checkbox" name="maintainer" value="1"> maintainer</label>{{end}}
+    <input name="username" list="team-user-list" placeholder="username" autocomplete="off" class="inline-input" aria-label="Add a member to {{$t.Name}}">
+    {{if $t.CanControl}}<label class="check"><input type="checkbox" name="maintainer" value="1"> maintainer</label>{{end}}
     <button type="submit" class="btn-secondary">Add member</button>
   </form>
   {{end}}
-  <p class="table-hint mt-2">Create keys and client tokens for this team on the API Keys and Clients pages by choosing <code>team:{{$t.ID}}</code> as the owner.</p>
-</div>
+  <p class="table-hint mt-2">To give this team a <a href="/portal/api-keys">key</a> or a <a href="/portal/clients">client</a>, create one there, choosing <code>team:{{$t.ID}}</code> as the owner.</p>
+</section>
 {{else}}
-<p class="muted">{{if .CanCreate}}No teams yet.{{else}}You do not belong to any team.{{end}}</p>
+<p class="empty-note">{{if .CanCreate}}No teams yet. Create one when several people should share the same keys or machines.{{else}}You are not in a team. Teams share API keys and clients; a team&rsquo;s maintainer can add you.{{end}}</p>
 {{end}}
 <datalist id="team-user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
 {{end}}
