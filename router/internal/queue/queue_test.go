@@ -180,12 +180,12 @@ func TestPeekBestForClient_EligibleFilter(t *testing.T) {
 	// An eligibility predicate that rejects alice returns bob, even though
 	// alice's request would otherwise rank higher — the ineligible request must
 	// not shadow the eligible one.
-	eligible := func(owner string) bool { return owner != "alice" }
+	eligible := func(r *types.InferenceRequest) bool { return r.Owner != "alice" }
 	if got := q.PeekBestForClient(models, nil, "", eligible); got == nil || got.ID != "b" {
 		t.Fatalf("filtered: expected b, got %v", got)
 	}
 	// Rejecting everyone yields nil.
-	if got := q.PeekBestForClient(models, nil, "", func(string) bool { return false }); got != nil {
+	if got := q.PeekBestForClient(models, nil, "", func(*types.InferenceRequest) bool { return false }); got != nil {
 		t.Fatalf("all-rejected: expected nil, got %v", got)
 	}
 }
