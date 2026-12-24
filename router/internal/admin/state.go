@@ -264,11 +264,33 @@ func dbPath(path string) string {
 	return path
 }
 
+// restrictDBFile makes sure other users of the machine cannot read the
+// database, which holds the OAuth and SMTP secrets. A new file is private to
+// the owner; an existing one keeps its group access, since a backup may use
+// it. SQLite gives the -wal and -shm files the mode of the database.
+func restrictDBFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o007 != 0 {
+			// Not the owner, or a filesystem without modes: nothing to do.
+			_ = os.Chmod(p, fi.Mode().Perm()&^0o007)
+		}
+	}
+	return nil
+}
+
 // LoadState opens (or creates) the SQLite database at path.
 // If path ends in .json it is converted to .db.
 // On first open, if a legacy state.json exists at the original path, its data is imported.
 func LoadState(path string) (*State, error) {
 	dbfile := dbPath(path)
+	if err := restrictDBFile(dbfile); err != nil {
+		return nil, fmt.Errorf("open state db: %w", err)
+	}
 	// busy_timeout makes a writer wait for the lock instead of failing instantly
 	// with SQLITE_BUSY. SetMaxOpenConns(1) below already serialises this process's
 	// own writes, so this only matters when something else holds a handle on the
@@ -621,6 +643,15 @@ func (s *State) RecordAudit(actor, action, target, ip string) {
 		`INSERT INTO audit_log (at, actor, action, target, ip) VALUES (?, ?, ?, ?, ?)`,
 		time.Now().UTC().Format(time.RFC3339), actor, action, target, ip,
 	)
+}
+
+// auditRetention is how long audit entries are kept.
+const auditRetention = 365 * 24 * time.Hour
+
+// PruneAuditBefore deletes audit entries older than cutoff.
+func (s *State) PruneAuditBefore(cutoff time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM audit_log WHERE at < ?`, cutoff.UTC().Format(time.RFC3339))
+	return err
 }
 
 // GetAuditLog returns up to limit entries from the audit log, newest first.

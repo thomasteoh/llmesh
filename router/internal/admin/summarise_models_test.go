@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -121,7 +122,7 @@ func TestDashboardClientRows_SummarisesAgainstTheWholeFleet(t *testing.T) {
 	waitFor(t, func() bool { return len(h.ConnectionsLoad()) == 2 })
 
 	byName := make(map[string]ClientRow)
-	for _, row := range a.dashboardClientRows() {
+	for _, row := range a.dashboardClientRows(actAs(t, a, httptest.NewRequest("GET", "/", nil), User{Username: "alice"})) {
 		byName[row.Name] = row
 	}
 

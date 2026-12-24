@@ -64,18 +64,8 @@ func metricsHandler(ah *api.Handler, q *queue.Queue, h *hub.Hub, s *stats.Stats,
 			fmt.Fprintf(&b, "llmrouter_model_completion_tokens_total{model=%q} %d\n", row.Name, row.CompletionTokens)
 		}
 
-		// --- Per-user counters ---
-		fmt.Fprintf(&b, "# HELP llmrouter_user_requests_total Total requests per user since process start.\n")
-		fmt.Fprintf(&b, "# TYPE llmrouter_user_requests_total counter\n")
-		fmt.Fprintf(&b, "# HELP llmrouter_user_prompt_tokens_total Total prompt tokens per user since process start.\n")
-		fmt.Fprintf(&b, "# TYPE llmrouter_user_prompt_tokens_total counter\n")
-		fmt.Fprintf(&b, "# HELP llmrouter_user_completion_tokens_total Total completion tokens per user since process start.\n")
-		fmt.Fprintf(&b, "# TYPE llmrouter_user_completion_tokens_total counter\n")
-		for _, row := range s.ByUser() {
-			fmt.Fprintf(&b, "llmrouter_user_requests_total{user=%q} %d\n", row.Name, row.Requests)
-			fmt.Fprintf(&b, "llmrouter_user_prompt_tokens_total{user=%q} %d\n", row.Name, row.PromptTokens)
-			fmt.Fprintf(&b, "llmrouter_user_completion_tokens_total{user=%q} %d\n", row.Name, row.CompletionTokens)
-		}
+		// Nothing here names a user: the endpoint needs no credentials. Usage
+		// per user is on the portal's dashboard.
 
 		// --- Latency histograms (p50/p95/p99 over rolling 10-minute window) ---
 		if lat != nil {

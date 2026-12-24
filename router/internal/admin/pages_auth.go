@@ -217,6 +217,10 @@ func (a *Admin) handleSMTPUpdate(w http.ResponseWriter, r *http.Request) {
 	a.state.RecordAudit(u.Username, "settings.auth.smtp",
 		"enabled="+strconv.FormatBool(cfg.Enabled), a.clientIP(r))
 	a.log.Info("admin: smtp settings updated", "actor", u.Username, "enabled", cfg.Enabled, "host", cfg.Host)
+	if cfg.Enabled && a.configuredHost() == "" {
+		a.renderSettings(w, r, u, "", "SMTP settings saved, but no sign-in links will be sent yet. "+noMailHost)
+		return
+	}
 	if cfg.Enabled {
 		a.renderSettings(w, r, u, "Email sign-in is on. Send a test message to confirm the relay works.", "")
 		return

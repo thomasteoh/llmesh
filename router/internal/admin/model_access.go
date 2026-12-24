@@ -205,6 +205,10 @@ func (a *Admin) handleModelRuleSave(w http.ResponseWriter, r *http.Request) {
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s %s for %s", effect, strings.Join(models, ", "), subjectSummary(p.Subject))
 	}
+	if msg := a.storedPolicyRefused(r, p.ID); msg != "" {
+		a.renderSettings(w, r, u, "", msg)
+		return
+	}
 	if err := a.state.SavePolicy(p, u.Username); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
@@ -221,8 +225,12 @@ func (a *Admin) handleModelRuleToggle(w http.ResponseWriter, r *http.Request) {
 		if p.ID != id {
 			continue
 		}
+		msg := a.storedPolicyRefused(r, id)
 		p.Enabled = !p.Enabled
-		if msg := a.policyRefused(r, p); msg != "" {
+		if msg == "" {
+			msg = a.policyRefused(r, p)
+		}
+		if msg != "" {
 			a.renderSettings(w, r, u, "", msg)
 			return
 		}
@@ -240,6 +248,10 @@ func (a *Admin) handleModelRuleToggle(w http.ResponseWriter, r *http.Request) {
 func (a *Admin) handleModelRuleDelete(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	id := r.FormValue("id")
+	if msg := a.storedPolicyRefused(r, id); msg != "" {
+		a.renderSettings(w, r, u, "", msg)
+		return
+	}
 	if err := a.state.DeletePolicy(id); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())
 		return

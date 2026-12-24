@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"llmesh/pkg/types"
+	"llmesh/router/internal/clientip"
 	"llmesh/router/internal/dedup"
 	"llmesh/router/internal/reqopt"
 	"llmesh/router/internal/translate"
@@ -172,11 +172,10 @@ type Handler struct {
 	// ModelAttrs are merged, in order, into the attributes policies see for
 	// each candidate model.
 	ModelAttrs []ModelAttrSource
-	// TrustProxy honours X-Forwarded-For when deciding the caller's address
-	// for access policies. Off unless the router sits behind a proxy that
-	// sets it, since otherwise any caller could claim any address.
-	TrustProxy bool
-	Dedup      *dedup.Registry // optional; nil = no coalescing
+	// ProxyHops is how many trusted proxies add to X-Forwarded-For, for
+	// deciding the caller's address in access policies. 0 trusts none.
+	ProxyHops int
+	Dedup     *dedup.Registry // optional; nil = no coalescing
 	// MaxRequestBytes caps the inbound request body size. 0 = default (8 MiB);
 	// values above the 15 MiB ceiling are clamped so a body that clears ingress
 	// still fits the client WebSocket frame limit once wrapped in a job.
@@ -1532,17 +1531,5 @@ func modelNames(infos []types.ModelInfo) []string {
 	return out
 }
 
-// policyIP is the caller's address as access policies see it: the socket's
-// peer, or the first X-Forwarded-For hop only when TrustProxy is set.
-func (h *Handler) policyIP(r *http.Request) string {
-	if h.TrustProxy {
-		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-			return strings.TrimSpace(strings.Split(fwd, ",")[0])
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+// policyIP is the caller's address as access policies see it.
+func (h *Handler) policyIP(r *http.Request) string { return clientip.From(r, h.ProxyHops) }

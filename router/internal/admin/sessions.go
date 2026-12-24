@@ -104,6 +104,14 @@ func (s *State) RevokeSessions(username, keep string) error {
 	return err
 }
 
+// hasSessionFrom reports whether username has a live session begun at ip.
+func (s *State) hasSessionFrom(username, ip string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE username = ? AND ip = ? AND expires_at > ?`,
+		username, ip, time.Now().UTC().Format(time.RFC3339)).Scan(&n)
+	return err == nil && n > 0
+}
+
 // SessionInfo describes one active session, for the user's own list.
 type SessionInfo struct {
 	IDHash     string

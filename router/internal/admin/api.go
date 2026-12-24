@@ -37,7 +37,6 @@ type dashboardJSON struct {
 	ActiveModelsHTML string        `json:"active_models_html"`
 	AliasChainsHTML  string        `json:"alias_chains_html"`
 	StatsByModel     []statRowJSON `json:"stats_by_model,omitempty"`
-	StatsByUser      []statRowJSON `json:"stats_by_user,omitempty"`
 }
 
 func toStatRowJSON(rows []StatRow) []statRowJSON {
@@ -124,7 +123,7 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 	frag := dashboardFragmentData{
 		// Built by the same function the page uses, so a row the poll swaps in
 		// describes the fleet exactly as a rendered one does.
-		Clients:          a.dashboardClientRows(),
+		Clients:          a.dashboardClientRows(r),
 		ActiveModels:     activeModels,
 		ModelAliases:     invertAliasMap(a.state.AliasMap()),
 		AliasChains:      aliasChainRows(a.state.AliasTargets(), activeModels),
@@ -140,8 +139,7 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 		ClientRowsHTML:   a.renderDashboardFragment("client-rows", frag),
 		ActiveModelsHTML: a.renderDashboardFragment("active-models-list", frag),
 		AliasChainsHTML:  a.renderDashboardFragment("alias-chain-list", frag),
-		StatsByModel:     toStatRowJSON(statsRows(a.stats, true)),
-		StatsByUser:      toStatRowJSON(statsRows(a.stats, false)),
+		StatsByModel:     toStatRowJSON(statsRows(a.stats)),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)

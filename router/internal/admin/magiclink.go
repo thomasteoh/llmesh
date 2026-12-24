@@ -31,6 +31,12 @@ func (a *Admin) handleMagicLinkRequest(w http.ResponseWriter, r *http.Request) {
 		a.renderLogin(w, r, "", "Email sign-in is not configured on this router.")
 		return
 	}
+	// The same answer for every address, so it says nothing about any.
+	base, ok := a.mailBaseURL(r)
+	if !ok {
+		a.renderLogin(w, r, "", noMailHost)
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		a.renderLogin(w, r, "", "Bad request.")
 		return
@@ -51,7 +57,7 @@ func (a *Admin) handleMagicLinkRequest(w http.ResponseWriter, r *http.Request) {
 		// in an inbox stops working as soon as its owner asks for another.
 		a.authTokens.revoke(u.Username, purposeLogin)
 		tok := a.authTokens.issue(u.Username, purposeLogin, email, magicLinkTTL)
-		link := a.portalBaseURL(r) + "/portal/login/magic/verify?token=" + url.QueryEscape(tok)
+		link := base + "/portal/login/magic/verify?token=" + url.QueryEscape(tok)
 		a.state.RecordAudit(u.Username, "auth.magiclink.request", email, a.clientIP(r))
 		a.sendAsync(cfg, email, "Sign in to the llmesh portal", magicLinkBody(a.name, u.Username, link))
 	} else {
@@ -189,9 +195,14 @@ func (a *Admin) handleEmailResend(w http.ResponseWriter, r *http.Request) {
 // account.
 func (a *Admin) sendVerification(w http.ResponseWriter, r *http.Request, cfg SMTPConfig, username, email string) {
 	u, _ := a.state.LookupUser(username)
+	base, ok := a.mailBaseURL(r)
+	if !ok {
+		a.renderSettings(w, r, u, "", "Address saved, but not verified. "+noMailHost)
+		return
+	}
 	a.authTokens.revoke(username, purposeVerify)
 	tok := a.authTokens.issue(username, purposeVerify, email, verifyLinkTTL)
-	link := a.portalBaseURL(r) + "/portal/settings/email/verify?token=" + url.QueryEscape(tok)
+	link := base + "/portal/settings/email/verify?token=" + url.QueryEscape(tok)
 	err := sendMail(cfg, email, "Confirm your llmesh portal email address",
 		verifyBody(a.name, username, link), time.Now())
 	if err != nil {

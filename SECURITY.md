@@ -27,7 +27,8 @@ llmesh is self-hosted and its security depends on how it is deployed:
 - **Terminate TLS** in front of the router (reverse proxy) and set
   `server.trust_proxy_headers: true` only when that proxy is trusted — this is
   what lets per-IP rate limiting and the session cookie's `Secure` flag work
-  correctly. Leave it `false` when the router is directly exposed.
+  correctly. Leave it `false` when the router is directly exposed. With more
+  than one proxy in a row, also set `server.trusted_proxy_hops`.
 - **Keep API keys and client tokens secret.** They authenticate callers and
   workers respectively; anyone holding one can use the corresponding capability.
   The router stores only SHA-256 hashes of keys and tokens, so they cannot be
@@ -56,6 +57,8 @@ llmesh is self-hosted and its security depends on how it is deployed:
 - **Access rules that match on source address trust the socket peer** unless
   `trust_proxy_headers` is on. Turn it on only behind a proxy that sets
   `X-Forwarded-For` itself; otherwise any caller could claim any address.
+  Only the entries your own proxies added (`trusted_proxy_hops`, default 1)
+  are believed.
 - **Register the redirect URI exactly.** Each provider's callback URL is shown
   on the settings page. Registering a broader pattern than the one shown, where
   a provider permits it, widens where an authorization code can be delivered.

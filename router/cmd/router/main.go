@@ -104,7 +104,7 @@ func main() {
 		log.Error("admin", "error", err)
 		os.Exit(1)
 	}
-	adminHandler.SetTrustProxy(cfg.Server.TrustProxyHeaders)
+	adminHandler.SetProxyHops(cfg.ProxyHops())
 
 	sched := scheduler.New(q, h, adminHandler.State(), logring.NewLogger(sink, "scheduler", slog.LevelInfo))
 	sched.SetOptProvider(adminHandler.State())
@@ -149,7 +149,7 @@ func main() {
 		Limits:            adminHandler.State(),
 		Access:            adminHandler.State(),
 		ModelAttrs:        []api.ModelAttrSource{h, adminHandler.State()},
-		TrustProxy:        cfg.Server.TrustProxyHeaders,
+		ProxyHops:         cfg.ProxyHops(),
 		Dedup:             dedup.New(logring.NewLogger(sink, "dedup", slog.LevelInfo)),
 		MaxRequestBytes:   cfg.MaxRequestBytes(),
 		TTFTTimeout:       timeouts.TTFT,

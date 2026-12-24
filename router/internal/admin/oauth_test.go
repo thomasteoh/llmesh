@@ -561,7 +561,7 @@ func TestOAuthCallbackURLUsesEffectiveHost(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 		req.Header.Set("X-Forwarded-Proto", "https")
-		a.SetTrustProxy(true)
+		a.SetProxyHops(1)
 		want = "https://llm.example.com/portal/auth/" + key + "/callback"
 		if got := a.OAuthCallbackURL(req, key); got != want {
 			t.Fatalf("behind a TLS-terminating proxy, got %q, want %q", got, want)
