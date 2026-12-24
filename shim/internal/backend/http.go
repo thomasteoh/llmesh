@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
 var httpClient = &http.Client{Timeout: 0} // timeouts are handled by context
@@ -56,12 +57,12 @@ func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) 
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode >= 400 {
+		return BatchResult{}, upstream.ReadError("upstream", resp)
+	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, maxBatchOutput))
 	if err != nil {
 		return BatchResult{}, fmt.Errorf("read upstream response: %w", err)
-	}
-	if resp.StatusCode >= 400 {
-		return BatchResult{}, fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(out), 200))
 	}
 
 	switch spec.Format {
@@ -116,8 +117,7 @@ func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest,
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("upstream %d: %s", resp.StatusCode, truncate(string(out), 200))
+		return upstream.ReadError("upstream", resp)
 	}
 
 	switch spec.Format {
@@ -557,11 +557,4 @@ func joinURL(base, path string) string {
 		return base + strings.TrimPrefix(path, "/v1")
 	}
 	return base + path
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
 }

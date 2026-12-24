@@ -655,6 +655,19 @@ All `/v1/*` endpoints require `Authorization: Bearer <api-key>`.
 - `totals` is cumulative since the router started; `recent` covers the rolling `window_seconds` only, the same 10-minute window `/metrics` reports percentiles over.
 - The percentile blocks are omitted rather than zeroed when nothing was measured: batch requests never observe `ttft_ms`, and throughput needs a backend that reports timings.
 
+### Errors from the model's backend
+
+Errors come in the shape of the API you called. If output has already been streamed, the 200 has been sent, so the error arrives as an event in the stream.
+
+| Backend's answer | What the caller gets | Retried by the router |
+|------------------|----------------------|-----------------------|
+| 400, 413, 422 | The same status, with the backend's reason | No |
+| 429, 529 | The same status, and its `Retry-After` if it sent one | No, so the caller can back off |
+| 503 | 503, after the retries | Up to 3 attempts |
+| Anything else, including 401 and 403 | 502 without details. The key refused was the worker's, not the caller's. | Up to 3 attempts |
+
+Workers from before this was added send no status. Their errors are reported as 502.
+
 ---
 
 ## Project Structure
@@ -686,6 +699,7 @@ llmesh/
 │   └── internal/                 # Backends (http, command) + WebSocket connection
 ├── pkg/
 │   ├── types/                    # Shared message types
+│   ├── upstream/                 # Shared HTTP model-server code (used by client + shim)
 │   └── wsclient/                 # Shared WebSocket client (used by client + shim)
 ├── docker-compose.yml            # Router service (build from source)
 ├── docker-compose.client.yml     # Client service (build from source)

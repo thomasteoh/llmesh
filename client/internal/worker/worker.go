@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"llmesh/client/internal/llamacpp"
 	"llmesh/client/internal/stats"
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
 var log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -87,17 +87,11 @@ func Handle(ctx context.Context, job types.JobMsg, cfg *clientPkg.Config, send S
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Error("worker: infer error", "request_id", req.ID, "error", err)
-		var be *llamacpp.BackendError
-		final := errors.As(err, &be) && be.Final()
-		_ = send(types.ErrorMsg{
-			Type:      "error",
-			RequestID: req.ID,
-			Message:   err.Error(),
-			Final:     final,
-		})
+		msg := upstream.ErrorMsg(req.ID, err)
+		_ = send(msg)
 		// A final error is the request's fault; the backend answered it, so
 		// it says nothing against the model.
-		if br != nil && !final && br.Failure(req.Model) {
+		if br != nil && !msg.Final && br.Failure(req.Model) {
 			log.Warn("worker: model failing repeatedly, withdrawing it from the router for a while",
 				"model", req.Model, "until", br.OpenUntil(req.Model).Format(time.TimeOnly))
 		}

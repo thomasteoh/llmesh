@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 	"llmesh/shim/internal/backend"
 	"llmesh/shim/internal/stats"
 )
@@ -53,7 +54,7 @@ func handleBatch(ctx context.Context, req *types.InferenceRequest, spec *backend
 			return nil
 		}
 		log.Error("worker: batch error", "request_id", req.ID, "error", err)
-		_ = send(types.ErrorMsg{Type: "error", RequestID: req.ID, Message: err.Error()})
+		_ = send(upstream.ErrorMsg(req.ID, err))
 		return err
 	}
 	_ = send(types.ChunkMsg{
@@ -101,7 +102,7 @@ func handleStream(ctx context.Context, req *types.InferenceRequest, spec *backen
 			return nil
 		}
 		log.Error("worker: stream error", "request_id", req.ID, "error", err)
-		_ = send(types.ErrorMsg{Type: "error", RequestID: req.ID, Message: err.Error()})
+		_ = send(upstream.ErrorMsg(req.ID, err))
 		return err
 	}
 	return nil
