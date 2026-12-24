@@ -9,14 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	clientPkg "llmesh/client"
 	"llmesh/client/internal/localapi"
 	"llmesh/client/internal/stats"
 	"llmesh/client/internal/ws"
+	"llmesh/pkg/wsclient"
 )
 
 // version is set at build time via -ldflags "-X main.version=<tag>".
@@ -88,17 +87,7 @@ Config file fields (YAML):
 
 	// The first signal starts a graceful shutdown, which lets jobs in flight
 	// finish for up to shutdown_drain; a second one stops without waiting.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	force := make(chan struct{})
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, syscall.SIGTERM, os.Interrupt)
-	go func() {
-		<-sigs
-		cancel()
-		<-sigs
-		close(force)
-	}()
+	ctx, force := wsclient.ShutdownSignals()
 
 	conn := ws.New(cfg, version, st)
 	conn.SetDrain(cfg.ShutdownDrainTimeout(), force)

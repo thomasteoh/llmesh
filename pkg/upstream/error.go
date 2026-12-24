@@ -21,12 +21,15 @@ const statusOverloaded = 529
 // Error is an error answer from a model server, with the reason it gave.
 type Error struct {
 	Server     string // what to call the server in the message
-	Status     int
+	Status     int    // 0 if the server gave none, as in the middle of a stream
 	Message    string
 	RetryAfter int // seconds the server asked callers to wait; 0 if it did not say
 }
 
 func (e *Error) Error() string {
+	if e.Status == 0 {
+		return fmt.Sprintf("%s reported an error: %s", e.Server, e.Message)
+	}
 	if e.Message == "" {
 		return fmt.Sprintf("%s returned %d", e.Server, e.Status)
 	}
@@ -89,6 +92,50 @@ func reason(body []byte) string {
 		return flat
 	}
 	return shaped.Message
+}
+
+// errorStatus is the HTTP status that goes with an error type or code, for
+// errors sent in the body of a response whose own status was 200.
+var errorStatus = map[string]int{
+	"invalid_request_error": http.StatusBadRequest,
+	"authentication_error":  http.StatusUnauthorized,
+	"permission_error":      http.StatusForbidden,
+	"request_too_large":     http.StatusRequestEntityTooLarge,
+	"rate_limit_error":      http.StatusTooManyRequests,
+	"rate_limit_exceeded":   http.StatusTooManyRequests,
+	"overloaded_error":      statusOverloaded,
+}
+
+// BodyError reads the "error" field of a response or stream event, which is
+// how a server reports a failure once it has sent a 200. It returns nil when
+// there is none.
+func BodyError(server string, raw json.RawMessage) *Error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	e := &Error{Server: server}
+	var shaped struct {
+		Message string          `json:"message"`
+		Type    string          `json:"type"`
+		Code    json.RawMessage `json:"code"`
+	}
+	if json.Unmarshal(raw, &shaped) != nil {
+		if json.Unmarshal(raw, &e.Message) != nil {
+			e.Message = string(raw)
+		}
+		return e
+	}
+	e.Message = shaped.Message
+	var code int
+	var name string
+	if json.Unmarshal(shaped.Code, &code) == nil && code >= 400 && code < 600 {
+		e.Status = code
+	} else if json.Unmarshal(shaped.Code, &name) == nil && errorStatus[name] != 0 {
+		e.Status = errorStatus[name]
+	} else {
+		e.Status = errorStatus[shaped.Type]
+	}
+	return e
 }
 
 // retryAfter reads a Retry-After header, in seconds or as a date.

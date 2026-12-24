@@ -32,7 +32,7 @@ func TestBuildAnthropicBody_ConvertsOpenAIShape(t *testing.T) {
 			"seed":                json.RawMessage(`1`),
 		},
 	}
-	body, err := buildAnthropicBody(req, true)
+	body, err := buildAnthropicBody(&Spec{}, req, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestBuildOpenAIBody_ForwardsParamsWithoutOverriding(t *testing.T) {
 			"model":           json.RawMessage(`"other"`),
 		},
 	}
-	body, err := buildOpenAIBody(req, false)
+	body, err := buildOpenAIBody(&Spec{}, req, false)
 	if err != nil {
 		t.Fatal(err)
 	}

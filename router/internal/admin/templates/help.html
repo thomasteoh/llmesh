@@ -254,6 +254,7 @@ models:
             <tr><td><mono>router_url</mono></td><td>yes</td><td>&mdash;</td><td>WebSocket URL of the router. Use <code>wss://</code> for TLS.</td></tr>
             <tr><td><mono>router_token</mono></td><td>yes</td><td>&mdash;</td><td>Client token from the Clients page. Begins with <code>ct-</code>.</td></tr>
             <tr><td><mono>max_concurrent</mono></td><td>no</td><td>4</td><td>Max parallel jobs. Set to match upstream API rate limits or concurrency budget.</td></tr>
+            <tr><td><mono>shutdown_drain</mono></td><td>no</td><td>60s</td><td>How long SIGTERM lets jobs in flight finish before the rest are handed back to the router. A second signal stops at once.</td></tr>
             <tr><td><mono>models[].name</mono></td><td>yes</td><td>&mdash;</td><td>Model name as used by callers (e.g. <mono>gpt-4o</mono>). Must match what clients request.</td></tr>
             <tr><td><mono>models[].context_size</mono></td><td>no</td><td>0</td><td>Context window in tokens, reported to the router scheduler. Set for better scheduling decisions.</td></tr>
             <tr><td><mono>models[].backend</mono></td><td>yes</td><td>&mdash;</td><td>Backend config block. See below.</td></tr>
@@ -271,6 +272,11 @@ models:
             <tr><td><mono>auth_type</mono></td><td>yes</td><td><mono>bearer</mono> (Authorization: Bearer), <mono>header</mono> (custom header), or <mono>none</mono>.</td></tr>
             <tr><td><mono>auth_header</mono></td><td>if bearer/header</td><td>Header name when <mono>auth_type: header</mono> (e.g. <mono>X-API-Key</mono>).</td></tr>
             <tr><td><mono>auth_value</mono></td><td>if bearer/header</td><td>Token or key value. Supports <mono>${VAR}</mono> expansion from environment.</td></tr>
+            <tr><td><mono>timeout</mono></td><td>no</td><td>Limit on a whole request. Default <mono>30m</mono>. Also for command backends.</td></tr>
+            <tr><td><mono>idle_timeout</mono></td><td>no</td><td>Limit on silence from the backend while streaming. Default <mono>5m</mono>. Also for command backends.</td></tr>
+            <tr><td><mono>max_tokens_field</mono></td><td>no</td><td><mono>openai</mono> only. <mono>max_tokens</mono> or <mono>max_completion_tokens</mono>. Defaults to the second for OpenAI's own API and the first for any other server.</td></tr>
+            <tr><td><mono>extra_params</mono></td><td>no</td><td><mono>openai</mono> only. Whether to send settings OpenAI's API lacks, such as <mono>top_k</mono>, <mono>grammar</mono> and <mono>chat_template_kwargs</mono>. Defaults to false for OpenAI's own API and true for any other server.</td></tr>
+            <tr><td><mono>default_max_tokens</mono></td><td>no</td><td><mono>anthropic</mono> only. The <mono>max_tokens</mono> to send when the caller set none. Default 4096.</td></tr>
           </tbody>
         </table>
       </div>
@@ -279,7 +285,7 @@ models:
         <table class="data-table">
           <thead><tr><th>Field</th><th>Required</th><th>Description</th></tr></thead>
           <tbody>
-            <tr><td><mono>command</mono></td><td>yes</td><td>Shell command (passed to <code>sh -c</code>). Receives JSON-encoded <mono>InferenceRequest</mono> on stdin. Supports <mono>${VAR}</mono> expansion.</td></tr>
+            <tr><td><mono>command</mono></td><td>yes</td><td>Shell command (passed to <code>sh -c</code>). Receives JSON-encoded <mono>InferenceRequest</mono> on stdin. The shell expands <mono>${VAR}</mono>. A cancelled job kills the command and everything it started.</td></tr>
           </tbody>
         </table>
       </div>
@@ -292,8 +298,8 @@ models:
 {"delta":" world","done":false}
 {"delta":"","done":true,"finish_reason":"stop","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}</div>
       <div class="docs-label">Notes</div>
-      <p class="docs-p"><mono>${VAR}</mono> references in <mono>auth_value</mono> and <mono>command</mono> are expanded from the environment at startup. Pass API keys via environment variables rather than hardcoding them in the config file.</p>
-      <p class="docs-p">The shim sends an empty keep-alive chunk every 60 seconds during long upstream calls to prevent the router&rsquo;s activity timeout from expiring.</p>
+      <p class="docs-p"><mono>${VAR}</mono> references are expanded from the environment, in <mono>auth_value</mono> by the shim at startup and in <mono>command</mono> by the shell that runs it. Pass API keys via environment variables rather than hardcoding them in the config file.</p>
+      <p class="docs-p">The shim sends an empty keep-alive chunk every 60 seconds during long upstream calls to prevent the router&rsquo;s activity timeout from expiring. If the upstream itself goes quiet, <mono>idle_timeout</mono> ends the request.</p>
     </div>
 
     {{/* ── Priority tiers ─────────────────────────────────────── */}}

@@ -1,14 +1,12 @@
 package llamacpp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -122,99 +120,6 @@ func withParams(body inferRequest, params map[string]json.RawMessage) ([]byte, e
 		}
 	}
 	return json.Marshal(m)
-}
-
-type inferUsage struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
-	TotalTokens         int `json:"total_tokens"`
-	PromptTokensDetails struct {
-		// cached_tokens is the OpenAI-compatible field for prompt tokens served
-		// from a warm cache. llama.cpp reports it when cache_prompt hits;
-		// ds4 and other prefix-caching backends report it here too.
-		CachedTokens int `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-}
-
-// inferTimings is llama.cpp's `timings` object. It sits beside `usage` (or, when
-// streaming, on a late chunk) rather than inside it, so it is decoded separately
-// and merged in by the caller. Only the four fields the router needs are read.
-type inferTimings struct {
-	PromptN     int     `json:"prompt_n"`
-	PromptMS    float64 `json:"prompt_ms"`
-	PredictedN  int     `json:"predicted_n"`
-	PredictedMS float64 `json:"predicted_ms"`
-}
-
-// toTimings maps the backend timings object onto the internal type, returning nil
-// when absent or all-zero so downstream code can treat nil as "not reported".
-func (t *inferTimings) toTimings() *types.Timings {
-	if t == nil {
-		return nil
-	}
-	out := &types.Timings{
-		PromptN:     t.PromptN,
-		PromptMS:    t.PromptMS,
-		PredictedN:  t.PredictedN,
-		PredictedMS: t.PredictedMS,
-	}
-	if !out.Usable() {
-		return nil
-	}
-	return out
-}
-
-// toUsageInfo maps a backend usage object onto the internal UsageInfo, carrying
-// the cached-token count through when the backend reported one. Returns nil for
-// a nil receiver so callers can pass it straight through.
-func (u *inferUsage) toUsageInfo() *types.UsageInfo {
-	if u == nil {
-		return nil
-	}
-	return &types.UsageInfo{
-		PromptTokens:     u.PromptTokens,
-		CompletionTokens: u.CompletionTokens,
-		TotalTokens:      u.TotalTokens,
-		CacheReadTokens:  u.PromptTokensDetails.CachedTokens,
-	}
-}
-
-// attachTimings hangs timings off usage so both reach the router on the final
-// chunk.
-//
-// A nil usage is returned untouched, dropping the timings. Downstream, nil usage
-// is the signal that the backend reported no token counts: the translate layer
-// omits the usage object entirely, and the router skips usage accounting. A bare
-// UsageInfo synthesised just to carry timings would defeat both — publishing
-// `"usage":{"prompt_tokens":0,...}` to callers and booking a zero-token request
-// into the usage table. Timings alone are not worth that, and a backend that
-// reports them without usage is a truncated stream rather than a normal reply.
-func attachTimings(usage *types.UsageInfo, t *types.Timings) *types.UsageInfo {
-	if usage == nil || t == nil {
-		return usage
-	}
-	usage.Timings = t
-	return usage
-}
-
-type inferChunkDelta struct {
-	Content   string          `json:"content"`
-	ToolCalls json.RawMessage `json:"tool_calls"`
-	// ReasoningContent is llama.cpp's field for thinking emitted separately
-	// from the answer. Under a --reasoning-format that parses it out, a
-	// reasoning model fills this and leaves Content empty until it starts
-	// answering, so a reader that only watches Content sees nothing at all
-	// for what can be several minutes of real work on slow hardware.
-	ReasoningContent string `json:"reasoning_content"`
-}
-
-type inferChunk struct {
-	Choices []struct {
-		Delta        inferChunkDelta `json:"delta"`
-		FinishReason *string         `json:"finish_reason"`
-	} `json:"choices"`
-	Usage   *inferUsage   `json:"usage"`
-	Timings *inferTimings `json:"timings"`
 }
 
 // Props holds capability information returned by the llama.cpp /props endpoint.
@@ -470,8 +375,7 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 	lines := make(chan scanLine, 8)
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 1024*1024), 1024*1024) // 1 MB max line
+		scanner := upstream.NewLineScanner(resp.Body)
 		for scanner.Scan() {
 			select {
 			case lines <- scanLine{text: scanner.Text()}:
@@ -519,15 +423,15 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 				if finishReason == "" {
 					return fmt.Errorf("llama.cpp stream ended before completion")
 				}
-				cb(Chunk{Done: true, FinishReason: finishReason, Usage: attachTimings(pendingUsage, pendingTimings)})
+				cb(Chunk{Done: true, FinishReason: finishReason, Usage: upstream.AttachTimings(pendingUsage, pendingTimings)})
 				return nil
 			}
 			if result.err != nil {
 				return fmt.Errorf("stream read: %w", result.err)
 			}
 
-			line := result.text
-			if !strings.HasPrefix(line, "data: ") {
+			payload, ok := upstream.SSEData(result.text)
+			if !ok {
 				// Skip blank SSE separators and comment lines — do NOT reset
 				// the idle timer; only actual data: lines prove the stream is alive.
 				continue
@@ -542,25 +446,27 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 				}
 				idleTimer.Reset(idleTimeout)
 			}
-			payload := strings.TrimPrefix(line, "data: ")
 			if payload == "[DONE]" {
-				cb(Chunk{Done: true, FinishReason: finishReason, Usage: attachTimings(pendingUsage, pendingTimings)})
+				cb(Chunk{Done: true, FinishReason: finishReason, Usage: upstream.AttachTimings(pendingUsage, pendingTimings)})
 				// Drain remaining lines so the scanner goroutine can exit.
 				for range lines {
 				}
 				return nil
 			}
-			var chunk inferChunk
+			var chunk upstream.OpenAIChunk
 			if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 				continue
 			}
+			if err := upstream.BodyError("llama.cpp", chunk.Error); err != nil {
+				return err
+			}
 			// Stash usage from any chunk that carries it (usage-only chunk has no choices).
 			if chunk.Usage != nil {
-				pendingUsage = chunk.Usage.toUsageInfo()
+				pendingUsage = chunk.Usage.Info()
 			}
 			// Likewise for timings, which arrive on their own cadence — keep the
 			// latest usable set rather than letting a later partial one clear it.
-			if t := chunk.Timings.toTimings(); t != nil {
+			if t := chunk.Timings.Info(); t != nil {
 				pendingTimings = t
 			}
 			if len(chunk.Choices) == 0 {
@@ -568,8 +474,8 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 			}
 			choice := chunk.Choices[0]
 			// Accumulate finish_reason but do NOT fire done yet — wait for [DONE].
-			if choice.FinishReason != nil && *choice.FinishReason != "" {
-				finishReason = *choice.FinishReason
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
 			}
 			delta := choice.Delta
 			// Reasoning text counts as output: it proves generation has begun,
@@ -598,20 +504,12 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 }
 
 func (c *Client) readBatch(resp *http.Response, cb ChunkCallback) error {
-	var result struct {
-		Choices []struct {
-			Message struct {
-				Content          string          `json:"content"`
-				ReasoningContent string          `json:"reasoning_content"`
-				ToolCalls        json.RawMessage `json:"tool_calls"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-		Usage   *inferUsage   `json:"usage"`
-		Timings *inferTimings `json:"timings"`
-	}
+	var result upstream.OpenAIResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return fmt.Errorf("decode batch: %w", err)
+	}
+	if err := upstream.BodyError("llama.cpp", result.Error); err != nil {
+		return err
 	}
 	// No choices means llama.cpp returned an error-shaped or empty body. Returning
 	// nil here would leave the worker sending neither a done chunk nor an error,
@@ -622,7 +520,7 @@ func (c *Client) readBatch(resp *http.Response, cb ChunkCallback) error {
 	choice := result.Choices[0]
 	// Non-streaming is where backend timings matter most: the router sees a single
 	// chunk at the end, so without these it cannot separate prefill from decode.
-	usage := attachTimings(result.Usage.toUsageInfo(), result.Timings.toTimings())
+	usage := upstream.AttachTimings(result.Usage.Info(), result.Timings.Info())
 	cb(Chunk{
 		Delta:          choice.Message.Content,
 		ReasoningDelta: choice.Message.ReasoningContent,
