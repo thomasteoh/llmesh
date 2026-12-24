@@ -570,7 +570,7 @@ For the **client** and **shim**, change `Label` (e.g. `com.llmesh.client`), the 
 go test -v -race -count=1 ./...
 ```
 
-Run on every pull request. Includes race detection; coverage is uploaded to Codecov.
+Run on every pull request, and again before a release publishes. Includes race detection; coverage is uploaded to Codecov. Pull requests also build the router, client and shim images without pushing them, and run `govulncheck`.
 
 ### End-to-end tests
 
@@ -596,7 +596,7 @@ The package is public, so pulling needs no login or token:
 podman pull ghcr.io/thomasteoh/llmesh:latest    # or: docker pull
 ```
 
-Publishing needs no personal token either. The `Release` workflow (`.github/workflows/release.yml`) runs when a GitHub release is published, signs in to `ghcr.io` with the workflow's built-in `GITHUB_TOKEN` (`packages: write`), and pushes a multi-arch image (`linux/amd64`, `linux/arm64`). Revoking or clearing a personal access token does not affect either path. If the workflow ever fails to push with a permission error, check that the package's **Manage Actions access** on GitHub still grants this repository write access.
+Publishing needs no personal token either. The `Release` workflow (`.github/workflows/release.yml`) runs when a GitHub release is published. It runs the tests, and if they pass signs in to `ghcr.io` with the workflow's built-in `GITHUB_TOKEN` (`packages: write`), then pushes a multi-arch image (`linux/amd64`, `linux/arm64`). Revoking or clearing a personal access token does not affect either path. If the workflow ever fails to push with a permission error, check that the package's **Manage Actions access** on GitHub still grants this repository write access.
 
 Tags generated per release:
 

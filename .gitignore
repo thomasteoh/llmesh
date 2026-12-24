@@ -8,5 +8,6 @@ router/state.json
 router/data/
 
 vendor/
+coverage.out
 .superpowers/
 .worktrees/

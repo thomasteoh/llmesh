@@ -1,14 +1,17 @@
-FROM golang:1.26-alpine AS builder
+# Runs on the machine doing the build and cross-compiles, so an arm64 image
+# does not compile Go under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 
 ARG VERSION=dev
+ARG TARGETARCH
 ARG INCLUDE_CLIENTS=true
 
 # Build router binary
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X main.version=${VERSION}" -o /router ./router/cmd/router/
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.version=${VERSION}" -o /router ./router/cmd/router/
 
 # Ensure /dist and /downloads exist (clients or empty dirs)
 RUN mkdir -p /dist /downloads
