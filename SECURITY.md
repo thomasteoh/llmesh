@@ -61,6 +61,14 @@ llmesh is self-hosted and its security depends on how it is deployed:
   userinfo endpoint, which does not reveal the token's audience, so a listed
   subject's token from any application at the provider is accepted: do not list
   people, and give machine accounts the smallest role that works.
+- **Give portal tokens few permissions and a short life.** A portal token acts
+  as the user who made it, within the permissions chosen for it, until it
+  expires or is revoked under **Settings → Account**. Signing out or changing
+  a password does not stop it; disabling the user does. An account managed by
+  an identity provider and removed there loses its tokens only once it is
+  disabled here, by revalidation or by you. API keys and clients that a token
+  created keep working after it is revoked; the audit log names the token, so
+  they can be found.
 - **Review accounts made by early token sign-in.** The first release of token
   sign-in had no allowlist and created admins. Any such account is named in the
   router log at startup and on the OpenID Connect settings card. It cannot sign

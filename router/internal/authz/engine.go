@@ -269,21 +269,38 @@ func (e *Engine) roleAllows(req *Request) (bool, string) {
 				}
 				continue
 			}
-			switch scope {
-			case ScopeAny:
+			if scope.reaches(req) {
 				return true, "role:" + r.ID
-			case ScopeOwn:
-				if req.Resource.Owner != "" && req.Resource.Owner == req.Subject.ID {
-					return true, "role:" + r.ID
-				}
-			case ScopeTeam:
-				if req.Resource.Team != "" && req.Subject.HasTeam(req.Resource.Team) {
-					return true, "role:" + r.ID
-				}
 			}
 		}
 	}
 	return false, ""
+}
+
+// reaches reports whether a permission of this scope covers the request's
+// resource.
+func (s Scope) reaches(req *Request) bool {
+	switch s {
+	case ScopeAny:
+		return true
+	case ScopeOwn:
+		return req.Resource.Owner != "" && req.Resource.Owner == req.Subject.ID
+	case ScopeTeam:
+		return req.Resource.Team != "" && req.Subject.HasTeam(req.Resource.Team)
+	}
+	return false
+}
+
+// Covers reports whether any of perms names the request's action on its
+// resource. It is for narrowing a credential below its owner's rights, and says
+// nothing about what the subject itself may do: Can must agree as well.
+func Covers(perms []Permission, req Request) bool {
+	for _, p := range perms {
+		if p.Action == req.Action && p.Scope.reaches(&req) {
+			return true
+		}
+	}
+	return false
 }
 
 // cacheKey builds the memoisation key, or reports the decision uncacheable:

@@ -401,7 +401,7 @@ func submitAs(t *testing.T, a *Admin, username, path string, form url.Values) *h
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: sid})
-	r.RemoteAddr = username + ":1" // its own rate limit
+	r.RemoteAddr = nextAddr()
 	w := httptest.NewRecorder()
 	a.ServeHTTP(w, r)
 	return w

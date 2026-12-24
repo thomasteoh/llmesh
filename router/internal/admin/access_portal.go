@@ -53,13 +53,24 @@ func ownedResource(typ, id, owner string) authz.Resource {
 }
 
 // can asks the engine whether the signed-in user may act on a resource.
+//
+// For a request made with a portal token the token must cover the action too.
+// The engine is then asked twice, as a token and as a session: a policy that
+// denies either also stops the token, so it never reaches past its owner.
 func (a *Admin) can(r *http.Request, action string, res authz.Resource) bool {
 	e := a.state.Authz()
 	if e == nil {
 		return false
 	}
-	return e.Can(authz.Request{Subject: a.subject(r), Action: action, Resource: res,
-		Context: a.sessionContext(r)})
+	req := authz.Request{Subject: a.subject(r), Action: action, Resource: res, Context: a.sessionContext(r)}
+	if t := requestToken(r); t != nil {
+		asToken := req
+		asToken.Context.CredentialKind = "token"
+		if !authz.Covers(t.Permissions, req) || !e.Can(asToken) {
+			return false
+		}
+	}
+	return e.Can(req)
 }
 
 // sessionContext is what a portal request tells policies about itself. The

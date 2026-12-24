@@ -140,7 +140,7 @@ func (a *Admin) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", "Policy not saved: "+err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "policy.save", p.ID, a.clientIP(r))
+	a.audit(r, "policy.save", p.ID)
 	a.renderSettings(w, r, u, "Policy "+p.ID+" saved.", "")
 }
 

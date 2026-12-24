@@ -119,7 +119,7 @@ func (a *Admin) handleUserRoleAdd(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "role.bind", target+" "+role, a.clientIP(r))
+	a.audit(r, "role.bind", target+" "+role)
 	a.renderSettings(w, r, u, fmt.Sprintf("%s now has the %s role.", target, role), "")
 }
 
@@ -134,7 +134,7 @@ func (a *Admin) handleUserRoleRemove(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "role.unbind", target+" "+role, a.clientIP(r))
+	a.audit(r, "role.unbind", target+" "+role)
 	a.renderSettings(w, r, u, fmt.Sprintf("%s no longer has the %s role.", target, role), "")
 }
 
@@ -150,7 +150,7 @@ func (a *Admin) handleUserSignOut(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "user.sign_out_everywhere", target, a.clientIP(r))
+	a.audit(r, "user.sign_out_everywhere", target)
 	a.renderSettings(w, r, u, target+" has been signed out everywhere.", "")
 }
 
@@ -167,7 +167,7 @@ func (a *Admin) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 			a.renderSettings(w, r, u, "", err.Error())
 			return
 		}
-		a.state.RecordAudit(u.Username, "session.revoke_others", u.Username, a.clientIP(r))
+		a.audit(r, "session.revoke_others", u.Username)
 		a.renderSettings(w, r, u, "Your other sessions have been signed out.", "")
 		return
 	}
@@ -178,7 +178,7 @@ func (a *Admin) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "session.revoke", u.Username, a.clientIP(r))
+	a.audit(r, "session.revoke", u.Username)
 	a.renderSettings(w, r, u, "Session signed out.", "")
 }
 
@@ -207,7 +207,7 @@ func (a *Admin) handleRoleSave(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "role.save", role.ID, a.clientIP(r))
+	a.audit(r, "role.save", role.ID)
 	a.renderSettings(w, r, u, "Role "+role.ID+" saved.", "")
 }
 
@@ -237,7 +237,7 @@ func (a *Admin) handleRoleDelete(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "role.delete", id, a.clientIP(r))
+	a.audit(r, "role.delete", id)
 	a.renderSettings(w, r, u, "Role "+id+" deleted.", "")
 }
 
@@ -312,7 +312,7 @@ func (a *Admin) handleTeamCreate(w http.ResponseWriter, r *http.Request) {
 		a.renderTeams(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "team.create", t.ID, a.clientIP(r))
+	a.audit(r, "team.create", t.ID)
 	a.renderTeams(w, r, u, "Team "+t.Name+" created. You maintain it.", "")
 }
 
@@ -336,7 +336,7 @@ func (a *Admin) handleTeamMemberAdd(w http.ResponseWriter, r *http.Request) {
 		a.renderTeams(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "team.member.add", t.ID+" "+username, a.clientIP(r))
+	a.audit(r, "team.member.add", t.ID+" "+username)
 	a.renderTeams(w, r, u, username+" added to "+t.Name+".", "")
 }
 
@@ -351,7 +351,7 @@ func (a *Admin) handleTeamMemberRemove(w http.ResponseWriter, r *http.Request) {
 		a.renderTeams(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "team.member.remove", t.ID+" "+username, a.clientIP(r))
+	a.audit(r, "team.member.remove", t.ID+" "+username)
 	a.renderTeams(w, r, u, username+" removed from "+t.Name+".", "")
 }
 
@@ -380,7 +380,7 @@ func (a *Admin) handleTeamState(w http.ResponseWriter, r *http.Request) {
 				a.hub.CloseByToken(tok.TokenHash)
 			}
 		}
-		a.state.RecordAudit(u.Username, "team."+r.FormValue("action"), t.ID, a.clientIP(r))
+		a.audit(r, "team."+r.FormValue("action"), t.ID)
 		a.renderTeams(w, r, u, "Team "+t.Name+" "+r.FormValue("action")+"d.", "")
 	case "delete":
 		for _, tok := range a.state.ClientTokensFor(teamPrincipal(t.ID), false) {
@@ -390,7 +390,7 @@ func (a *Admin) handleTeamState(w http.ResponseWriter, r *http.Request) {
 			a.renderTeams(w, r, u, "", err.Error())
 			return
 		}
-		a.state.RecordAudit(u.Username, "team.delete", t.ID, a.clientIP(r))
+		a.audit(r, "team.delete", t.ID)
 		a.renderTeams(w, r, u, "Team "+t.Name+" deleted, with its keys and client tokens.", "")
 	default:
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -422,6 +422,6 @@ func (a *Admin) handleUserAttrs(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "user.attrs", target, a.clientIP(r))
+	a.audit(r, "user.attrs", target)
 	a.renderSettings(w, r, u, "Attributes for "+target+" saved.", "")
 }

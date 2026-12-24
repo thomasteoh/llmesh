@@ -152,7 +152,7 @@ func (a *Admin) handleOwnerBudget(w http.ResponseWriter, r *http.Request) {
 	}
 	flash := ""
 	if msg == "" {
-		a.state.RecordAudit(u.Username, "owner.budget", owner+": "+b.String(), a.clientIP(r))
+		a.audit(r, "owner.budget", owner+": "+b.String())
 		flash = "Budget of " + owner + " saved."
 	}
 	if isTeam {

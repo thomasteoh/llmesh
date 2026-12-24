@@ -110,6 +110,61 @@
         </div>
         {{if gt (len .MySessions) 1}}<div class="mt-2">{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "all_others" "1") "Confirm" "Sign out every other session?" "Class" "btn-secondary" "Label" "Sign out everywhere else" "Done" "Signed out everywhere else."}}</div>{{end}}
       </div>
+      <div class="panel" id="portal-tokens">
+        <h2 class="section-title">Portal tokens</h2>
+        <p class="hint mb-3">For scripts that manage this router. A token acts as you, but only with the permissions you give it, and never beyond what you can do yourself at the time. To send requests to models, use an <a href="/portal/api-keys">API key</a> instead. <a href="/portal/help#portal-tokens">What tokens can call</a></p>
+        {{if .NewPortalToken}}
+        <div class="new-key-banner" role="alert">
+          <p><strong>Token created.</strong> Copy it now. It cannot be shown again.</p>
+          <code id="new-portal-token-val">{{.NewPortalToken}}</code>
+          <div class="new-key-actions">
+            <button type="button" class="btn-secondary" data-copy-from="new-portal-token-val">Copy token</button>
+          </div>
+        </div>
+        {{end}}
+        {{if .PortalTokens}}
+        <div class="table-scroll mb-3">
+          <table class="data-table">
+            <thead><tr><th>Name</th><th>Token</th><th>Permissions</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+            <tbody>
+              {{range .PortalTokens}}
+              <tr>
+                <td data-label="Name" class="cell-name">{{.Name}}</td>
+                <td data-label="Token" class="text-mono">{{.TokenPrefix}}</td>
+                <td data-label="Permissions" class="cell-wrap">{{if .Unreadable}}<span class="bad">unreadable, so this token does not work</span>{{else}}{{range $i, $p := .Permissions}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}{{end}}</td>
+                <td data-label="Expires" class="muted num">{{if .ExpiresAt.IsZero}}&ndash;{{else}}{{if .Expired}}expired {{end}}{{.ExpiresAt.Format "2006-01-02"}}{{end}}</td>
+                <td data-label="Last used" class="muted num">{{if .LastUsedAt.IsZero}}never{{else}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{end}}</td>
+                <td class="cell-actions">{{template "action-button" dict "Action" "/portal/settings/tokens/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" (printf "Revoke the token %s? Anything using it stops working." .Name) "Class" "btn-danger btn-xs" "Label" "Revoke"}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{end}}
+        <details id="portal-token-new">
+          <summary>Create a token</summary>
+          <form method="POST" action="/portal/settings/tokens#tab-password" class="mt-3">
+            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+            <div class="form-row mb-3">
+              <div class="form-group flex-2"><label for="pt-name">Name</label><input id="pt-name" name="name" placeholder="nightly-report" maxlength="48" autocomplete="off"></div>
+              <div class="form-group">
+                <label for="pt-expires">Expires</label>
+                <select id="pt-expires" name="expires_days"><option value="7">in 7 days</option><option value="30" selected>in 30 days</option><option value="90">in 90 days</option><option value="365">in 1 year</option></select>
+              </div>
+            </div>
+            <p class="field-desc mb-2">Tick only what the script needs. <code>.own</code> covers what you own, <code>.team</code> what your teams own, <code>.any</code> everything.</p>
+            <div class="perm-grid mb-3">
+              {{range .TokenPermissions}}
+              <fieldset class="perm-group">
+                <legend>{{.Resource}}</legend>
+                {{range .Permissions}}<label class="check"><input type="checkbox" name="perm" value="{{.}}"> <code>{{.}}</code></label>{{end}}
+              </fieldset>
+              {{end}}
+            </div>
+            <button type="submit" class="btn">Create token</button>
+          </form>
+        </details>
+      </div>
     </div>
   </div>
 

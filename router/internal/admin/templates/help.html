@@ -43,6 +43,7 @@
     <a class="docs-link" href="#model-aliases" data-doc="model-aliases">Model aliases</a>
     <a class="docs-link" href="#cost-tracking" data-doc="cost-tracking">Cost tracking</a>
     <a class="docs-link" href="#budgets" data-doc="budgets">Budgets</a>
+    <a class="docs-link" href="#portal-tokens" data-doc="portal-tokens">Portal tokens</a>
     <a class="docs-link" href="#tool-calling" data-doc="tool-calling">Tool calling</a>
     <a class="docs-link" href="#chat-templates" data-doc="chat-templates">Chat templates</a>
     <a class="docs-link" href="#performance" data-doc="performance">Performance metrics</a>
@@ -451,6 +452,39 @@ flowchart LR
 
       <h3 class="docs-label">What is counted</h3>
       <p class="docs-p">Prompt and completion tokens as the model&rsquo;s backend reports them. When it reports none, or the caller hangs up before the end, the router estimates them from the length of the text so far. A request that joined an identical one already running adds nothing. Revoking a key and creating another with the same name keeps what was used under that name.</p>
+    </div>
+
+    {{/* ── Portal tokens ──────────────────────────────────────── */}}
+    <div class="docs-section" id="portal-tokens">
+      <h2 class="docs-title">Portal tokens</h2>
+      <p class="docs-subtitle">Let a script manage the router without signing in</p>
+
+      <p class="docs-p">Create a token under <a href="/portal/settings#tab-password">Settings &rarr; Account</a>, tick the permissions it needs, and send it as a bearer token. It is shown once, expires after at most 365 days, and can be revoked at any time.</p>
+      <div class="docs-code">curl https://{{.Host}}/portal/api-keys \
+  -H "Authorization: Bearer $LLMESH_PORTAL_TOKEN" \
+  -d label=ci -d expires_days=30</div>
+
+      <h3 class="docs-label">What a token may do</h3>
+      <p class="docs-p">A token acts as the user who made it. Each request needs a permission that the token has <strong>and</strong> that its owner still has, so taking a role away from someone takes it from their tokens too, and disabling the account stops them. A policy that denies the owner&rsquo;s sessions denies their tokens; to write one for tokens alone, use <code>context.credential_kind</code> with the value <code>token</code>.</p>
+      <p class="docs-p">No token can create or change portal tokens, passwords, sign-in methods, roles, policies, users, teams or router settings, whatever its owner can do. A token with <code>budget.manage</code> can set the budgets of teams and of users who hold only the member role.</p>
+      <p class="docs-p">API keys and clients that a token creates keep working after the token is gone. Give a token <code>key.create</code> or <code>client.create</code> only if that is its job.</p>
+
+      <h3 class="docs-label">Endpoints</h3>
+      <p class="docs-p">These, and no others, accept a token. Send the fields of a <code>GET</code> in the query and those of a <code>POST</code> as a form.</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Endpoint</th><th>Does</th><th>Permission</th><th>Fields</th></tr></thead>
+          <tbody>
+            {{range .TokenRoutes}}<tr><td class="cell-wrap"><code>{{.Method}} {{.Path}}</code></td><td class="cell-wrap">{{.Does}}</td><td class="cell-wrap">{{range $i, $a := .Actions}}{{if $i}} or {{end}}<code>{{$a}}</code>{{end}}</td><td class="cell-wrap">{{.Fields}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">Answers</h3>
+      <p class="docs-p">Answers are JSON. An action answers <code>{"ok": true}</code>, with the new secret when it created one. An error has a 4xx or 5xx status and <code>{"error": "&hellip;"}</code>: 401 when the token is not valid, 403 when it or its owner may not do this, 400 when a field is wrong, 429 when requests come too fast.</p>
+      <p class="docs-p">Do not send cookies. A request with a portal session cookie is treated as coming from a browser: its token is ignored and it needs a CSRF token.</p>
+      <p class="docs-p">The audit log names both the user and the token, as in <code>alice (token ci)</code>.</p>
     </div>
 
     {{/* ── Tool calling ───────────────────────────────────────── */}}

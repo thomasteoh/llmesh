@@ -371,6 +371,8 @@ func (a *Admin) registerRoutes() {
 	mux.HandleFunc("/portal/settings/users/attrs", a.requireRateLimit(a.requirePerm("user.manage", a.postWithCSRF(a.handleUserAttrs)), 20))
 	mux.HandleFunc("/portal/settings/users/sign-out", a.requireRateLimit(a.requirePerm("user.manage", a.postWithCSRF(a.handleUserSignOut)), 20))
 	mux.HandleFunc("/portal/settings/sessions/revoke", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleSessionRevoke)), 20))
+	mux.HandleFunc("/portal/settings/tokens", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handlePortalTokenCreate)), 10))
+	mux.HandleFunc("/portal/settings/tokens/revoke", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handlePortalTokenRevoke)), 20))
 	mux.HandleFunc("/portal/clients/sharing", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleClientSharing)), 30))
 	mux.HandleFunc("/portal/settings/policies", a.requireRateLimit(a.requirePerm("policy.manage", a.postWithCSRF(a.handlePolicySave)), 20))
 	mux.HandleFunc("/portal/settings/policies/toggle", a.requireRateLimit(a.requirePerm("policy.manage", a.postWithCSRF(a.handleModelRuleToggle)), 20))
@@ -447,6 +449,10 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Admin) render(w http.ResponseWriter, name string, data any) {
+	if t, ok := w.(*tokenResponse); ok {
+		t.page(data)
+		return
+	}
 	t, ok := a.tmpls[name]
 	if !ok {
 		http.Error(w, "template not found: "+name, http.StatusInternalServerError)
@@ -478,6 +484,10 @@ const portalFetchHeader = "X-Portal-Fetch"
 // The destination matters: several actions finish somewhere other than where
 // they started, and some carry a #tab the page must re-select.
 func redirectOrRefresh(w http.ResponseWriter, r *http.Request, url string) {
+	if t, ok := w.(*tokenResponse); ok {
+		t.done("")
+		return
+	}
 	if r.Header.Get(portalFetchHeader) == "" {
 		http.Redirect(w, r, url, http.StatusFound)
 		return
@@ -506,6 +516,12 @@ func (a *Admin) postWithCSRF(handler func(http.ResponseWriter, *http.Request)) h
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		// A portal token is sent on purpose, never by a browser on its own, and
+		// serveToken takes it only from a request without a session cookie.
+		if requestToken(r) != nil {
+			handler(w, r)
 			return
 		}
 		token := r.PostFormValue("_csrf")
