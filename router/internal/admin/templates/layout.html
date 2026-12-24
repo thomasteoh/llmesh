@@ -2,49 +2,50 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{.Name}}</title>
-  <link rel="stylesheet" href="{{asset "admin.css"}}">
-  <script>(function(){var t;try{t=localStorage.getItem('llmesh-theme');}catch(e){}if(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:light)').matches)t='light';if(t)document.documentElement.setAttribute('data-theme',t);})();</script>
+  <title>{{template "page-name" .Page}} &middot; {{.Name}}</title>
+  {{template "head-common"}}
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
 <div class="app-shell">
   <div class="mobile-topbar">
-    <span class="brand">{{.Name}}</span>
-    <button class="nav-icon-btn hamburger" id="nav-toggle" onclick="toggleNav()" aria-label="Open navigation">&#9776;</button>
+    <button class="nav-icon-btn" id="nav-toggle" onclick="toggleNav()" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">{{template "icon" "menu"}}</button>
+    <span class="topbar-page">{{template "page-name" .Page}}</span>
+    <span class="muted">{{.Name}}</span>
   </div>
   <aside class="sidebar" id="nav-links">
     <div class="sidebar-brand">
-      <span class="brand-dot"></span>
-      <span>{{.Name}}<span class="brand-host">{{.Host}}</span></span>
+      <span class="brand">{{.Name}}</span>
+      <span class="brand-host">{{.Host}}</span>
     </div>
-    <nav class="sidebar-nav">
-      <a href="/portal/" class="navlink{{if eq .Page "dashboard"}} active{{end}}"><span class="nav-ico">&#9632;</span>Dashboard</a>
-      <a href="/portal/api-keys" class="navlink{{if eq .Page "api-keys"}} active{{end}}"><span class="nav-ico">&#9919;</span>API Keys</a>
-      <a href="/portal/clients" class="navlink{{if eq .Page "clients"}} active{{end}}"><span class="nav-ico">&#9741;</span>Clients</a>
-      <a href="/portal/teams" class="navlink{{if eq .Page "teams"}} active{{end}}"><span class="nav-ico">&#9775;</span>Teams</a>
-      <a href="/portal/settings" class="navlink{{if eq .Page "settings"}} active{{end}}"><span class="nav-ico">&#9881;</span>Settings</a>
-      <a href="/portal/help" class="navlink{{if eq .Page "help"}} active{{end}}"><span class="nav-ico">?</span>Help</a>
+    <nav class="sidebar-nav" aria-label="Portal">
+      <a href="/portal/" class="navlink"{{if eq .Page "dashboard"}} aria-current="page"{{end}}>{{template "icon" "dashboard"}}Dashboard</a>
+      <a href="/portal/api-keys" class="navlink"{{if eq .Page "api-keys"}} aria-current="page"{{end}}>{{template "icon" "key"}}API keys</a>
+      <a href="/portal/clients" class="navlink"{{if eq .Page "clients"}} aria-current="page"{{end}}>{{template "icon" "server"}}Clients</a>
+      <a href="/portal/teams" class="navlink"{{if eq .Page "teams"}} aria-current="page"{{end}}>{{template "icon" "people"}}Teams</a>
+      <a href="/portal/settings" class="navlink"{{if eq .Page "settings"}} aria-current="page"{{end}}>{{template "icon" "sliders"}}Settings</a>
+      <a href="/portal/help" class="navlink"{{if eq .Page "help"}} aria-current="page"{{end}}>{{template "icon" "book"}}Help</a>
     </nav>
     <div class="sidebar-foot">
       <div class="sidebar-user">
-        <span class="user-name" title="{{.Username}}">{{.Username}}{{if .RoleBadge}} <span class="badge badge-sm admin">{{.RoleBadge}}</span>{{end}}</span>
-        <span>
-          <button class="nav-icon-btn" id="theme-toggle" onclick="toggleTheme()" title="Toggle light/dark mode" aria-label="Toggle light/dark mode">&#9728;</button>
-          <button class="nav-icon-btn" onclick="document.getElementById('logout-form').submit()" title="Sign out" aria-label="Sign out">&#10547;</button>
+        <span class="user-name" title="{{.Username}}">{{.Username}}</span>
+        {{if .RoleBadge}}<span class="tag">{{.RoleBadge}}</span>{{end}}
+        <span class="sidebar-tools">
+          <button class="nav-icon-btn" id="theme-toggle" onclick="toggleTheme()" title="Switch light or dark" aria-label="Switch light or dark">{{template "icon" "contrast"}}</button>
+          <button class="nav-icon-btn" type="submit" form="logout-form" title="Sign out" aria-label="Sign out">{{template "icon" "logout"}}</button>
         </span>
       </div>
       <div class="sidebar-version">llmesh {{.RouterVersion}}</div>
     </div>
   </aside>
   <div class="content-col">
-    <form id="logout-form" method="POST" action="/portal/logout" style="display:none"><input type="hidden" name="_csrf" value="{{.CSRFToken}}"></form>
+    <form id="logout-form" method="POST" action="/portal/logout" hidden><input type="hidden" name="_csrf" value="{{.CSRFToken}}"></form>
     {{if .Flash}}<div class="flash success" role="alert">{{.Flash}}</div>{{end}}
     {{if .Error}}<div class="flash error" role="alert">{{.Error}}</div>{{end}}
-    <main>{{block "content" .}}{{end}}</main>
+    <main id="main" tabindex="-1">{{block "content" .}}{{end}}</main>
   </div>
 </div>
+<div id="live-region" class="visually-hidden" aria-live="polite"></div>
 <script src="{{asset "admin.js"}}"></script>
 </body>
 </html>
