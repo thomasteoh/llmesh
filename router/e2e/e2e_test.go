@@ -65,6 +65,8 @@ type testStack struct {
 	URL         string
 	APIKey      string
 	ClientToken string
+	API         *api.Handler
+	Store       *correlation.Store
 	State       *admin.State
 	Perf        *admin.PerfRecorder
 	Cleanup     func()
@@ -153,7 +155,11 @@ func setupTestStack(t *testing.T) *testStack {
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
 	sched.Start()
 	h.OnAvailable = func() { sched.Wake() }
-	h.OnRelease = func(req types.InferenceRequest) { q.Push(req); sched.Wake() }
+	h.OnRelease = func(req types.InferenceRequest) {
+		store.Send(api.RequeuedChunk(req.ID))
+		q.Push(req)
+		sched.Wake()
+	}
 
 	apiHandler = &api.Handler{
 		Keys:        adminHandler.State(),
@@ -199,6 +205,8 @@ func setupTestStack(t *testing.T) *testStack {
 		URL:         routerURL,
 		APIKey:      apiKey,
 		ClientToken: clientToken,
+		API:         apiHandler,
+		Store:       store,
 		State:       st,
 		Perf:        perfRec,
 		Cleanup:     func() { sched.Stop() },

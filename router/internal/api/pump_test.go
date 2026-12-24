@@ -206,3 +206,26 @@ func TestPumpForFollowers_TruncatedStreamFailsFollowers(t *testing.T) {
 		t.Error("a truncated response was reported as complete")
 	}
 }
+
+// A follower that disconnects leaves the entry, so that a pump running on for
+// followers can tell when there are none.
+func TestPumpForFollowers_NoticesAFollowerLeaving(t *testing.T) {
+	h, reg, _, canc := pumpHandler(time.Minute)
+	reg.RegisterOrSubscribe("h")
+	_, _, live := reg.RegisterOrSubscribe("h")
+
+	ch := make(chan types.ChunkMsg, 4)
+	done := make(chan struct{})
+	go func() { h.pumpForFollowers("req-1", "h", ch); close(done) }()
+	reg.Unsubscribe("h", live)
+	ch <- types.ChunkMsg{Delta: "for nobody"}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pump kept running with no followers left")
+	}
+	if got := canc.cancelledIDs(); len(got) != 1 {
+		t.Errorf("cancelled = %v, want [req-1]", got)
+	}
+}

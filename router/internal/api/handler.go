@@ -235,7 +235,7 @@ func (h *Handler) batchTimeout() time.Duration {
 	if h.BatchTimeout > 0 {
 		return h.BatchTimeout
 	}
-	return 10 * time.Minute
+	return 60 * time.Minute
 }
 
 func (h *Handler) keepAliveInterval() time.Duration {
@@ -544,6 +544,7 @@ func (h *Handler) enqueue(
 			h.requestCount.Add(1)
 			req.EnqueuedAt = time.Now()
 			apiLogger().Info("api: request coalesced", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "ip", clientIP(r))
+			defer h.Dedup.Unsubscribe(hash, live)
 			subCh := dedup.MakeSubscriberChan(r.Context(), buf, live)
 			if req.Stream {
 				h.streamResponse(w, r, req, subCh, "", nil)
@@ -690,7 +691,11 @@ func (h *Handler) pumpForFollowers(reqID, hash string, ch <-chan types.ChunkMsg)
 				default:
 				}
 			}
-			idle.Reset(activity)
+			if chunk.Requeued {
+				idle.Reset(h.ttftTimeout())
+			} else {
+				idle.Reset(activity)
+			}
 		case <-idle.C:
 			apiLogger().Warn("api: coalesced worker silent, cancelling", "request_id", reqID, "timeout", activity.String())
 			h.cancelRequest(reqID)
@@ -776,6 +781,15 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				apiLogger().Warn("api: stream ended without completion", "request_id", req.ID)
 				streamError("response ended unexpectedly")
 				return
+			}
+			if chunk.Requeued {
+				if dedupHash != "" && h.Dedup != nil {
+					h.Dedup.Forward(dedupHash, chunk)
+				}
+				started = false
+				activityTimer.Stop()
+				queueTimer.Reset(ttft)
+				continue
 			}
 			if !started {
 				started = true
@@ -910,11 +924,26 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	}
 }
 
+// batchResponse waits for a non-streaming answer. Three limits apply, since the
+// answer itself only shows up at the end: the TTFT timeout until a worker first
+// reports in, the activity timeout on its silence after that, and the batch
+// timeout on the attempt as a whole. Only silence is retried. An attempt that ran
+// out the batch timeout was working all along, so another would do the same work
+// again and end the same way.
+//
 // onDisconnect carries the same contract as in streamResponse.
 func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func() bool) {
 	batch := h.batchTimeout()
-	timeout := time.NewTimer(batch)
-	defer timeout.Stop()
+	activity := h.activityTimeout()
+	// idle runs the TTFT timeout until the first chunk, keep-alives included,
+	// and the activity timeout from then on.
+	idle := time.NewTimer(h.ttftTimeout())
+	defer idle.Stop()
+	started := false
+	// overall starts with the first chunk, so time in the queue is not counted.
+	overall := time.NewTimer(batch)
+	overall.Stop()
+	defer overall.Stop()
 
 	var sb, reasoning strings.Builder
 	var toolCalls translate.ToolCalls
@@ -937,6 +966,20 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				serviceUnavailable(w, "response ended unexpectedly")
 				return
 			}
+			if chunk.Requeued {
+				if dedupHash != "" && h.Dedup != nil {
+					h.Dedup.Forward(dedupHash, chunk)
+				}
+				started = false
+				overall.Stop()
+				idle.Reset(h.ttftTimeout())
+				continue
+			}
+			if !started {
+				started = true
+				overall.Reset(batch)
+			}
+			idle.Reset(activity)
 			if dedupHash != "" && h.Dedup != nil {
 				h.Dedup.Forward(dedupHash, chunk)
 			}
@@ -977,10 +1020,21 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				h.writeBatch(w, req, sb.String(), reasoning.String(), finishReason, toolCalls.JSON(), usage, servedModel)
 				return
 			}
-		case <-timeout.C:
+		case <-overall.C:
+			apiLogger().Error("api: batch timeout", "request_id", req.ID, "timeout", batch.String())
+			h.cancelRequest(req.ID)
+			serviceUnavailable(w, "request timed out: the answer took longer than "+batch.String()+"; stream it, or raise timeouts.batch_minutes")
+			return
+		case <-idle.C:
+			if !started {
+				apiLogger().Error("api: batch request never started", "request_id", req.ID, "timeout", h.ttftTimeout().String())
+				h.cancelRequest(req.ID)
+				serviceUnavailable(w, "request timed out waiting for a worker")
+				return
+			}
 			req.Attempts++
 			if req.Attempts < types.MaxAttempts {
-				apiLogger().Warn("api: batch timeout, requeuing",
+				apiLogger().Warn("api: batch worker silent, requeuing",
 					"request_id", req.ID, "attempt", req.Attempts, "max_attempts", types.MaxAttempts)
 				h.cancelRequest(req.ID)
 				// Drain any stale chunks from the cancelled dispatch.
@@ -1007,12 +1061,14 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				}
 				h.Queue.Push(*req)
 				h.Scheduler.Wake()
-				timeout.Reset(batch)
+				started = false
+				overall.Stop()
+				idle.Reset(h.ttftTimeout())
 				continue
 			}
-			apiLogger().Error("api: batch timeout", "request_id", req.ID, "timeout", batch.String(), "attempts", req.Attempts)
-			serviceUnavailable(w, "request timed out")
+			apiLogger().Error("api: batch worker silent", "request_id", req.ID, "timeout", activity.String(), "attempts", req.Attempts)
 			h.cancelRequest(req.ID)
+			serviceUnavailable(w, "worker stopped responding")
 			return
 		case <-r.Context().Done():
 			if onDisconnect != nil && onDisconnect() {

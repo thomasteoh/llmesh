@@ -155,6 +155,19 @@ func (s *Store) Send(msg types.ChunkMsg) SendResult {
 	case <-t.C:
 		s.log.Warn("correlation: handler backpressure, cancelling request",
 			"request_id", msg.RequestID, "done", msg.Done, "waited", SendGrace.String())
+		// Drop the entry now. Chunks already on their way would otherwise each
+		// wait out the grace period in turn, holding up the client's read loop
+		// (its other jobs and its pings) for minutes. The handler drains what
+		// is buffered, finds the channel closed, and reports the truncation.
+		sh.mu.Lock()
+		owned := sh.entries[msg.RequestID] == e
+		if owned {
+			delete(sh.entries, msg.RequestID)
+		}
+		sh.mu.Unlock()
+		if owned {
+			go e.close() // waits for this Send, among others, to return
+		}
 		return SendFull
 	}
 }
@@ -175,8 +188,8 @@ func (s *Store) Delete(requestID string) {
 
 // DrainAll sends a terminal error chunk to every registered handler then closes
 // all channels. Calling this during shutdown unblocks all waiting SSE handlers
-// so the HTTP server can drain cleanly. Returns the number of entries drained.
-func (s *Store) DrainAll() int {
+// so the HTTP server can drain cleanly; reason is what callers are told. Returns the number of entries drained.
+func (s *Store) DrainAll(reason string) int {
 	drained := 0
 	for i := range s.shards {
 		sh := &s.shards[i]
@@ -192,6 +205,7 @@ func (s *Store) DrainAll() int {
 				RequestID:    id,
 				Done:         true,
 				FinishReason: "error",
+				Error:        reason,
 			}:
 			default:
 			}

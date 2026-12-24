@@ -158,6 +158,12 @@ server:
 | `host` | No | auto-detected | Public hostname shown in the portal and written into generated client configs. Optional: when unset it is auto-detected from the request, and an admin can override it in the portal (Settings → General). |
 | `server.port` | No | `53002` | Port the router listens on |
 | `server.max_request_mb` | No | `8` | Max inbound request body size in MiB. Raise to accept multimodal requests (base64 images/audio); clamped to 15 so a body that clears ingress still fits the client WebSocket frame limit. |
+| `timeouts.ttft_minutes` | No | `15` | How long a request may wait for a worker to first report in, queueing included. |
+| `timeouts.activity_minutes` | No | `5` | How long a worker may go silent before its request is given up on (or, for a non-streaming request, retried). Workers report in at least once a minute while they work. |
+| `timeouts.batch_minutes` | No | `60` | The longest one non-streaming answer may take, counted from the worker's first report. The request then fails and is not retried. |
+| `timeouts.lease_minutes` | No | `20` | When a dispatched job's slot is reclaimed. Keep it at or above `ttft_minutes` + `activity_minutes`. |
+| `timeouts.keep_alive_seconds` | No | `15` | Interval of keep-alive comments to streaming callers. |
+| `timeouts.queue_max_depth` | No | `0` | Queued requests allowed before new ones get a 429. `0` is no limit. |
 
 **Start**
 

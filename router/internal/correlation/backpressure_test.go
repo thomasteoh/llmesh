@@ -80,3 +80,34 @@ func TestSend_ChannelClosedDuringGrace(t *testing.T) {
 		t.Errorf("Send = %v, want SendNotFound", got)
 	}
 }
+
+// Once a handler has been given up on, chunks still arriving for it must not
+// each wait out the grace period again: the waiter is the worker's read loop.
+func TestSend_GivesUpOnceNotPerChunk(t *testing.T) {
+	prev := SendGrace
+	SendGrace = 100 * time.Millisecond
+	defer func() { SendGrace = prev }()
+
+	s := New(slog.Default())
+	ch := s.Create("req-4")
+	fill(t, s, "req-4")
+
+	start := time.Now()
+	s.Send(types.ChunkMsg{RequestID: "req-4"})
+	for range 20 {
+		if got := s.Send(types.ChunkMsg{RequestID: "req-4"}); got != SendNotFound {
+			t.Fatalf("Send after giving up = %v, want SendNotFound", got)
+		}
+	}
+	if d := time.Since(start); d > 3*SendGrace {
+		t.Errorf("21 sends blocked for %v, want about one grace period", d)
+	}
+	// The handler sees what was buffered and then the end of the channel.
+	n := 0
+	for range ch {
+		n++
+	}
+	if n != chanBuffer {
+		t.Errorf("handler drained %d chunks, want %d", n, chanBuffer)
+	}
+}

@@ -362,6 +362,10 @@ type ChunkMsg struct {
 	// Error, on a Done chunk, is why the request failed, for the handler to
 	// report to the caller. Router-internal, like Model.
 	Error string `json:"-"`
+	// Requeued says the attempt failed before any output and the request is
+	// back in the queue, so its handler waits for a worker again instead of
+	// timing the silence of one that is gone. Router-internal, like Model.
+	Requeued bool `json:"-"`
 	// Native is the upstream's own stream events behind this chunk, in SSE
 	// form ("event: x\ndata: {...}", separated by blank lines), when a worker
 	// served the request's NativeRequest. The fields above still describe the
