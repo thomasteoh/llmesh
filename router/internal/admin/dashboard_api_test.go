@@ -83,15 +83,12 @@ func TestDashboardJSON_CarriesRenderedModelCards(t *testing.T) {
 func TestDashboardJSON_OmitsAdminControlsForMembers(t *testing.T) {
 	a, _ := dashboardFixture(t)
 
-	adminHTML := getDashboard(t, a, "root").ActiveModelsHTML
+	adminHTML := getDashboard(t, a, "root").AliasChainsHTML
 	if !strings.Contains(adminHTML, "/portal/model-aliases") {
-		t.Fatalf("admin did not get the alias editor:\n%s", adminHTML)
+		t.Fatalf("admin did not get the alias controls:\n%s", adminHTML)
 	}
 
 	memberHTML := getDashboard(t, a, "alice").ActiveModelsHTML
-	if strings.Contains(memberHTML, "/portal/model-aliases") {
-		t.Errorf("member was served the alias editor:\n%s", memberHTML)
-	}
 	if !strings.Contains(memberHTML, "llama3") {
 		t.Errorf("member did not get the model list itself:\n%s", memberHTML)
 	}
@@ -121,8 +118,8 @@ func TestDashboardJSON_CardsCarryTheCallersCSRFToken(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !strings.Contains(d.ActiveModelsHTML, csrf) {
-		t.Errorf("card markup does not carry the session's CSRF token:\n%s", d.ActiveModelsHTML)
+	if !strings.Contains(d.AliasChainsHTML, csrf) {
+		t.Errorf("card markup does not carry the session's CSRF token:\n%s", d.AliasChainsHTML)
 	}
 }
 

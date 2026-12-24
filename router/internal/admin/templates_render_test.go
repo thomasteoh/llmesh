@@ -186,8 +186,11 @@ func TestTemplatesRender(t *testing.T) {
 		d["ActiveClients"] = 1
 		d["APIKeyCount"] = 2
 		d["TokenCount"] = 3
-		d["ActiveModels"] = []any{"llama3"}
-		d["ModelAliases"] = map[string]any{"llama3": []any{"small"}}
+		d["Models"] = []any{
+			map[string]any{"Name": "llama3", "Aliases": []string{"small"}, "State": "ready", "Free": 1, "Slots": 2,
+				"Context": contextWindow{Size: "8,192"}, "Modalities": []string{"text"}},
+			map[string]any{"Name": "qwen", "State": "denied", "Context": contextWindow{}},
+		}
 		// A chain covering every decorated state: a tied pair (shared tier, one
 		// reachable and one not) plus a lone fallback at the end.
 		d["AliasChains"] = []any{map[string]any{
@@ -247,7 +250,7 @@ func TestTemplatesRender(t *testing.T) {
 		}
 		d["PermissionGroups"] = permissionGroups()
 		d["MySessions"] = []any{
-			map[string]any{"IDHash": "h1", "IP": "10.0.0.1", "UserAgent": "Firefox", "CreatedAt": now, "LastSeenAt": now},
+			map[string]any{"IDHash": "h1", "IP": "10.0.0.1", "UserAgent": "Firefox", "Device": "Firefox on Linux", "CreatedAt": now, "LastSeenAt": now},
 			map[string]any{"IDHash": "h2", "IP": "10.0.0.2", "UserAgent": "", "CreatedAt": now, "LastSeenAt": now},
 		}
 		d["CurrentSession"] = "h1"
