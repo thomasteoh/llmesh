@@ -89,36 +89,19 @@ func TestDispatchChunk_IgnoresClientSuppliedModel(t *testing.T) {
 	}
 }
 
-// A chunk from a client that no longer holds the job is stale — the request was
-// re-dispatched elsewhere. Stamping it would relabel the live attempt with a
-// model the superseded one was running.
-func TestDispatchChunk_DoesNotStampForSupersededClient(t *testing.T) {
-	h, _, got := chunkHub(t)
+// A chunk for a job the client does not hold, because the request was
+// re-dispatched elsewhere or never existed, is dropped rather than delivered.
+func TestDispatchChunk_IgnoredWithoutTheJob(t *testing.T) {
+	h, c, got := chunkHub(t)
 	stale := &Client{ID: "c2", Owner: "alice"}
 	h.mu.Lock()
 	h.clients[stale.ID] = stale
 	h.mu.Unlock()
-	// c1 holds r1; c2 is a previous attempt still talking.
 	h.TrackJob("c1", types.InferenceRequest{ID: "r1", Model: "local-llama"})
 
 	h.dispatch(stale, chunkJSON("r1", "hi", false))
-
-	if (*got)[0].Model != "" {
-		t.Errorf("Model: got %q, want empty so the handler falls back rather than trusting a stale attempt", (*got)[0].Model)
-	}
-}
-
-// Terminal chunks the router synthesises for itself (shutdown drains, error
-// paths) have no job record left. They must pass through rather than panic.
-func TestDispatchChunk_UntrackedRequestLeavesModelEmpty(t *testing.T) {
-	h, c, got := chunkHub(t)
-
 	h.dispatch(c, chunkJSON("unknown", "", true))
-
-	if len(*got) != 1 {
-		t.Fatalf("got %d chunks, want 1", len(*got))
-	}
-	if (*got)[0].Model != "" {
-		t.Errorf("Model: got %q, want empty", (*got)[0].Model)
+	if len(*got) != 0 {
+		t.Errorf("delivered %+v, want nothing", *got)
 	}
 }

@@ -204,12 +204,15 @@ type InFlightRecord struct {
 // worker's keep-alives stop too — as "worker stopped responding" one activity
 // timeout later.
 //
-// Before the first output the fixed deadline still applies. A worker sends
+// Before a stream's first output the fixed deadline still applies. A worker sends
 // keep-alive chunks throughout prompt evaluation, so extending the lease on
 // those alone would let a job that never generates anything hold its slot
 // forever.
 func (r InFlightRecord) LeaseDeadline() time.Time {
-	if r.live == nil || !r.live.producedOutput.Load() {
+	// A non-streaming job has no output to show until it is finished, so a
+	// keep-alive is all it can offer; the handler waiting on it caps how long
+	// the whole attempt may take.
+	if r.live == nil || (r.Req.Stream && !r.live.producedOutput.Load()) {
 		return r.LeaseExpiry
 	}
 	last := r.live.lastActivity.Load()
@@ -600,36 +603,41 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		h.mu.RLock()
 		rec, ok := h.jobs[msg.RequestID]
 		h.mu.RUnlock()
+		// Output counts only from the client holding the job. A request keeps
+		// its ID across attempts, so a superseded worker's late chunks would
+		// otherwise land in the new attempt's answer, and any connected worker
+		// that learned an ID could answer someone else's request.
+		if !ok || rec.ClientID != client.ID {
+			h.log.Debug("hub: dropping chunk for a job this client does not hold",
+				"request_id", msg.RequestID, "client_id", client.ID)
+			return
+		}
 		// Stamp the concrete model the scheduler resolved this job to. Nothing
 		// else on the response path carries that name back to the HTTP handler,
-		// which still holds the alias the caller sent. Only the client currently
-		// holding the job may name it, so a stale chunk from a superseded
-		// attempt cannot relabel the live one.
-		if ok && rec.ClientID == client.ID {
-			msg.Model = rec.Req.Model
-			// Upstream events go to the caller unexamined, so they are taken
-			// only from a worker that was sent the caller's own body: one
-			// that got the converted request has no business producing them.
-			if in.Native != "" || len(in.NativeBody) > 0 {
-				h.mu.RLock()
-				native := rec.Req.TakesNative(client.ModelNative[rec.Req.Model])
-				h.mu.RUnlock()
-				if native {
-					msg.Native, msg.NativeBody = in.Native, in.NativeBody
-				}
+		// which still holds the alias the caller sent.
+		msg.Model = rec.Req.Model
+		// Upstream events go to the caller unexamined, so they are taken
+		// only from a worker that was sent the caller's own body: one
+		// that got the converted request has no business producing them.
+		if in.Native != "" || len(in.NativeBody) > 0 {
+			h.mu.RLock()
+			native := rec.Req.TakesNative(client.ModelNative[rec.Req.Model])
+			h.mu.RUnlock()
+			if native {
+				msg.Native, msg.NativeBody = in.Native, in.NativeBody
 			}
-			// Any chunk from the holding client proves the worker is alive, so
-			// it renews the lease — keep-alives included, since those are how a
-			// worker reports progress it has no output token for yet.
-			if rec.live != nil {
-				rec.live.lastActivity.Store(time.Now().UnixNano())
-				if msg.Delta != "" || msg.ReasoningDelta != "" || len(msg.ToolCallsDelta) > 0 || msg.Native != "" || msg.Done {
-					rec.live.producedOutput.Store(true)
-				}
+		}
+		// Any chunk from the holding client proves the worker is alive, so
+		// it renews the lease — keep-alives included, since those are how a
+		// worker reports progress it has no output token for yet.
+		if rec.live != nil {
+			rec.live.lastActivity.Store(time.Now().UnixNano())
+			if msg.Delta != "" || msg.ReasoningDelta != "" || len(msg.ToolCallsDelta) > 0 || msg.Native != "" || msg.Done {
+				rec.live.producedOutput.Store(true)
 			}
 		}
 		if msg.Delta != "" {
-			if ok && rec.live != nil {
+			if rec.live != nil {
 				rec.live.deltaCount.Add(1)
 				if rec.live.firstChunkAt.Load() == nil {
 					now := time.Now()
@@ -1751,6 +1759,16 @@ func (h *Hub) handleExpiredLeases() {
 			Type:      "cancel",
 			RequestID: rec.Req.ID,
 		})
+		// The caller is still waiting. Not retried: the attempt had the whole
+		// lease and another would most likely spend it the same way.
+		if h.OnError != nil {
+			h.OnError(types.ErrorMsg{
+				Type:      "error",
+				RequestID: rec.Req.ID,
+				Message:   "the worker did not finish within the time allowed",
+				Final:     true,
+			})
+		}
 	}
 
 	if h.OnAvailable != nil {
