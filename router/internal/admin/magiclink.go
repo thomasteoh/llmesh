@@ -223,7 +223,9 @@ func (a *Admin) handleEmailVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !u.EmailVerified {
-		if err := a.state.UpdateUser(u.Username, func(user *User) { user.EmailVerified = true }); err != nil {
+		if err := a.state.UpdateUser(u.Username, func(user *User) {
+			user.EmailVerified = user.Email == entry.Email
+		}); err != nil {
 			a.renderLogin(w, r, "", err.Error())
 			return
 		}

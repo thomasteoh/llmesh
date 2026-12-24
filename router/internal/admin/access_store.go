@@ -3,6 +3,7 @@ package admin
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -297,12 +298,11 @@ func (s *State) AuthzVersion() string { return s.setting(authzVersionKey) }
 
 // SubjectFor builds the authz subject for a user.
 func (s *State) SubjectFor(username string) (authz.Subject, error) {
-	u, ok := s.LookupUser(username)
-	if !ok {
-		return authz.Subject{}, fmt.Errorf("user not found: %s", username)
+	u, err := lookupUser(s.db, username)
+	if err != nil {
+		return authz.Subject{}, err
 	}
 	subj := authz.Subject{ID: userPrincipal(username), Kind: authz.KindUser, ManagedBy: u.ManagedBy}
-	var err error
 	if subj.Bindings, err = s.bindingsFor(subj.ID); err != nil {
 		return authz.Subject{}, err
 	}
@@ -310,7 +310,9 @@ func (s *State) SubjectFor(username string) (authz.Subject, error) {
 		return authz.Subject{}, err
 	}
 	var attrs string
-	_ = s.db.QueryRow(`SELECT attrs FROM users WHERE username = ?`, username).Scan(&attrs)
+	if err := s.db.QueryRow(`SELECT attrs FROM users WHERE username = ?`, username).Scan(&attrs); err != nil {
+		return authz.Subject{}, err
+	}
 	if attrs != "" && attrs != "{}" {
 		_ = json.Unmarshal([]byte(attrs), &subj.Attrs)
 	}
@@ -319,12 +321,11 @@ func (s *State) SubjectFor(username string) (authz.Subject, error) {
 
 // SubjectForTeam builds the authz subject a team-owned credential acts as.
 func (s *State) SubjectForTeam(teamID string) (authz.Subject, error) {
-	t, ok := s.LookupTeam(teamID)
-	if !ok {
-		return authz.Subject{}, fmt.Errorf("team not found: %s", teamID)
+	t, err := s.lookupTeam(teamID)
+	if err != nil {
+		return authz.Subject{}, err
 	}
 	subj := authz.Subject{ID: teamPrincipal(t.ID), Kind: authz.KindTeam, Teams: []string{t.ID}, ManagedBy: t.ManagedBy}
-	var err error
 	subj.Bindings, err = s.bindingsFor(subj.ID)
 	return subj, err
 }
@@ -558,17 +559,25 @@ func (s *State) CreateTeam(id, name, description, creator string) (Team, error) 
 
 // LookupTeam returns a team by id.
 func (s *State) LookupTeam(id string) (Team, bool) {
+	t, err := s.lookupTeam(id)
+	return t, err == nil
+}
+
+func (s *State) lookupTeam(id string) (Team, error) {
 	var t Team
 	var disabled int
 	var created string
 	err := s.db.QueryRow(`SELECT id, name, description, disabled, managed_by, created_at FROM teams WHERE id = ?`, id).
 		Scan(&t.ID, &t.Name, &t.Description, &disabled, &t.ManagedBy, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Team{}, fmt.Errorf("team %w: %s", errNotFound, id)
+	}
 	if err != nil {
-		return Team{}, false
+		return Team{}, fmt.Errorf("read team %s: %w", id, err)
 	}
 	t.Disabled = disabled != 0
 	t.CreatedAt, _ = time.Parse(time.RFC3339, created)
-	return t, true
+	return t, nil
 }
 
 // Teams returns every team, by name.

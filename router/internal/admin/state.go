@@ -663,11 +663,16 @@ func (s *State) maybeMigrateJSON(jsonPath, dbfile string) error {
 		return nil
 	}
 	data, err := os.ReadFile(candidateJSON)
-	if errors.Is(err, os.ErrNotExist) || len(data) == 0 {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	// A file that is there but cannot be read must stop startup: carrying on
+	// would look like a new install and offer setup to the first visitor.
 	if err != nil {
 		return fmt.Errorf("read legacy state: %w", err)
+	}
+	if len(data) == 0 {
+		return nil
 	}
 	var sd stateData
 	if err := json.Unmarshal(data, &sd); err != nil {
@@ -769,12 +774,27 @@ func scanUser(sc rowScanner) (User, error) {
 }
 
 func (s *State) LookupUser(username string) (User, bool) {
-	u, err := scanUser(s.db.QueryRow(
+	u, err := lookupUser(s.db, username)
+	return u, err == nil
+}
+
+// errNotFound tells an account that does not exist from one that could not be
+// read.
+var errNotFound = errors.New("not found")
+
+// lookupUser reads one user from the database or within a transaction.
+func lookupUser(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, username string) (User, error) {
+	u, err := scanUser(q.QueryRow(
 		`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
-	if err != nil {
-		return User{}, false
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return User{}, fmt.Errorf("user %w: %s", errNotFound, username)
+	case err != nil:
+		return User{}, fmt.Errorf("read user %s: %w", username, err)
 	}
-	return u, true
+	return u, nil
 }
 
 // oauthIDColumns maps a provider key to the column holding its account id. It
@@ -914,10 +934,24 @@ func (s *State) AddFirstAdmin(u User) error {
 	return s.bumpAuthz()
 }
 
+// UpdateUser reads a user, applies fn, and writes the result in one
+// transaction, so concurrent updates to different fields all survive. fn runs
+// while the database is held and must not use State.
 func (s *State) UpdateUser(username string, fn func(*User)) error {
-	u, ok := s.LookupUser(username)
-	if !ok {
-		return fmt.Errorf("user not found: %s", username)
+	return s.updateUser(username, nil, fn)
+}
+
+// updateUser is UpdateUser, also recording what disabled the account when
+// disabledBy is not nil.
+func (s *State) updateUser(username string, disabledBy *string, fn func(*User)) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	u, err := lookupUser(tx, username)
+	if err != nil {
+		return err
 	}
 	before := u
 	fn(&u)
@@ -927,7 +961,7 @@ func (s *State) UpdateUser(username string, fn func(*User)) error {
 		// to have verified, so the flag cannot outlive the address it refers to.
 		u.EmailVerified = false
 	}
-	_, err := s.db.Exec(
+	_, err = tx.Exec(
 		`UPDATE users SET password_hash = ?, disabled = ?, csrf_token = ?,
 		 email = ?, email_verified = ?,
 		 github_user_id = ?, github_login = ?, google_user_id = ?, google_email = ?,
@@ -941,18 +975,26 @@ func (s *State) UpdateUser(username string, fn func(*User)) error {
 	if err != nil {
 		return identityConflictError(err)
 	}
-	s.invalidateAccess()
 	// Re-enabling clears whatever disabled the account.
-	if !u.Disabled && before.Disabled {
-		_, _ = s.db.Exec(`UPDATE users SET disabled_by = '' WHERE username = ?`, username)
+	if !u.Disabled && before.Disabled && disabledBy == nil {
+		disabledBy = new(string)
+	}
+	if disabledBy != nil {
+		if _, err := tx.Exec(`UPDATE users SET disabled_by = ? WHERE username = ?`, *disabledBy, username); err != nil {
+			return err
+		}
 	}
 	// A disabled account is already refused on every request; ending its
 	// sessions as well means re-enabling it later does not revive them.
 	if u.Disabled && !before.Disabled {
-		if err := s.RevokeSessions(username, ""); err != nil {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE username = ?`, username); err != nil {
 			return err
 		}
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateAccess()
 	return nil
 }
 
@@ -1338,22 +1380,17 @@ func (s *State) SetClientReservedSlots(tokenHash, model string, slots int) error
 	if model == "any" {
 		model = "*"
 	}
-	sh := authz.Sharing{Mode: authz.ShareOpen}
-	if cur := s.ClientSharing(tokenHash); cur != nil {
-		sh = *cur
+	sh, err := s.editableSharing(tokenHash)
+	if err != nil {
+		return err
 	}
-	reserved := make(map[string]int, len(sh.ReservedSlots)+1)
-	for m, n := range sh.ReservedSlots {
-		reserved[m] = n
+	if sh.ReservedSlots == nil {
+		sh.ReservedSlots = map[string]int{}
 	}
 	if slots > 0 {
-		reserved[model] = slots
+		sh.ReservedSlots[model] = slots
 	} else {
-		delete(reserved, model)
-	}
-	sh.ReservedSlots = nil
-	if len(reserved) > 0 {
-		sh.ReservedSlots = reserved
+		delete(sh.ReservedSlots, model)
 	}
 	return s.SetClientSharing(tokenHash, sh)
 }

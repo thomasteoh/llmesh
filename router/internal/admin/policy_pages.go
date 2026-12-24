@@ -194,7 +194,7 @@ func (a *Admin) simSubject(kind, name string) (authz.Subject, error) {
 		if !ok {
 			return authz.Subject{}, fmt.Errorf("no such API key")
 		}
-		return a.state.keySubject(k.Owner), nil
+		return a.state.keySubject(k.Owner)
 	default:
 		return a.state.SubjectFor(strings.TrimPrefix(name, "user:"))
 	}
@@ -328,7 +328,10 @@ func (a *Admin) replay(live, draft *authz.Engine, window time.Duration) *ReplayR
 	rows.Close()
 	for _, p := range pairs {
 		out.Requests += p.n
-		subj := a.state.keySubject(p.owner)
+		subj, err := a.state.keySubject(p.owner)
+		if err != nil {
+			continue
+		}
 		res := authz.Resource{Type: "model", ID: p.model, Attrs: a.state.ModelAttrs(p.model)}
 		before := live.Decide(authz.Request{Subject: subj, Action: "model.use", Resource: res})
 		after := draft.Decide(authz.Request{Subject: subj, Action: "model.use", Resource: res})

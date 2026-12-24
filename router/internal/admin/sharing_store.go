@@ -1,8 +1,13 @@
 package admin
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"llmesh/pkg/types"
@@ -50,20 +55,51 @@ func (s *State) requesterSubject(owner string) authz.Subject {
 	if v, ok := c.subjects.Load(owner); ok {
 		return v.(authz.Subject)
 	}
-	subj := s.keySubject(owner)
-	c.subjects.Store(owner, subj)
+	subj, err := s.keySubject(owner)
+	if err == nil {
+		c.subjects.Store(owner, subj)
+	}
 	return subj
 }
 
 // ClientSharing returns a client token's sharing setting, or nil for the
-// default (shared, owner preferred).
+// default (shared, owner preferred). The scheduler reads the returned value,
+// so callers must not modify it or its map. A setting that cannot be read
+// counts as private, until it can.
 func (s *State) ClientSharing(tokenHash string) *authz.Sharing {
+	sh, err := s.clientSharing(tokenHash)
+	if err != nil {
+		return &authz.Sharing{Mode: authz.SharePrivate}
+	}
+	return sh
+}
+
+// editableSharing returns a private copy of a client's setting to change and
+// save.
+func (s *State) editableSharing(tokenHash string) (authz.Sharing, error) {
+	cur, err := s.clientSharing(tokenHash)
+	if err != nil {
+		return authz.Sharing{}, fmt.Errorf("could not read the client's sharing setting: %w", err)
+	}
+	if cur == nil {
+		return authz.Sharing{Mode: authz.ShareOpen}, nil
+	}
+	sh := *cur
+	sh.With = slices.Clone(cur.With)
+	sh.ReservedSlots = maps.Clone(cur.ReservedSlots)
+	return sh, nil
+}
+
+func (s *State) clientSharing(tokenHash string) (*authz.Sharing, error) {
 	c := s.pairCache()
 	if v, ok := c.sharing.Load(tokenHash); ok {
-		return v.(*authz.Sharing)
+		return v.(*authz.Sharing), nil
 	}
 	var raw string
-	_ = s.db.QueryRow(`SELECT sharing FROM client_tokens WHERE token_hash = ?`, tokenHash).Scan(&raw)
+	err := s.db.QueryRow(`SELECT sharing FROM client_tokens WHERE token_hash = ?`, tokenHash).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	var sh *authz.Sharing
 	if raw != "" {
 		sh = &authz.Sharing{}
@@ -73,7 +109,7 @@ func (s *State) ClientSharing(tokenHash string) *authz.Sharing {
 		}
 	}
 	c.sharing.Store(tokenHash, sh)
-	return sh
+	return sh, nil
 }
 
 // SetClientSharing stores a client token's sharing setting.
@@ -228,10 +264,11 @@ func (s *State) migrateSharing() error {
 }
 
 // ReservedSlotsFor returns a client token's reserved slots, for the hub's
-// slot report (/v1/models/slots).
+// slot report (/v1/models/slots). The hub changes the map it is given, so it
+// gets its own.
 func (s *State) ReservedSlotsFor(tokenHash string) map[string]int {
 	if sh := s.ClientSharing(tokenHash); sh != nil {
-		return sh.ReservedSlots
+		return maps.Clone(sh.ReservedSlots)
 	}
 	return nil
 }
@@ -255,9 +292,10 @@ func (a *Admin) handleClientSharing(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	sh := authz.Sharing{Mode: authz.ShareOpen}
-	if cur := a.state.ClientSharing(tokenHash); cur != nil {
-		sh = *cur
+	sh, err := a.state.editableSharing(tokenHash)
+	if err != nil {
+		a.renderClientTokens(w, r, u, "", err.Error())
+		return
 	}
 	sh.Mode = authz.SharingMode(r.FormValue("mode"))
 	// The Advanced fields are submitted with the preset; a form without them
@@ -274,8 +312,10 @@ func (a *Admin) handleClientSharing(w http.ResponseWriter, r *http.Request) {
 	if r.Form.Has("per_requester_max") {
 		sh.PerRequesterMax, _ = strconv.Atoi(strings.TrimSpace(r.FormValue("per_requester_max")))
 	}
-	if r.Form.Has("reserved_default") {
-		n, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("reserved_default")))
+	reserved := r.Form.Has("reserved_default")
+	n := 0
+	if reserved {
+		n, _ = strconv.Atoi(strings.TrimSpace(r.FormValue("reserved_default")))
 		if sh.ReservedSlots == nil {
 			sh.ReservedSlots = map[string]int{}
 		}
@@ -284,11 +324,13 @@ func (a *Admin) handleClientSharing(w http.ResponseWriter, r *http.Request) {
 		} else {
 			delete(sh.ReservedSlots, "*")
 		}
-		a.hub.SetClientOwnerSlots(tokenHash, "*", n)
 	}
 	if err := a.state.SetClientSharing(tokenHash, sh); err != nil {
 		a.renderClientTokens(w, r, u, "", err.Error())
 		return
+	}
+	if reserved {
+		a.hub.SetClientOwnerSlots(tokenHash, "*", n)
 	}
 	a.state.RecordAudit(u.Username, "client_token.sharing", t.Owner+"/"+t.Name+" mode="+string(sh.Mode), a.clientIP(r))
 	redirectOrRefresh(w, r, "/portal/clients")
