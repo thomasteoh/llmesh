@@ -109,15 +109,18 @@ Config file fields (YAML):
 		go runStatusLine(ctx, st, conn.SlotPool().Capacity)
 	}
 
-	if cfg.LocalAPIAddr != "" {
+	localDone := make(chan struct{})
+	if cfg.LocalAPIAddr == "" {
+		close(localDone)
+	} else {
 		if !addrIsLoopback(cfg.LocalAPIAddr) && cfg.LocalAPIToken == "" {
 			log.Warn("local API is bound to a non-loopback address without local_api_token — "+
 				"anyone who can reach this address gets unauthenticated inference with priority over router jobs",
 				"addr", cfg.LocalAPIAddr)
 		}
 		// Initialise the shared pool eagerly so local requests work before (and
-		// during) a router outage. The WS connection refines the capacity from
-		// llama.cpp's slot count once it registers.
+		// during) a router outage. The capacity is refined from llama.cpp's slot
+		// count at the first probe, which does not wait for the router either.
 		provisional := cfg.MaxConcurrent
 		if provisional < 1 {
 			provisional = 1
@@ -125,7 +128,9 @@ Config file fields (YAML):
 		conn.SlotPool().Init(provisional)
 
 		localSrv := localapi.New(cfg, st, conn.SlotPool())
+		localSrv.SetDrain(cfg.ShutdownDrainTimeout(), force)
 		go func() {
+			defer close(localDone)
 			if err := localSrv.Run(ctx, cfg.LocalAPIAddr); err != nil {
 				log.Error("local API error", "error", err)
 			}
@@ -133,6 +138,7 @@ Config file fields (YAML):
 	}
 
 	conn.Run(ctx) // blocks until ctx cancelled, reconnects on disconnect
+	<-localDone   // local requests get the same time to finish as router jobs
 	log.Info("llmesh-client: shut down")
 }
 
