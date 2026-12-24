@@ -66,10 +66,8 @@ type DashboardPage struct {
 	ActiveClients int
 	APIKeyCount   int
 	TokenCount    int
-	ActiveModels  []string
-	ActiveAliases map[string][]string // alias → []target models
-	ModelAliases  map[string][]string // model → []aliases pointing to it (inverted, for per-model UI)
-	AliasChains   []AliasChainRow     // alias → ordered fallback chain (for the preference UI)
+	Models        []ModelViewRow  // what is served, as the viewer can use it
+	AliasChains   []AliasChainRow // alias → ordered fallback chain (for the preference UI)
 	Clients       []ClientRow
 	StatsByModel  []StatRow
 	QueueLen      int
@@ -119,6 +117,8 @@ type APIKeysPage struct {
 	NewKey    string
 	FormError string
 	Users     []string // all usernames, for admin "create on behalf of" datalist
+	// CanSetPriority offers the priority choice when creating a key.
+	CanSetPriority bool
 }
 
 // ClientUserGroup groups a user's client tokens for the admin view.
@@ -205,6 +205,9 @@ type ClientModelRow struct {
 	// would repeat that connection's name on every row.
 	ServedBy   string
 	OwnerSlots int // 0 = fully shared
+	// Conns is how many of the token's connections serve this model.
+	Conns   int
+	Context contextWindow
 	// Recent performance, empty when the model saw no traffic in the window.
 	Requests  int64
 	GenTPS    string
@@ -330,6 +333,7 @@ func buildClientModelRows(conns []hub.ConnectedClientInfo, ownerSlots map[string
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	setModelContexts(out, conns)
 	return out
 }
 
@@ -702,20 +706,6 @@ func aliasChainRows(targets map[string][]types.AliasTarget, liveModels []string)
 	return rows
 }
 
-// invertAliasMap returns model→[]aliases from an alias→[]models map, with each alias list sorted.
-func invertAliasMap(aliasMap map[string][]string) map[string][]string {
-	inv := make(map[string][]string, len(aliasMap))
-	for alias, targets := range aliasMap {
-		for _, model := range targets {
-			inv[model] = append(inv[model], alias)
-		}
-	}
-	for m := range inv {
-		sort.Strings(inv[m])
-	}
-	return inv
-}
-
 func (a *Admin) newBasePage(page string, u User, r *http.Request) basePage {
 	bp := basePage{
 		Page:          page,
@@ -848,20 +838,15 @@ func summariseModels(mine []string, fleet map[string]bool) (label, title string)
 func (a *Admin) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	clients := a.dashboardClientRows(r)
-	activeModels := a.hub.ActiveModels()
-	sort.Strings(activeModels)
-	activeAliases := a.state.AliasMap()
-	modelAliases := invertAliasMap(activeAliases)
+	models := a.dashboardModels(r)
 	data := DashboardPage{
 		basePage:      a.newBasePage("dashboard", u, r),
 		TotalRequests: a.reqCount(),
 		ActiveClients: a.hub.ActiveClientCount(),
 		APIKeyCount:   a.state.APIKeyCount(),
 		TokenCount:    a.state.ClientTokenCount(),
-		ActiveModels:  activeModels,
-		ActiveAliases: activeAliases,
-		ModelAliases:  modelAliases,
-		AliasChains:   aliasChainRows(a.state.AliasTargets(), activeModels),
+		Models:        models.Models,
+		AliasChains:   models.AliasChains,
 		Clients:       clients,
 		StatsByModel:  statsRows(a.stats),
 	}
@@ -903,6 +888,8 @@ func (a *Admin) renderAPIKeys(w http.ResponseWriter, r *http.Request, u User, ne
 		NewKey:    newKey,
 		FormError: formErr,
 		Users:     a.ownerChoices(r, "key.create"),
+
+		CanSetPriority: a.canSetKeyPriority(r),
 	}
 	a.render(w, "api-keys", page)
 }

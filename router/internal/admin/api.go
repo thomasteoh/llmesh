@@ -109,8 +109,7 @@ func (a *Admin) handleLogsJSON(w http.ResponseWriter, r *http.Request) {
 // ─── Dashboard API ────────────────────────────────────────────────────────────
 
 func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
-	activeModels := a.hub.ActiveModels()
-	sort.Strings(activeModels)
+	models := a.dashboardModels(r)
 
 	// The cards carry admin controls, so they are rendered with the caller's own
 	// role and CSRF token — never a cached copy built for someone else.
@@ -124,9 +123,8 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 		// Built by the same function the page uses, so a row the poll swaps in
 		// describes the fleet exactly as a rendered one does.
 		Clients:          a.dashboardClientRows(r),
-		ActiveModels:     activeModels,
-		ModelAliases:     invertAliasMap(a.state.AliasMap()),
-		AliasChains:      aliasChainRows(a.state.AliasTargets(), activeModels),
+		Models:           models.Models,
+		AliasChains:      models.AliasChains,
 		CanManageAliases: a.canDo(r, "alias.manage"),
 		CSRFToken:        csrf,
 	}
@@ -149,8 +147,7 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 // read, so the poll can render them without assembling a whole page.
 type dashboardFragmentData struct {
 	Clients          []ClientRow
-	ActiveModels     []string
-	ModelAliases     map[string][]string
+	Models           []ModelViewRow
 	AliasChains      []AliasChainRow
 	CanManageAliases bool
 	CSRFToken        string
@@ -459,7 +456,7 @@ func usageWindow(rng string, now time.Time) (since, until time.Time, buckets []s
 
 // maxUsageSeries caps how many named series are returned; the remainder is
 // folded into an "other" series so charts stay readable.
-const maxUsageSeries = 10
+const maxUsageSeries = 8
 
 // handleUsageJSON returns time-series usage for the dashboard. Members see
 // only their own usage; admins see everything.

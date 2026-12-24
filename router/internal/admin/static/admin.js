@@ -1,113 +1,111 @@
 /* ─── Theme ─────────────────────────────────────────────────── */
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  var btn = document.getElementById('theme-toggle');
-  if (btn) {
-    btn.textContent = theme === 'dark' ? '☀' : '☾'; // ☀ / ☾
-    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
-  }
-}
-
 function toggleTheme() {
-  var current = document.documentElement.getAttribute('data-theme') || 'dark';
-  var next = current === 'dark' ? 'light' : 'dark';
+  var next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
   try { localStorage.setItem('llmesh-theme', next); } catch(e) {}
-  applyTheme(next);
+  document.documentElement.setAttribute('data-theme', next);
 }
-
-// Sync icon after DOM is ready (theme already applied by inline <head> script)
-(function() {
-  var theme = document.documentElement.getAttribute('data-theme') || 'dark';
-  var btn = document.getElementById('theme-toggle');
-  if (btn) {
-    btn.textContent = theme === 'dark' ? '☀' : '☾';
-    btn.setAttribute('aria-label', theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
-  }
-})();
 
 /* ─── Mobile nav ────────────────────────────────────────────── */
 
+function setNavOpen(open) {
+  var links = document.getElementById('nav-links');
+  var btn = document.getElementById('nav-toggle');
+  if (links) links.classList.toggle('open', open);
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
 function toggleNav() {
   var links = document.getElementById('nav-links');
-  if (links) links.classList.toggle('open');
+  setNavOpen(!(links && links.classList.contains('open')));
 }
 
-/* ─── Collapsible sections ──────────────────────────────────── */
+/* ─── Panels chosen from a side list (settings, help) ────────────
 
-function toggleSection(id) {
-  var body = document.getElementById(id);
-  var header = document.querySelector('[data-toggle="' + id + '"]');
-  if (!body) return;
-  var open = body.classList.toggle('open');
-  if (header) {
-    var arrow = header.querySelector('.toggle-arrow');
-    if (arrow) arrow.textContent = open ? '▴' : '▾'; // ▴ / ▾
-  }
+   Each link carries data-tab-target or data-doc naming its panel, and is a
+   plain anchor to it without scripting. data-tab-onactivate="logs" starts the
+   log poller when that panel is shown. */
+
+function setCurrent(link, siblings) {
+  siblings.forEach(function(l) {
+    l.classList.toggle('active', l === link);
+    if (l === link) l.setAttribute('aria-current', 'page');
+    else l.removeAttribute('aria-current');
+  });
+  var select = document.getElementById('panel-select');
+  if (select && link) select.value = link.getAttribute('href');
 }
 
-/* ─── Tabs (unified) ────────────────────────────────────────────
-
-   One declarative system drives every panel-based tab (settings,
-   download OS tabs). Markup:
-
-     <div class="tab-container">
-       <div class="tab-bar [underline]">
-         <button class="tab-btn" data-tab-target="panel-id"
-                 [data-tab-hash] [data-tab-store="group"]
-                 [data-tab-onactivate="logs"]>…</button>
-       </div>
-       <div id="panel-id" class="tab-panel">…</div>
-     </div>
-
-   data-tab-hash    → reflect the active panel id in the URL hash
-   data-tab-store   → remember the selection in localStorage under this key
-   data-tab-onactivate="logs" → start the log poller when shown
-*/
-
-function activateTab(btn) {
-  var targetId = btn.getAttribute('data-tab-target');
-  var panel = document.getElementById(targetId);
-  var container = btn.closest('.tab-container') || (panel && panel.closest('.tab-container'));
-  if (container) {
-    container.querySelectorAll('.tab-panel').forEach(function(p) { p.classList.remove('active'); });
-    container.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
-  }
-  if (panel) panel.classList.add('active');
-  btn.classList.add('active');
-
-  if (btn.hasAttribute('data-tab-hash')) {
-    try { history.replaceState(null, '', '#' + targetId); } catch(e) {}
-  }
-  var store = btn.getAttribute('data-tab-store');
-  if (store) {
-    try { localStorage.setItem('llmesh-tab-' + store, targetId); } catch(e) {}
-  }
-  if (btn.getAttribute('data-tab-onactivate') === 'logs') ensureLogsLoaded();
+function activateTab(link) {
+  var targetId = link.getAttribute('data-tab-target');
+  document.querySelectorAll('.tab-panel').forEach(function(p) { p.classList.toggle('active', p.id === targetId); });
+  setCurrent(link, document.querySelectorAll('.tab-btn'));
+  if (link.getAttribute('data-tab-onactivate') === 'logs') ensureLogsLoaded();
 }
 
-/* ─── Docs nav (help page sidebar) ──────────────────────────── */
-
-function showDoc(id, el) {
-  document.querySelectorAll('.docs-section').forEach(function(s) { s.classList.remove('active'); });
-  document.querySelectorAll('.docs-link').forEach(function(a) { a.classList.remove('active'); });
-  var section = document.getElementById(id);
-  if (section) section.classList.add('active');
-  if (el) el.classList.add('active');
-  var items = document.getElementById('docs-nav-items');
-  if (items) items.classList.remove('open');
-  var chevron = document.getElementById('docs-nav-chevron');
-  if (chevron) chevron.textContent = '▾'; // ▾
-  try { history.replaceState(null, '', '#' + id); } catch(e) {}
+function showDoc(id) {
+  var link = document.querySelector('.docs-link[data-doc="' + id + '"]');
+  document.querySelectorAll('.docs-section').forEach(function(s) { s.classList.toggle('active', s.id === id); });
+  setCurrent(link, document.querySelectorAll('.docs-link'));
   if (window.__renderDiagrams) window.__renderDiagrams();
 }
 
-function toggleDocsNav() {
-  var items = document.getElementById('docs-nav-items');
-  var chevron = document.getElementById('docs-nav-chevron');
-  if (!items) return;
-  var open = items.classList.toggle('open');
-  if (chevron) chevron.textContent = open ? '▴' : '▾'; // ▴ / ▾
+/* showHash opens whatever a #fragment names: a panel, or something inside a
+   closed panel or <details>. */
+function showHash(hash) {
+  var el = hash && document.getElementById(hash);
+  if (!el) return;
+  var tab = el.closest('.tab-panel'), doc = el.closest('.docs-section');
+  if (tab) {
+    var link = document.querySelector('.tab-btn[data-tab-target="' + tab.id + '"]');
+    if (link) activateTab(link);
+  }
+  if (doc) showDoc(doc.id);
+  if (el.tagName === 'DETAILS') el.open = true;
+  if (el !== tab && el !== doc) el.scrollIntoView();
+}
+
+function goToHash(hash) {
+  try { history.pushState(null, '', '#' + hash); } catch(e) {}
+  showHash(hash);
+}
+
+if (window.addEventListener) window.addEventListener('popstate', function() {
+  showHash(window.location.hash.slice(1) || firstPanel());
+});
+
+function firstPanel() {
+  var p = document.querySelector('.tab-panel, .docs-section');
+  return p ? p.id : '';
+}
+
+/* initPanelSelect offers the side list as a <select>, which the stylesheet
+   shows in its place on a phone. Built from the list so there is one of it. */
+function initPanelSelect() {
+  var nav = document.querySelector('.settings-nav');
+  if (!nav) return;
+  var links = nav.querySelectorAll('a');
+  if (links.length < 2) { nav.hidden = true; return; }
+  var select = document.createElement('select');
+  select.id = 'panel-select';
+  select.className = 'panel-select';
+  select.setAttribute('aria-label', nav.getAttribute('aria-label') || '');
+  var group = select;
+  Array.prototype.forEach.call(nav.children, function(c) {
+    if (c.tagName === 'A') {
+      var o = document.createElement('option');
+      o.value = c.getAttribute('href');
+      o.textContent = c.textContent;
+      o.selected = c.classList.contains('active');
+      group.appendChild(o);
+    } else {
+      group = document.createElement('optgroup');
+      group.label = c.textContent;
+      select.appendChild(group);
+    }
+  });
+  select.addEventListener('change', function() { goToHash(select.value.slice(1)); });
+  nav.parentNode.insertBefore(select, nav);
 }
 
 /* ─── Polling helper ─────────────────────────────────────────────
@@ -170,7 +168,7 @@ function stopPollers() {
 var _logsPoller = null;
 
 function currentLogCat() {
-  var b = document.querySelector('#log-cat-tabs .tab-btn.active');
+  var b = document.querySelector('#log-cat-tabs .active');
   return b ? b.getAttribute('data-log-cat') : 'router';
 }
 
@@ -246,60 +244,64 @@ function initClientGroups() {
   var PER_PAGE     = 10;
 
   var allGroups = Array.from(container.querySelectorAll('.user-group'));
+  var allClients = container.querySelectorAll('[data-client]').length;
   var filtered  = allGroups.slice();
   var currentPage = 0;
 
+  function has(el, attr, q) {
+    return (el.getAttribute(attr) || '').toLowerCase().indexOf(q) !== -1;
+  }
+
+  /* A query naming an owner shows all their clients; otherwise only the
+     clients it matches, by name, token prefix or model. */
   function applyFilter() {
     var q = filterInput ? filterInput.value.trim().toLowerCase() : '';
-    filtered = q
-      ? allGroups.filter(function(g) {
-          var u = (g.getAttribute('data-username') || '').toLowerCase();
-          var c = (g.getAttribute('data-clients')  || '').toLowerCase();
-          return u.indexOf(q) !== -1 || c.indexOf(q) !== -1;
-        })
-      : allGroups.slice();
+    var shown = 0;
+    filtered = allGroups.filter(function(g) {
+      var whole = !q || has(g, 'data-username', q);
+      var any = false;
+      g.querySelectorAll('[data-client]').forEach(function(c) {
+        var match = whole || has(c, 'data-search', q);
+        c.hidden = !match;
+        if (match) { any = true; shown++; }
+      });
+      return any || whole;
+    });
+    if (summary) summary.textContent = q ? shown + ' of ' + allClients + ' clients' : '';
     currentPage = 0;
     render();
   }
 
   function render() {
     var start      = currentPage * PER_PAGE;
-    var end        = start + PER_PAGE;
-    var pageGroups = new Set(filtered.slice(start, end));
-    var total      = filtered.length;
-    var totalPages = Math.max(1, Math.ceil(total / PER_PAGE));
+    var pageGroups = new Set(filtered.slice(start, start + PER_PAGE));
+    var totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
 
-    allGroups.forEach(function(g) {
-      g.style.display = pageGroups.has(g) ? '' : 'none';
-    });
-
-    if (pageInfo) {
-      var pageStr = 'Page ' + (currentPage + 1) + ' of ' + totalPages;
-      pageInfo.textContent = total < allGroups.length
-        ? total + ' user' + (total !== 1 ? 's' : '') + ' matched · ' + pageStr
-        : pageStr;
-    }
-    if (summary) {
-      summary.textContent = (filterInput && filterInput.value.trim() && total < allGroups.length)
-        ? total + ' of ' + allGroups.length + ' users'
-        : '';
-    }
+    allGroups.forEach(function(g) { g.hidden = !pageGroups.has(g); });
+    if (pageInfo) pageInfo.textContent = 'Page ' + (currentPage + 1) + ' of ' + totalPages;
     if (prevBtn) prevBtn.disabled = currentPage === 0;
     if (nextBtn) nextBtn.disabled = currentPage >= totalPages - 1;
     if (paginationEl) paginationEl.style.display = totalPages > 1 ? '' : 'none';
   }
 
-  if (filterInput) filterInput.addEventListener('input', applyFilter);
+  if (filterInput) {
+    // An action swaps the page's content, box included; keep the query so the
+    // list stays narrowed after one.
+    filterInput.value = _clientFilter;
+    filterInput.addEventListener('input', function() { _clientFilter = filterInput.value; applyFilter(); });
+  }
 
   window.changeClientPage = function(delta) {
     var totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
     currentPage = Math.max(0, Math.min(totalPages - 1, currentPage + delta));
     render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    container.scrollIntoView();
   };
 
-  render();
+  applyFilter();
 }
+
+var _clientFilter = '';
 
 /* ─── Dashboard polling ─────────────────────────────────────── */
 
@@ -308,30 +310,34 @@ function initDashboard() {
   if (!tbody) return;
 
   /* swapRegion replaces a region's contents with server-rendered markup.
-     Skipped when nothing changed, which is the usual case — a fleet that has
-     not altered between polls costs no DOM work at all, where rebuilding the
-     rows every ten seconds discarded and recreated the whole table each time.
-     Skipped too while the region holds input the user has started: the model
-     cards carry the alias editor, and swapping it out mid-word would eat what
-     was typed or move the caret out from under them.
+     Skipped when the server sent what it sent last time, which is the usual
+     case: a fleet that has not altered between polls costs no DOM work.
+     Compared with the last markup received, not with innerHTML, which the
+     browser normalises and so never equals it.
+     Skipped too while keyboard focus is inside, since a swap would drop it.
 
-     A region with an accompanying "<id>-card" wrapper has it hidden when there
-     is nothing to show, so a card can appear once its first row exists. */
+     A region with an "<id>-card" wrapper has it hidden when there is nothing
+     to show, and its "<id>-empty" note shown instead. */
+  var last = {};
   function swapRegion(id, html) {
     var el = document.getElementById(id);
     // An empty string means the server failed to render, which is a reason to
     // leave the last good markup alone. A region with genuinely nothing to show
     // renders as whitespace, and is emptied or hidden rather than left stale.
     if (!el || typeof html !== 'string' || html === '') return;
-    if (el.innerHTML === html) return;
+    if (last[id] === html) return;
     if (el.contains(document.activeElement)) return;
-    var dirty = Array.prototype.some.call(el.querySelectorAll('input'), function(i) {
-      return i.type !== 'hidden' && i.value !== '';
-    });
-    if (dirty) return;
+    last[id] = html;
     el.innerHTML = html;
+    var none = html.trim() === '';
     var card = document.getElementById(id + '-card');
-    if (card) card.hidden = html.trim() === '';
+    if (card) {
+      card.hidden = none;
+      var section = card.closest('section');
+      if (section && !none) section.hidden = false;
+    }
+    var empty = document.getElementById(id + '-empty');
+    if (empty) empty.hidden = !none;
   }
 
   function onData(d) {
@@ -367,7 +373,7 @@ function initJobStats() {
   function buildStats(j, liveEl) {
     var parts = [];
     if (j.ttft_ms > 0) {
-      parts.push('ttft ' + (j.ttft_ms / 1000).toFixed(1) + 's');
+      parts.push('first token ' + (j.ttft_ms / 1000).toFixed(1) + 's');
     }
     if (j.delta_count > 0) {
       var tok = j.delta_count + ' tok';
@@ -490,7 +496,7 @@ function initConnections() {
         }
       }
       var seen = document.querySelector('[data-token-lastseen="' + cssEscape(t.token_hash) + '"]');
-      if (seen) seen.textContent = t.last_seen || '—';
+      if (seen) seen.textContent = t.last_seen ? 'last seen ' + t.last_seen : '';
     });
   });
 }
@@ -520,7 +526,7 @@ var PERF_METRICS = { gen_tps: 'tok/s', prompt_tps: 'tok/s', ttft: 'ms' };
 function isPerfMetric(m) { return Object.prototype.hasOwnProperty.call(PERF_METRICS, m); }
 
 var CHART_COLORS = ['--chart-1','--chart-2','--chart-3','--chart-4','--chart-5',
-                    '--chart-6','--chart-7','--chart-8','--chart-9','--chart-10'];
+                    '--chart-6','--chart-7','--chart-8'];
 
 function usageColor(i, name) {
   var v = name === 'other' ? '--chart-other' : CHART_COLORS[i % CHART_COLORS.length];
@@ -574,11 +580,17 @@ function fmtMetricValue(metric, v) {
   return fmtNum(v);
 }
 
+/* fmtTick labels the time axis. Over several days the date is what places a
+   bar; the hour alone repeats and says nothing. */
+function fmtTick(b, range) {
+  if (range !== '7d') return fmtBucket(b, range === '24h');
+  return new Date(b).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
+}
+
 function fmtBucket(b, hourly) {
   var d = new Date(hourly ? b : b + 'T00:00:00Z');
   if (hourly) {
-    return d.toLocaleString(undefined, { hour: 'numeric' }) +
-      (d.getHours() === 0 ? ' · ' + d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
+    return d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', hour: 'numeric' });
   }
   return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
@@ -624,7 +636,9 @@ function initUsage() {
       var wrap = document.getElementById(cfg[0]);
       if (!wrap) return;
       wrap.querySelectorAll('.seg-btn').forEach(function(b) {
-        b.classList.toggle('active', b.getAttribute(cfg[1]) === cfg[2]);
+        var on = b.getAttribute(cfg[1]) === cfg[2];
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     });
   }
@@ -670,7 +684,6 @@ function initUsage() {
     svg.innerHTML = '';
 
     var n = d.buckets.length;
-    var hourly = d.range === '24h' || d.range === '7d';
     var series = d.series || [];
     // Bars stack, so the axis must reach the tallest total. Lines overlay, so it
     // only needs to reach the single largest value.
@@ -725,7 +738,7 @@ function initUsage() {
       tx.setAttribute('x', padL + slot * bi + slot / 2);
       tx.setAttribute('y', H - 7);
       tx.setAttribute('text-anchor', 'middle');
-      tx.textContent = fmtBucket(d.buckets[bi], hourly);
+      tx.textContent = fmtTick(d.buckets[bi], d.range);
       svg.appendChild(tx);
     }
 
@@ -778,7 +791,8 @@ function initUsage() {
           var h = (v / maxV) * plotH;
           yAcc -= h;
           var rect = document.createElementNS(ns, 'rect');
-          rect.setAttribute('class', 'bar');
+          // A gap between segments, unless the bar is too thin to spare one.
+          rect.setAttribute('class', barW > 4 ? 'bar gapped' : 'bar');
           rect.setAttribute('x', x); rect.setAttribute('y', yAcc);
           rect.setAttribute('width', barW); rect.setAttribute('height', Math.max(h, 0.5));
           rect.setAttribute('fill', usageColor(si, s.name));
@@ -796,6 +810,9 @@ function initUsage() {
       hover.setAttribute('data-bucket-idx', hb);
       svg.appendChild(hover);
     }
+
+    svg.setAttribute('aria-label', series.length
+      ? 'Usage over the last ' + d.range + '. The figures are in the list below.' : 'No data');
 
     // Legend + totals.
     var legend = document.getElementById('usage-legend');
@@ -886,24 +903,24 @@ function initUsage() {
     var label = document.getElementById('perf-window-label');
     if (label) {
       label.textContent = t.samples
-        ? '· last ' + p.range + ' · ' + fmtNum(t.samples) + ' requests measured'
-        : '· last ' + p.range;
+        ? 'Speeds over ' + fmtNum(t.samples) + ' measured requests in the last ' + p.range + '.'
+        : '';
     }
     var note = document.getElementById('perf-note');
     if (note) {
       if (!t.samples) {
         note.textContent = 'No completed requests in this period yet.';
       } else {
-        var parts = ['Worst TTFT ' + fmtDur(t.max_ttft_ms),
-                     'worst end-to-end ' + fmtDur(t.max_total_ms)];
+        var parts = ['Slowest first token ' + fmtDur(t.max_ttft_ms),
+                     'slowest whole request ' + fmtDur(t.max_total_ms)];
         // Below 100% some samples were timed by the router from the outside
         // (dispatch to first token, first token to done) rather than reported by
         // the backend, which makes those speeds approximate.
         if (t.backend_measured_frac < 0.999) {
-          parts.push(Math.round(t.backend_measured_frac * 100) +
-                     '% backend-reported (rest approximated by the router)');
+          parts.push(Math.round((1 - t.backend_measured_frac) * 100) +
+                     '% timed by the router, so approximate');
         }
-        note.textContent = parts.join(' · ') + '.';
+        note.textContent = parts.join(', ') + '.';
       }
     }
   }
@@ -1019,34 +1036,33 @@ function initUsage() {
 /* ─── Click delegation ──────────────────────────────────────── */
 
 document.addEventListener('click', function(e) {
-  // Tabs: any button with data-tab-target
-  var tabBtn = e.target.closest('[data-tab-target]');
-  if (tabBtn) { activateTab(tabBtn); return; }
+  // Links into a panel of this page
+  var panelLink = e.target.closest('[data-tab-target], [data-doc]');
+  if (panelLink && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    e.preventDefault();
+    goToHash(panelLink.getAttribute('data-tab-target') || panelLink.getAttribute('data-doc'));
+    if (panelLink.hasAttribute('data-doc')) window.scrollTo(0, 0);
+    return;
+  }
 
   // Log category selector
   var logCatBtn = e.target.closest('[data-log-cat]');
   if (logCatBtn) {
-    document.querySelectorAll('#log-cat-tabs .tab-btn').forEach(function(t) { t.classList.remove('active'); });
+    document.querySelectorAll('#log-cat-tabs button').forEach(function(t) { t.classList.remove('active'); });
     logCatBtn.classList.add('active');
     if (_logsPoller) _logsPoller.tick();
     return;
   }
 
-  // Toggle visibility of a target element via data-toggle-target (e.g. reveal a form)
-  var toggleBtn = e.target.closest('[data-toggle-target]');
-  if (toggleBtn) {
-    var tgt = document.getElementById(toggleBtn.getAttribute('data-toggle-target'));
-    if (tgt) tgt.classList.toggle('hidden');
-    return;
-  }
+  var closeBtn = e.target.closest('.flash-close');
+  if (closeBtn) { closeBtn.closest('.flash').remove(); return; }
 
   // Close mobile nav when clicking outside
   var navLinks = document.getElementById('nav-links');
   var navToggle = document.getElementById('nav-toggle');
-  if (navLinks && navLinks.classList.contains('open')) {
-    if (navToggle && !navLinks.contains(e.target) && !navToggle.contains(e.target)) {
-      navLinks.classList.remove('open');
-    }
+  if (navLinks && navLinks.classList.contains('open') &&
+      navToggle && !navLinks.contains(e.target) && !navToggle.contains(e.target)) {
+    setNavOpen(false);
   }
 
   // Copy to clipboard via data-copy (literal text), data-copy-from (element
@@ -1068,31 +1084,61 @@ document.addEventListener('click', function(e) {
   }
 });
 
-function copyText(text, btn) {
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(text).catch(function() { fallbackCopy(text); });
-  } else {
-    fallbackCopy(text);
-  }
-  copyFeedback(btn);
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Escape') return;
+  var links = document.getElementById('nav-links');
+  if (!links || !links.classList.contains('open')) return;
+  setNavOpen(false);
+  document.getElementById('nav-toggle').focus();
+});
+
+/* A .save-on-change form keeps its button out of the way until one of its
+   fields differs from what the page was rendered with. */
+document.addEventListener('input', function(e) {
+  var form = e.target && e.target.form;
+  if (form && form.classList.contains('save-on-change')) form.classList.add('dirty');
+});
+
+/* announce speaks a message to screen readers without moving focus. */
+function announce(text) {
+  var live = document.getElementById('live-region');
+  if (live) live.textContent = text;
 }
 
-function copyFeedback(btn) {
-  var orig = btn.textContent;
-  if (orig === '✓') return; // already showing ✓
-  btn.textContent = '✓';
-  setTimeout(function() { btn.textContent = orig; }, 1200);
+/* copyText says it worked only once it has: on a page served over plain HTTP
+   the clipboard API is missing and the fallback can be refused, and a tick
+   there would send someone off to paste whatever they copied last. */
+function copyText(text, btn) {
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(text).then(function() { copyFeedback(btn, true); },
+      function() { copyFeedback(btn, fallbackCopy(text)); });
+  } else {
+    copyFeedback(btn, fallbackCopy(text));
+  }
+}
+
+function copyFeedback(btn, ok) {
+  announce(ok ? 'Copied' : 'Copy failed. Select the text and copy it yourself.');
+  if (btn.hasAttribute('data-copy-state')) return; // still showing the last one
+  var orig = btn.innerHTML;
+  btn.setAttribute('data-copy-state', ok ? 'done' : 'failed');
+  btn.textContent = ok ? 'Copied' : 'Copy failed';
+  setTimeout(function() { btn.innerHTML = orig; btn.removeAttribute('data-copy-state'); }, ok ? 1200 : 3000);
 }
 
 function fallbackCopy(text) {
   var ta = document.createElement('textarea');
+  var focused = document.activeElement;
   ta.value = text;
   ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
   document.body.appendChild(ta);
   ta.focus();
   ta.select();
-  try { document.execCommand('copy'); } catch(e) {}
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch(e) {}
   document.body.removeChild(ta);
+  if (focused) focused.focus();
+  return ok;
 }
 
 /* ─── Portal actions ─────────────────────────────────────────────
@@ -1103,6 +1149,101 @@ function fallbackCopy(text) {
    is pulled and swapped. The sidebar, stylesheet, and scripts stay put, and so
    does the scroll position, which a reload threw away on every revoke. */
 
+/* formKey identifies a form across renders: where it is, its action, and its
+   hidden fields, which name the thing it acts on. The CSRF token says nothing
+   about that. */
+function formKey(form) {
+  var within = form.closest('[id]');
+  var key = (within ? within.getAttribute('id') : '') + ' ' + (form.getAttribute('action') || '');
+  Array.prototype.forEach.call(form.elements || [], function(f) {
+    if (f.type === 'hidden' && f.name !== '_csrf') key += '|' + f.name + '=' + f.value;
+  });
+  return key;
+}
+
+function findForm(root, key) {
+  var same = Array.prototype.filter.call(root.querySelectorAll('form'), function(f) { return formKey(f) === key; });
+  // Two alike cannot be told apart, and a policy draft put back in another
+  // policy's editor is one click from overwriting it.
+  return same.length === 1 ? same[0] : null;
+}
+
+/* pageState and restorePageState carry what the reader was doing over a swap:
+   which <details> were open, and which control had focus. */
+function pageState(main) {
+  var active = document.activeElement;
+  var state = { open: [], form: null, index: -1, hadFocus: !!active && main.contains(active) };
+  Array.prototype.forEach.call(main.querySelectorAll('details[id][open]'), function(d) { state.open.push(d.id); });
+  if (state.hadFocus && active.form) {
+    state.form = formKey(active.form);
+    state.index = Array.prototype.indexOf.call(active.form.elements, active);
+  }
+  return state;
+}
+
+function restorePageState(main, state) {
+  state.open.forEach(function(id) {
+    var d = document.getElementById(id);
+    if (d) d.open = true;
+  });
+  if (!state.hadFocus) return;
+  var form = state.form && findForm(main, state.form);
+  var target = form && form.elements[state.index];
+  // The control may be gone, a revoked key's button say. Focus the content
+  // rather than let it fall back to the top of the page.
+  if (!target || target.disabled || target.offsetParent === null) target = main;
+  target.focus({ preventScroll: true });
+}
+
+/* formValues and refillForm put back what someone typed when the server
+   answered with an error, so a rejected policy need not be written again.
+   Passwords are left out, as a browser would. */
+function formValues(form) {
+  return Array.prototype.map.call(form.elements || [], function(f) {
+    return { name: f.name, type: f.type, value: f.value, checked: f.checked };
+  });
+}
+
+function refillForm(main, key, values) {
+  if (!main.querySelector('.form-error') && !document.querySelector('.flash.error')) return;
+  var form = findForm(main, key);
+  if (!form || form.elements.length !== values.length) return;
+  values.forEach(function(v, i) {
+    var f = form.elements[i];
+    if (f.name !== v.name || f.type === 'hidden' || f.type === 'password' || f.type === 'submit') return;
+    if (f.type === 'checkbox' || f.type === 'radio') f.checked = v.checked;
+    else f.value = v.value;
+  });
+  form.classList.add('dirty');
+  for (var d = form.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+}
+
+/* notify confirms an action the server answered without a message of its own.
+   It goes where the server's banners go, so the next swap clears it. */
+function notify(text) {
+  var main = document.querySelector('main');
+  if (!text || !main || document.querySelector('.flash')) return;
+  var f = document.createElement('div');
+  f.className = 'flash success';
+  f.textContent = text;
+  main.parentNode.insertBefore(f, main);
+  addFlashClose();
+  announce(text);
+}
+
+/* addFlashClose gives every banner a way to dismiss it. None goes by itself:
+   some hold a temporary password that is shown once. */
+function addFlashClose() {
+  document.querySelectorAll('.flash').forEach(function(f) {
+    if (f.querySelector('.flash-close')) return;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'flash-close btn-quiet';
+    b.textContent = 'Dismiss';
+    f.appendChild(b);
+  });
+}
+
 /* swapMain replaces <main> with the same region of a rendered page, then re-runs
    the page setup so the new markup gets its handlers and pollers. Throws if
    either side is missing, which callers treat as "fall back to navigating". */
@@ -1112,6 +1253,7 @@ function swapMain(html, hash) {
   var current = document.querySelector('main');
   if (!next || !current) throw new Error('no main');
   stopPollers();
+  var kept = pageState(current);
   current.innerHTML = next.innerHTML;
   // The success and error banners sit beside <main>, not in it. Carry them
   // over too, or every message a form answers with — "Rule saved.", or the
@@ -1128,6 +1270,7 @@ function swapMain(html, hash) {
     });
   }
   initPage(hash || '');
+  restorePageState(current, kept);
 }
 
 /* swapContent replaces <main> with the same region from url. */
@@ -1148,6 +1291,7 @@ function swapContent(url) {
    rather than silently doing nothing. */
 function submitAction(form) {
   var url = form.getAttribute('action') || window.location.pathname;
+  var key = formKey(form), values = formValues(form), done = form.getAttribute('data-done');
   // applied records that the server accepted the action. Past that point a
   // failure must never re-post: one "create key" would become two.
   var applied = false;
@@ -1213,6 +1357,7 @@ function submitAction(form) {
       var tab = hashAt !== -1 ? url.slice(hashAt + 1) : (window.location.hash || '').slice(1);
       try {
         swapMain(res.html, tab);
+        refillForm(document.querySelector('main'), key, values);
       } catch (e) {
         window.location.reload();
       }
@@ -1227,7 +1372,7 @@ function submitAction(form) {
     // Past this point the action has already been applied. If refreshing the
     // content fails, reload — never re-post, or a failed refresh turns one
     // "create key" into two.
-    return swapContent(dest).catch(function() { window.location.href = dest; });
+    return swapContent(dest).then(function() { notify(done); }).catch(function() { window.location.href = dest; });
   }).catch(function() {
     // The request itself failed, or something above threw. Whether it is safe
     // to run the form again depends entirely on whether the server took it.
@@ -1279,29 +1424,13 @@ function initPage(hash) {
   initJobStats();
   initConnections();
 
-  // Restore OS download tab selection from localStorage.
-  document.querySelectorAll('.tab-btn[data-tab-store]').forEach(function(btn) {
-    var store = btn.getAttribute('data-tab-store');
-    try {
-      var saved = localStorage.getItem('llmesh-tab-' + store);
-      if (saved && btn.getAttribute('data-tab-target') === saved) activateTab(btn);
-    } catch(e) {}
-  });
+  addFlashClose();
+  initPanelSelect();
 
-  // Restore settings tab or docs section from URL hash.
-  if (hash === undefined) hash = window.location.hash.slice(1);
-  if (hash) {
-    var hashSection = document.getElementById(hash);
-    if (hashSection && hashSection.classList.contains('tab-panel')) {
-      var tabBtn = document.querySelector('.tab-btn[data-tab-target="' + hash + '"]');
-      if (tabBtn) activateTab(tabBtn);
-    } else if (hashSection && hashSection.classList.contains('docs-section')) {
-      var hashLink = document.querySelector('.docs-link[onclick*="\'' + hash + '\'"]');
-      showDoc(hash, hashLink);
-    }
-  }
+  // Restore the settings or help panel the URL names.
+  showHash(hash === undefined ? window.location.hash.slice(1) : hash);
 
-  // Auto-inject copy buttons into all .docs-code blocks.
+  // Give every code block a copy button.
   document.querySelectorAll('.docs-code').forEach(function(el, i) {
     var id = 'code-block-' + i;
     el.id = id;
@@ -1310,10 +1439,10 @@ function initPage(hash) {
     el.parentNode.insertBefore(wrap, el);
     wrap.appendChild(el);
     var btn = document.createElement('button');
-    btn.className = 'btn-code-copy';
+    btn.type = 'button';
+    btn.className = 'btn-code-copy btn-secondary btn-xs';
     btn.setAttribute('data-copy-code', id);
-    btn.textContent = '⎘'; // ⎘
-    btn.title = 'Copy';
+    btn.textContent = 'Copy';
     wrap.appendChild(btn);
   });
 }

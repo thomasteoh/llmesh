@@ -181,6 +181,7 @@ function response({ status = 200, headers = {}, body = '' }) {
 
 const form = {
   getAttribute: (name) => (name === 'action' ? '/portal/api-keys' : null),
+  closest: () => null,
   submit() {},
 };
 
@@ -378,6 +379,7 @@ for (const [cancelled, want] of [[true, 0], [false, 1]]) {
     const { context, log, listeners } = makeContext({ respond: () => response({ status: 204 }) });
     const target = Object.assign(new context.HTMLFormElement(), {
       getAttribute: (name) => ({ method: 'POST', action: '/portal/clients/revoke' })[name] ?? null,
+      closest: () => null,
       submit() {},
     });
     // An inline onsubmit confirm that returns false marks the event
@@ -389,6 +391,29 @@ for (const [cancelled, want] of [[true, 0], [false, 1]]) {
     assert(posts.length === want, `expected ${want} posts, got ${JSON.stringify(posts)}`);
   });
 }
+
+await check('a rejected draft goes back to its own form, not a lookalike', async () => {
+  // Every policy editor posts one field to one action. The first match used to
+  // get the draft, which put it one click from overwriting another policy.
+  const { context } = makeContext({ respond: () => response({ status: 204 }) });
+  const editor = (id, value) => ({
+    elements: [{ name: 'policy', type: 'textarea', value }],
+    classList: { add() {} },
+    getAttribute: (name) => (name === 'action' ? '/portal/settings/policies' : null),
+    closest: (sel) => (sel === '[id]' ? { getAttribute: () => id } : null),
+  });
+  const forms = [editor('policy-staff', 'staff'), editor('new-policy', 'template')];
+  const main = { querySelector: () => el(), querySelectorAll: () => forms };
+  const values = [{ name: 'policy', type: 'textarea', value: 'draft' }];
+
+  context.refillForm(main, context.formKey(forms[1]), values);
+  const got = forms.map((f) => f.elements[0].value);
+  assert(got[0] === 'staff' && got[1] === 'draft', `editors after the refill: ${JSON.stringify(got)}`);
+
+  const twins = [editor('same', 'a'), editor('same', 'b')];
+  context.refillForm({ ...main, querySelectorAll: () => twins }, context.formKey(twins[0]), values);
+  assert(twins[0].elements[0].value === 'a', 'guessed between two forms it could not tell apart');
+});
 
 if (failures.length) {
   console.log(`\n${failures.length} failing: ${failures.join(', ')}`);

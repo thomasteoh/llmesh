@@ -1,150 +1,141 @@
+{{define "client-block"}}
+{{/* One client token: what it is, who may use it, what it is doing, and the
+     models it brings. Expects a ClientTokenRow as '.'. data-search is what the
+     filter box matches. */}}
+<article class="client" data-client data-search="{{.Name}} {{.TokenPrefix}}{{range .Models}} {{.Name}}{{end}}">
+  <header class="client-head">
+    <h3 class="client-name">{{.Name}}</h3>
+    <span data-token-status="{{.TokenHash}}">{{template "status-badge" dict "Class" .StatusClass "Label" .StatusLabel}}</span>
+    <span class="muted" data-token-lastseen="{{.TokenHash}}">{{if .LastSeen}}last seen {{.LastSeen}}{{end}}</span>
+    <span class="client-prefix text-mono muted" title="Start of this client's token">{{.TokenPrefix}}</span>
+    <div class="client-actions">
+      {{template "sharing-control" .}}
+      {{template "action-button" dict "Action" "/portal/clients/revoke" "CSRF" .CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" (printf "Revoke the token for %s? The machine is disconnected and cannot reconnect." .Name) "Class" "btn-danger btn-xs" "Label" "Revoke" "Aria" (printf "Revoke %s" .Name) "Done" (printf "%s revoked." .Name)}}
+    </div>
+  </header>
+  {{template "conn-subrow" .}}
+  {{template "models-subrow" .}}
+  {{template "perf-subrow" .}}
+  {{template "sharing-subrow" .}}
+</article>
+{{end}}
+
 {{define "models-subrow"}}
 {{/* One row per model this token is associated with, carrying its liveness,
-     owner-slot policy and recent performance. Expects a ClientTokenRow as '.'
-     and uses .CSRFToken for the slot forms.
-
-     These were three separate stacked sub-rows — the connection's model list,
-     the per-model performance table and a slot form per model — each
-     enumerating the same model names, so one machine serving three models
-     printed nine of them and left the reader matching names across lists by
-     eye. Rows are the union of the three sources rather than an intersection:
-     see ClientModelRow for why they differ. */}}
+     context limits, owner-slot policy and recent performance. Expects a
+     ClientTokenRow as '.' and uses .CSRFToken for the slot forms. Rows are the
+     union of what is served, reserved and recently used: see ClientModelRow. */}}
 {{if .Models}}
 {{$row := .}}
-{{/* Naming the connection per model only distinguishes anything when there is
-     more than one; with a single connection the column repeats one name. */}}
-{{$multiConn := gt (len .Connections) 1}}
-<tr>
-  <td colspan="4" style="padding:0;">
-    <div class="client-connections client-models-block">
-      <table class="client-model-table">
-        <thead>
-          <tr>
-            <th>Model</th>
-            {{if $multiConn}}<th>Served by</th>{{end}}
-            <th title="Inference slots held back for the token owner, so another caller's queue cannot starve them. Blank means every slot is shared.">Reserved</th>
-            <th>Requests</th>
-            <th>Generation</th>
-            <th>Prompt eval</th>
-            <th>Avg TTFT</th>
-          </tr>
-        </thead>
-        <tbody>
-          {{range .Models}}
-          <tr>
-            <td>
-              {{.Name}}
-              {{if not .Live}}<span class="badge muted-badge badge-sm" title="No connected client is serving this model right now. It is listed because it has slots reserved, or served requests inside the performance window.">not served</span>{{end}}
-            </td>
-            {{if $multiConn}}<td class="muted">{{if .ServedBy}}{{.ServedBy}}{{else}}&mdash;{{end}}</td>{{end}}
-            <td>
-              <form method="POST" action="/portal/clients/owner-slots" class="form-inline">
-                <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
-                <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
-                <input type="hidden" name="model" value="{{.Name}}">
-                <input type="number" name="slots" value="{{if gt .OwnerSlots 0}}{{.OwnerSlots}}{{end}}"
-                       min="0" placeholder="0" style="width:60px;text-align:center;"
-                       title="Slots reserved for owner (0 = fully shared)">
-                <button type="submit" class="btn-secondary btn-xs">set</button>
-              </form>
-            </td>
-            <td class="muted">{{if .Requests}}{{.Requests}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .GenTPS}}{{.GenTPS}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .PromptTPS}}{{.PromptTPS}}{{else}}&mdash;{{end}}</td>
-            <td>{{if .AvgTTFT}}{{.AvgTTFT}}{{else}}&mdash;{{end}}</td>
-          </tr>
+{{/* Every connection carries the token's name, so with several the useful fact
+     is how many of them serve a model. */}}
+{{$conns := len .Connections}}
+<div class="table-scroll">
+  <table class="data-table client-model-table">
+    <thead>
+      <tr>
+        <th>Model</th>
+        <th title="The context window this machine is configured for, in tokens">Context</th>
+        <th title="Slots held back for the owner, so other people's requests cannot fill the machine. Blank means every slot is shared.">Reserved</th>
+        <th>Requests</th>
+        <th>Generation</th>
+        <th>Prompt eval</th>
+        <th>First token</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Models}}
+      <tr>
+        <td data-label="Model" class="cell-name">
+          <span class="text-mono">{{.Name}}</span>
+          {{if not .Live}}<span class="tag" title="No connected machine is serving this model right now. It is listed because it has slots reserved, or was used in the last day.">not served</span>
+          {{else}}
+          {{$target := printf "%s@%s/%s" .Name $row.Owner $row.Name}}
+          <button type="button" class="btn-copy btn-copy-text" data-copy="{{$target}}" title="Copy {{$target}}, the model name that sends a request to this client only" aria-label="Copy {{$target}}">{{template "icon" "copy"}}@{{$row.Name}}</button>
+          {{if gt $conns 1}}<span class="tag" title="How many of this token's connections serve this model">{{.Conns}} of {{$conns}} connections</span>{{end}}
           {{end}}
-        </tbody>
-      </table>
-    </div>
-  </td>
-</tr>
+        </td>
+        <td data-label="Context">{{template "context-window" .Context}}</td>
+        <td data-label="Reserved">
+          {{if $row.CanShare}}
+          <form method="POST" action="/portal/clients/owner-slots" class="form-inline save-on-change" data-done="Reserved slots saved.">
+            <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
+            <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
+            <input type="hidden" name="model" value="{{.Name}}">
+            <input type="number" name="slots" class="input-num" value="{{if gt .OwnerSlots 0}}{{.OwnerSlots}}{{end}}"
+                   min="0" placeholder="0" aria-label="Slots reserved for the owner on {{.Name}}">
+            <button type="submit" class="btn-secondary btn-xs">Save</button>
+          </form>
+          {{else}}{{if gt .OwnerSlots 0}}{{.OwnerSlots}}{{else}}<span class="muted">none</span>{{end}}{{end}}
+        </td>
+        <td data-label="Requests" class="num">{{if .Requests}}{{.Requests}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+        <td data-label="Generation" class="num">{{if .GenTPS}}{{.GenTPS}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+        <td data-label="Prompt eval" class="num">{{if .PromptTPS}}{{.PromptTPS}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+        <td data-label="First token" class="num">{{if .AvgTTFT}}{{.AvgTTFT}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}
+{{end}}
+
+{{define "sharing-control"}}
+{{/* Who else this machine serves, as three presets. Expects a ClientTokenRow. */}}
+{{$row := .}}
+{{if .CanShare}}
+<div class="seg" role="group" aria-label="Sharing for {{.Name}}">
+  {{range $m := (list "private" "idle" "shared")}}
+  <form method="POST" action="/portal/clients/sharing" class="form-inline" data-done="{{$row.Name}} is now {{if eq $m "private"}}private{{else if eq $m "idle"}}shared when idle{{else}}shared{{end}}.">
+    <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
+    <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
+    <input type="hidden" name="mode" value="{{$m}}">
+    <button type="submit" class="seg-btn{{if eq $row.SharingMode $m}} active{{end}}" aria-pressed="{{eq $row.SharingMode $m}}"
+      title="{{if eq $m "private"}}Only you{{if hasPrefix $row.Owner "team:"}} and your team{{end}}{{else if eq $m "idle"}}Others may use it only while you are not{{else}}Others may use it any time; your work goes first{{end}}">{{if eq $m "private"}}Private{{else if eq $m "idle"}}Share when idle{{else}}Shared{{end}}</button>
+  </form>
+  {{end}}
+</div>
+{{else}}
+<span class="muted">{{if eq .SharingMode "private"}}Private{{else if eq .SharingMode "idle"}}Shared when idle{{else if .SharingMode}}Shared{{end}}</span>
 {{end}}
 {{end}}
 
 {{define "sharing-subrow"}}
-{{/* Who else this machine serves. Expects a ClientTokenRow as '.'. The three
-     presets are the whole of the simple interface; Advanced holds the rest. */}}
+{{/* The finer sharing limits behind the three presets. Expects a ClientTokenRow. */}}
 {{$row := .}}
-<tr>
-  <td colspan="4" style="padding:0;">
-    <div class="client-connections sharing-block">
-      <span class="perf-title">Sharing</span>
-      {{if .CanShare}}
-      <div class="seg" role="group" aria-label="Sharing for {{.Name}}">
-        {{range $m := (list "private" "idle" "shared")}}
-        <form method="POST" action="/portal/clients/sharing" class="form-inline">
-          <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
-          <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
-          <input type="hidden" name="mode" value="{{$m}}">
-          <button type="submit" class="seg-btn{{if eq $row.SharingMode $m}} active{{end}}" aria-pressed="{{eq $row.SharingMode $m}}"
-            title="{{if eq $m "private"}}Only you{{if hasPrefix $row.Owner "team:"}} and your team{{end}}{{else if eq $m "idle"}}Others may use it only while you are not{{else}}Others may use it any time; your work goes first{{end}}">{{if eq $m "private"}}Private{{else if eq $m "idle"}}Share when idle{{else}}Shared{{end}}</button>
-        </form>
-        {{end}}
-      </div>
-      <details class="sharing-advanced">
-        <summary class="muted">Advanced</summary>
-        <form method="POST" action="/portal/clients/sharing" class="form-row mt-2">
-          <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
-          <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
-          <input type="hidden" name="mode" value="{{$row.SharingMode}}">
-          <div class="form-group flex-2"><label>Share only with <span class="muted">(users, <code>team:&lt;id&gt;</code>, <code>role:&lt;id&gt;</code>; empty = anyone permitted)</span></label><input name="with" value="{{.SharingWith}}" autocomplete="off"></div>
-          <div class="form-group"><label>Max jobs per requester <span class="muted">(0 = no cap)</span></label><input type="number" min="0" name="per_requester_max" value="{{.PerRequesterMax}}"></div>
-          <div class="form-group"><label>Reserved slots, every model <span class="muted">(per-model above)</span></label><input type="number" min="0" name="reserved_default" value="{{.ReservedDefault}}"></div>
-          <button type="submit" class="btn-secondary">Save</button>
-        </form>
-      </details>
-      {{else}}
-      <span class="muted">{{if eq .SharingMode "private"}}Private{{else if eq .SharingMode "idle"}}Shared when idle{{else}}Shared{{end}}</span>
-      {{end}}
-    </div>
-  </td>
-</tr>
+{{if .CanShare}}
+<details class="client-limits" id="limits-{{.TokenHash}}">
+  <summary>Sharing limits{{if or .SharingWith .PerRequesterMax .ReservedDefault}} <span class="tag">set</span>{{end}}</summary>
+  <form method="POST" action="/portal/clients/sharing" class="form-row" data-done="Sharing limits saved.">
+    <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
+    <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
+    <input type="hidden" name="mode" value="{{$row.SharingMode}}">
+    <div class="form-group flex-2"><label for="with-{{.TokenHash}}">Share only with</label><input id="with-{{.TokenHash}}" name="with" value="{{.SharingWith}}" autocomplete="off" placeholder="anyone permitted">
+      <p class="field-desc">Usernames, <code>team:&lt;id&gt;</code> or <code>role:&lt;id&gt;</code>, separated by commas.</p></div>
+    <div class="form-group"><label for="cap-{{.TokenHash}}">Jobs at once, per person</label><input id="cap-{{.TokenHash}}" type="number" min="0" name="per_requester_max" value="{{.PerRequesterMax}}"><p class="field-desc">0 means no cap.</p></div>
+    <div class="form-group"><label for="res-{{.TokenHash}}">Slots kept for the owner</label><input id="res-{{.TokenHash}}" type="number" min="0" name="reserved_default" value="{{.ReservedDefault}}"><p class="field-desc">For models with no number of their own above.</p></div>
+    <button type="submit" class="btn-secondary">Save limits</button>
+  </form>
+</details>
+{{end}}
 {{end}}
 
 {{define "perf-subrow"}}
-{{/* Recent inference performance sub-row for a client token.
-     Expects a ClientTokenRow as '.'; renders nothing when .Perf is nil, which
-     means the machine served no requests inside the measurement window.
-     Pre-formatted strings come from ClientPerfRow; an empty one means the measure
-     was never captured for this machine (e.g. TTFT for batch-only traffic). */}}
+{{/* The machine's own recent speed, as one line under its models. Expects a
+     ClientTokenRow as '.'; renders nothing when .Perf is nil, which means it
+     served no requests inside the measurement window. An empty string in
+     ClientPerfRow means the measure was never captured. */}}
 {{if .Perf}}
 {{$p := .Perf}}
-<tr>
-  <td colspan="4" style="padding:0;">
-    <div class="client-connections perf-block">
-      <div class="perf-head">
-        <span class="perf-title">Performance</span>
-        <span class="perf-window muted">last {{$p.WindowDesc}} &middot; {{$p.Requests}} request{{if ne $p.Requests 1}}s{{end}}</span>
-        {{if $p.Est}}<span class="badge muted-badge badge-sm" title="Some samples were timed by the router from the outside rather than reported by the backend, so prefill and generation speeds are approximate.">approx</span>{{end}}
-      </div>
-      <div class="perf-metrics">
-        <div class="perf-metric" title="Token generation speed: tokens generated divided by time spent generating them.">
-          <span class="perf-metric-value">{{if $p.GenTPS}}{{$p.GenTPS}}{{else}}&mdash;{{end}}</span>
-          <span class="perf-metric-label">generation</span>
-        </div>
-        <div class="perf-metric" title="Prompt processing speed: prompt tokens evaluated divided by time spent evaluating them. Excludes tokens served from cache.">
-          <span class="perf-metric-value">{{if $p.PromptTPS}}{{$p.PromptTPS}}{{else}}&mdash;{{end}}</span>
-          <span class="perf-metric-label">prompt eval</span>
-        </div>
-        <div class="perf-metric" title="Time to first token, measured from dispatch to this machine. Excludes time queued waiting for a slot. Streaming requests only.">
-          <span class="perf-metric-value">{{if $p.AvgTTFT}}{{$p.AvgTTFT}}{{else}}&mdash;{{end}}</span>
-          <span class="perf-metric-label">avg ttft{{if $p.MaxTTFT}} <span class="muted">(max {{$p.MaxTTFT}})</span>{{end}}</span>
-        </div>
-        <div class="perf-metric" title="End-to-end request duration, from acceptance to the final token — queue wait, prompt evaluation and generation combined.">
-          <span class="perf-metric-value">{{if $p.AvgTotal}}{{$p.AvgTotal}}{{else}}&mdash;{{end}}</span>
-          <span class="perf-metric-label">avg total{{if $p.MaxTotal}} <span class="muted">(max {{$p.MaxTotal}})</span>{{end}}</span>
-        </div>
-        <div class="perf-metric" title="Time requests spent waiting for a free slot on this machine.">
-          <span class="perf-metric-value">{{if $p.AvgQueue}}{{$p.AvgQueue}}{{else}}&mdash;{{end}}</span>
-          <span class="perf-metric-label">avg queue</span>
-        </div>
-      </div>
-      {{/* The per-model breakdown lives in the models sub-row below, alongside
-           each model's slot policy, rather than in a table of its own here. */}}
-    </div>
-  </td>
-</tr>
+<dl class="client-perf">
+  <div><dt>Last {{$p.WindowDesc}}</dt><dd>{{$p.Requests}} request{{if ne $p.Requests 1}}s{{end}}</dd></div>
+  <div title="Tokens generated divided by time spent generating them."><dt>generation</dt><dd>{{if $p.GenTPS}}{{$p.GenTPS}}{{else}}&ndash;{{end}}</dd></div>
+  <div title="Prompt tokens evaluated divided by time spent evaluating them. Excludes tokens served from cache."><dt>prompt eval</dt><dd>{{if $p.PromptTPS}}{{$p.PromptTPS}}{{else}}&ndash;{{end}}</dd></div>
+  <div title="Mean time from dispatch to this machine until its first token. Excludes time queued. Streaming requests only."><dt>first token</dt><dd>{{if $p.AvgTTFT}}{{$p.AvgTTFT}}{{else}}&ndash;{{end}}{{if $p.MaxTTFT}} <span class="muted">max {{$p.MaxTTFT}}</span>{{end}}</dd></div>
+  <div title="Mean time from accepting a request to its last token, including time queued."><dt>whole request</dt><dd>{{if $p.AvgTotal}}{{$p.AvgTotal}}{{else}}&ndash;{{end}}{{if $p.MaxTotal}} <span class="muted">max {{$p.MaxTotal}}</span>{{end}}</dd></div>
+  <div title="Mean time requests waited for a free slot on this machine."><dt>queued</dt><dd>{{if $p.AvgQueue}}{{$p.AvgQueue}}{{else}}&ndash;{{end}}</dd></div>
+</dl>
+{{if $p.Est}}<p class="client-perf-note">Speeds are approximate: the router timed some requests itself because the backend did not report them.</p>{{end}}
 {{end}}
 {{end}}
 
@@ -153,20 +144,15 @@
        page's script can insert it without assembling markup of its own. */ -}}
 {{define "job-row"}}
 <div class="job-row job-{{.Phase}}" data-job-id="{{.ID}}">
-  <div class="job-row-header">
-    <span class="job-phase-dot"></span>
-    <span class="job-model">{{.Model}}</span>
-    {{if eq .Priority "high"}}<span class="badge job-badge-priority high" title="high priority">high</span>{{end}}
-    {{if eq .Priority "low"}}<span class="badge job-badge-priority low" title="low priority">low</span>{{end}}
-    {{if gt .Attempts 1}}<span class="badge job-badge-retry" title="{{.Attempts}} dispatch attempts">&#x21BA;{{.Attempts}}</span>{{end}}
-    <span class="job-owner">{{if .APIKeyLabel}}{{.APIKeyLabel}}{{else}}{{.Owner}}{{end}}</span>
-    {{if .CanCancel}}
-    {{template "action-button" dict "Action" "/portal/jobs/cancel" "CSRF" .CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Cancel this job?" "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Cancel job"}}
-    {{end}}
-  </div>
-  <div class="job-row-stats">
-    {{if .DispatchedAtISO}}<span class="job-elapsed" data-since="{{.DispatchedAtISO}}" title="dispatched {{.EnqueuedAt}}">—</span>{{end}}<span class="job-stats-live"{{if .FirstChunkAtISO}} data-first-chunk="{{.FirstChunkAtISO}}"{{end}}{{if .WordCount}} data-words="{{.WordCount}}"{{end}}>{{.StatsStr}}</span>
-  </div>
+  <span class="text-mono"><span class="job-phase-dot"></span>{{.Model}}</span>
+  <span class="muted">for {{if .APIKeyLabel}}{{.APIKeyLabel}}{{else}}{{.Owner}}{{end}}</span>
+  {{if eq .Priority "high"}}<span class="tag">high priority</span>{{end}}
+  {{if eq .Priority "low"}}<span class="tag">low priority</span>{{end}}
+  {{if gt .Attempts 1}}<span class="tag" title="Dispatched {{.Attempts}} times">attempt {{.Attempts}}</span>{{end}}
+  <span class="job-row-stats num">{{if .DispatchedAtISO}}<span data-since="{{.DispatchedAtISO}}" title="dispatched {{.EnqueuedAt}}">&ndash;</span>{{end}}<span class="job-stats-live"{{if .FirstChunkAtISO}} data-first-chunk="{{.FirstChunkAtISO}}"{{end}}{{if .WordCount}} data-words="{{.WordCount}}"{{end}}>{{.StatsStr}}</span></span>
+  {{if .CanCancel}}
+  {{template "action-button" dict "Action" "/portal/jobs/cancel" "CSRF" .CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Cancel this job? Whoever is waiting for it gets an error." "Class" "btn-quiet danger" "Label" "Cancel" "Title" "Cancel job" "Done" "Job cancelled."}}
+  {{end}}
 </div>
 {{end}}
 
@@ -175,13 +161,10 @@
        render a single connection for a client that has just appeared, using the
        same markup the page was built from. */ -}}
 {{define "conn-row"}}
-<div class="conn-row{{if .IsRouter}} conn-row-router{{end}}" data-conn-row="{{.ID}}">
-  <span class="conn-name">{{.Name}}</span>
-  {{if .IsRouter}}<span class="badge muted-badge" title="Downstream router — not a client binary">router</span>{{end}}
-  {{if .Version}}<span class="conn-version">{{.Version}}</span>{{end}}
-  {{/* No model list here: the models sub-row lists each model once, naming the
-       connections that serve it when there is more than one to tell apart. */}}
-  <span class="conn-capacity" data-conn-capacity="{{.ID}}">{{.InFlight}} / {{.MaxConcurrent}}</span>
+<div class="conn-row" data-conn-row="{{.ID}}">
+  <span class="num" title="Jobs running, of the slots this machine offers"><span data-conn-capacity="{{.ID}}">{{.InFlight}} / {{.MaxConcurrent}}</span> slots in use</span>
+  {{if .Version}}<span class="muted">{{.Version}}</span>{{end}}
+  {{if .IsRouter}}<span class="tag" title="Another llmesh router, passing on the models behind it">router</span>{{end}}
 </div>
 {{/* Rendered even when empty: it is the container the page's script drops
      a job into when one starts, and there is nothing to drop it into if
@@ -192,34 +175,27 @@
 {{end}}
 
 {{define "conn-subrow"}}
-{{/* Renders the connection detail sub-row for a token.
-     Expects a ClientTokenRow as '.'; uses .CSRFToken for cancel forms.
+{{/* The live connections of a token. Expects a ClientTokenRow as '.'.
      Rendered whether or not the token has connections, for the same reason the
-     jobs container is: it is where a client that connects later gets inserted,
-     and a row that only exists once a client is already connected can never
-     show the first one arriving. Empty, it collapses to nothing via CSS —
-     which is why the div below is closed with no whitespace inside it: a
-     newline is a text node, and a text node stops :empty matching. */}}
-<tr class="conn-subrow">
-  <td colspan="4" style="padding:0;">
-    <div class="client-connections" data-token-conns="{{.TokenHash}}">
-      {{- range .Connections}}{{template "conn-row" .}}{{end -}}
-    </div>
-  </td>
-</tr>
+     jobs container is: it is where a client that connects later gets inserted.
+     Empty, it collapses to nothing via CSS, which is why the div is closed with
+     no whitespace inside it: a text node stops :empty matching. */}}
+<div class="client-connections" data-token-conns="{{.TokenHash}}">
+  {{- range .Connections}}{{template "conn-row" .}}{{end -}}
+</div>
 {{end}}
 
 {{define "content"}}
 <div class="page-head">
-  <div class="page-title">Clients</div>
-  <div class="page-sub">Worker tokens and live connections</div>
+  <h1 class="page-title">Clients</h1>
+  <p class="page-sub">Machines that run models for this router, and who may use them</p>
 </div>
 {{if .NewToken}}
 <div class="new-key-banner" role="alert">
-  <p>&#10003; Token created. Copy it now &mdash; it will not be shown again.</p>
+  <p><strong>Token created.</strong> Copy it or download a config now. It cannot be shown again.</p>
   <code id="new-tok-val">{{.NewToken}}</code>
   <div class="new-key-actions">
-    <button class="btn-secondary" data-copy-from="new-tok-val">Copy token</button>
+    <button type="button" class="btn-secondary" data-copy-from="new-tok-val">Copy token</button>
     <form method="POST" action="/portal/clients/config" data-no-enhance>
       <input type="hidden" name="_csrf" value="{{.CSRFToken}}"><input type="hidden" name="token" value="{{.NewToken}}">
       <button type="submit" class="btn-secondary">Download config.yaml</button>
@@ -231,224 +207,80 @@
   </div>
 </div>
 {{end}}
-<div class="card">
-  <div class="card-title">Worker connection URL</div>
-  <p class="field-desc mb-3">Each worker (llmesh-client or llmesh-shim) connects out to the router at this WebSocket URL. Put it in the worker's <code>config.yaml</code> as <code>router_url</code>, along with a client token from below.</p>
-  {{template "endpoint-display" dict "URL" (printf "wss://%s/ws/client" .Host) "ValId" "ws-endpoint-val"}}
-  <p class="field-desc mt-3">After you generate a token, download a ready-to-run <code>config.yaml</code> with this URL and token pre-filled. Setup reference is on the <a href="/portal/help">Help</a> page.</p>
-</div>
-<div class="card">
-  <div class="card-title">Add client</div>
-  <p class="field-desc mb-3">A client token authenticates a worker &mdash; either a <strong>llmesh-client</strong> (llama.cpp node) or <strong>llmesh-shim</strong> (cloud API or command adapter) &mdash; to the router. Use it in the worker's config file so the router knows this worker is allowed to receive jobs. Tokens begin with <code>ct-</code>.</p>
-  <form method="POST" action="/portal/clients">
-    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-    <div class="form-row">
-      <div class="form-group flex-2">
-        <label>Name</label>
-        <div class="prefix-wrap"><span class="prefix">{{.Username}}/</span><input name="name" placeholder="macbook-pro"></div>
-      </div>
-      {{if .Users}}
-      <div class="form-group">
-        <label>Owner <span class="muted">(optional: a user or team:&lt;id&gt;)</span></label>
-        <input name="for_user" list="client-user-list" placeholder="{{.Username}}">
-        <datalist id="client-user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
-      </div>
-      {{end}}
-      <button type="submit" class="btn">Generate token</button>
-    </div>
-    {{if .FormError}}<p class="form-error">{{.FormError}}</p>{{end}}
-  </form>
-</div>
 
-{{if .Can.fleet_view}}
-{{/* ─── Admin grouped view with filter + pagination ─── */}}
-<div class="filter-bar">
-  <input type="text" id="client-filter" placeholder="Filter users and clients&hellip;" autocomplete="off" spellcheck="false" aria-label="Filter users and clients">
-  <span id="filter-summary" class="muted" aria-live="polite"></span>
-</div>
-<div id="groups-container">
-  {{if .Groups}}
-  {{range .Groups}}
-  <div class="user-group" data-username="{{.Username}}" data-clients="{{range .Tokens}}{{.Name}} {{range .Connections}}{{.Name}} {{end}}{{end}}">
-    <div class="user-group-header">
-      <span class="user-group-name">{{.Username}}</span>
-      {{if .HasLive}}<span class="badge connected badge-sm">&#9679; live</span>{{end}}
-    </div>
-    <div class="table-scroll">
-      <table class="data-table">
-        <thead><tr><th>Client</th><th>Status</th><th>Last seen</th><th></th></tr></thead>
-        <tbody>
-          {{range .Tokens}}
-          <tr>
-            <td data-label="Client">{{.Name}} <span class="muted text-mono text-xs">{{.TokenPrefix}}</span></td>
-            <td data-label="Status" data-token-status="{{.TokenHash}}">{{template "status-badge" dict "Class" .StatusClass "Label" .StatusLabel}}</td>
-            <td data-label="Last seen" class="muted" data-token-lastseen="{{.TokenHash}}">{{if .LastSeen}}{{.LastSeen}}{{else}}&mdash;{{end}}</td>
-            <td class="cell-actions">
-              <div class="flex gap-1 justify-end items-center">
-                {{if .IsRouter}}
-                <span class="badge muted-badge" title="Downstream router">router</span>
-                {{end}}
-                {{template "action-button" dict "Action" "/portal/clients/revoke" "CSRF" $.CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" "Revoke this client token? The client will be disconnected and cannot reconnect." "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Revoke"}}
-              </div>
-            </td>
-          </tr>
-          {{template "conn-subrow" .}}
-          {{template "perf-subrow" .}}
-          {{template "models-subrow" .}}
-          {{template "sharing-subrow" .}}
-          {{end}}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  {{end}}
-  {{else}}
-  <p class="muted mt-3 mb-3">No users with client tokens.</p>
-  {{end}}
-</div>
-<div id="pagination-controls" class="pagination" style="display:none;">
-  <button class="btn-secondary" id="prev-page" onclick="changeClientPage(-1)">&#8592; Prev</button>
-  <span id="page-info" class="muted"></span>
-  <button class="btn-secondary" id="next-page" onclick="changeClientPage(1)">Next &#8594;</button>
-</div>
-
-{{else}}
-{{/* ─── Non-admin flat view ─── */}}
-<div class="table-scroll">
-  <table class="data-table">
-    <thead><tr><th>Name</th><th>Status</th><th>Last seen</th><th></th></tr></thead>
-    <tbody>
-      {{range .Tokens}}
-      <tr>
-        <td data-label="Name">{{.Name}} <span class="muted text-mono text-xs">{{.TokenPrefix}}</span></td>
-        <td data-label="Status" data-token-status="{{.TokenHash}}">{{template "status-badge" dict "Class" .StatusClass "Label" .StatusLabel}}</td>
-        <td data-label="Last seen" class="muted" data-token-lastseen="{{.TokenHash}}">{{if .LastSeen}}{{.LastSeen}}{{else}}&mdash;{{end}}</td>
-        <td class="cell-actions">
-          <div class="flex gap-1 justify-end items-center">
-            {{if .IsRouter}}
-            <span class="badge muted-badge" title="Downstream router">router</span>
-            {{end}}
-            {{template "action-button" dict "Action" "/portal/clients/revoke" "CSRF" $.CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" "Revoke this client token? The client will be disconnected and cannot reconnect." "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Revoke"}}
+<details class="disclosure panel" id="add-client"{{if .NewToken}} open{{else if .FormError}} open{{else if .Groups}}{{else if .Tokens}}{{else}} open{{end}}>
+  <summary>Add a client</summary>
+  <ol class="steps">
+    <li>
+      <h2 class="step-title">Create a token for the machine</h2>
+      <form method="POST" action="/portal/clients">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <div class="form-row">
+          <div class="form-group flex-2">
+            <label for="client-new-name">Name</label>
+            <div class="prefix-wrap"><span class="prefix">{{.Username}}/</span><input id="client-new-name" name="name" placeholder="macbook-pro" autocomplete="off"></div>
           </div>
-        </td>
-      </tr>
-      {{template "conn-subrow" .}}
-      {{template "perf-subrow" .}}
-      {{template "models-subrow" .}}
-      {{template "sharing-subrow" .}}
-      {{else}}
-      <tr class="empty-row"><td colspan="4">No client tokens yet.</td></tr>
-      {{end}}
-    </tbody>
-  </table>
-</div>
-{{end}}
-
-<div class="card mt-6">
-  <div class="card-title">Downloads</div>
-  <div class="docs-subtitle mt-1 mb-4">Pre-built binaries for llmesh-client</div>
-
-  <div id="os-tab-group" class="tab-container">
-    <div class="tab-bar">
-      <button class="tab-btn active" data-tab-target="os-linux-amd64" data-tab-store="os-tab-group">linux / amd64</button>
-      <button class="tab-btn" data-tab-target="os-linux-arm64" data-tab-store="os-tab-group">linux / arm64</button>
-      <button class="tab-btn" data-tab-target="os-darwin-amd64" data-tab-store="os-tab-group">macOS / Intel</button>
-      <button class="tab-btn" data-tab-target="os-darwin-arm64" data-tab-store="os-tab-group">macOS / Apple Silicon</button>
-    </div>
-    <div class="tab-content">
-      <div class="tab-panel active" id="os-linux-amd64">
-        <p class="field-desc">Linux x86-64. Most servers, WSL2.</p>
-        <a class="btn-download" href="/downloads/llmesh-client-linux-amd64" download="llmesh-client">Download</a>
+          {{if .Users}}
+          <div class="form-group">
+            <label for="client-new-owner">Owner</label>
+            <input id="client-new-owner" name="for_user" list="client-user-list" placeholder="{{.Username}}" autocomplete="off" title="A username, or team:<id>. Blank means you.">
+            <datalist id="client-user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
+          </div>
+          {{end}}
+          <button type="submit" class="btn">Create token</button>
+        </div>
+        {{if .FormError}}<p class="form-error" role="alert">{{.FormError}}</p>{{end}}
+      </form>
+    </li>
+    <li>
+      <h2 class="step-title">Download the program that connects it</h2>
+      <p class="field-desc mb-2"><strong>llmesh-client</strong> goes beside a llama.cpp server. <strong>llmesh-shim</strong> passes requests to a cloud API or a command, and needs no GPU.</p>
+      <div class="table-scroll">
+        <table class="data-table table-fit">
+          <thead><tr><th>System</th><th>llmesh-client</th><th>llmesh-shim</th></tr></thead>
+          <tbody>
+          <tr><td data-label="System" class="cell-name">Linux x86-64 <span class="muted">most servers, WSL2</span></td>
+            <td data-label="llmesh-client"><a href="/downloads/llmesh-client-linux-amd64" download="llmesh-client" aria-label="Download llmesh-client for Linux x86-64">Download</a></td>
+            <td data-label="llmesh-shim"><a href="/downloads/llmesh-shim-linux-amd64" download="llmesh-shim" aria-label="Download llmesh-shim for Linux x86-64">Download</a></td></tr>
+          <tr><td data-label="System" class="cell-name">Linux ARM <span class="muted">Raspberry Pi 4/5, Graviton</span></td>
+            <td data-label="llmesh-client"><a href="/downloads/llmesh-client-linux-arm64" download="llmesh-client" aria-label="Download llmesh-client for Linux ARM">Download</a></td>
+            <td data-label="llmesh-shim"><a href="/downloads/llmesh-shim-linux-arm64" download="llmesh-shim" aria-label="Download llmesh-shim for Linux ARM">Download</a></td></tr>
+          <tr><td data-label="System" class="cell-name">macOS, Apple silicon <span class="muted">M1 and later</span></td>
+            <td data-label="llmesh-client"><a href="/downloads/llmesh-client-darwin-arm64" download="llmesh-client" aria-label="Download llmesh-client for macOS, Apple silicon">Download</a></td>
+            <td data-label="llmesh-shim"><a href="/downloads/llmesh-shim-darwin-arm64" download="llmesh-shim" aria-label="Download llmesh-shim for macOS, Apple silicon">Download</a></td></tr>
+          <tr><td data-label="System" class="cell-name">macOS, Intel</td>
+            <td data-label="llmesh-client"><a href="/downloads/llmesh-client-darwin-amd64" download="llmesh-client" aria-label="Download llmesh-client for macOS, Intel">Download</a></td>
+            <td data-label="llmesh-shim"><a href="/downloads/llmesh-shim-darwin-amd64" download="llmesh-shim" aria-label="Download llmesh-shim for macOS, Intel">Download</a></td></tr>
+          </tbody>
+        </table>
       </div>
-      <div class="tab-panel" id="os-linux-arm64">
-        <p class="field-desc">Raspberry Pi 4/5, Graviton.</p>
-        <a class="btn-download" href="/downloads/llmesh-client-linux-arm64" download="llmesh-client">Download</a>
-      </div>
-      <div class="tab-panel" id="os-darwin-amd64">
-        <p class="field-desc">Intel Mac.</p>
-        <a class="btn-download" href="/downloads/llmesh-client-darwin-amd64" download="llmesh-client">Download</a>
-      </div>
-      <div class="tab-panel" id="os-darwin-arm64">
-        <p class="field-desc">Apple Silicon (M1&ndash;M4).</p>
-        <a class="btn-download" href="/downloads/llmesh-client-darwin-arm64" download="llmesh-client">Download</a>
-      </div>
-    </div>
-  </div>
-
-  <div class="collapsible mt-5">
-    <div class="collapsible-header" data-toggle="client-run-section" onclick="toggleSection('client-run-section')">
-      <span class="toggle-arrow">&#9662;</span> Config &amp; run instructions
-    </div>
-    <div class="collapsible-body" id="client-run-section">
-      <div class="docs-label">Run</div>
-      <div class="docs-code">chmod +x llmesh-client
+    </li>
+    <li>
+      <h2 class="step-title">Run it with a config file</h2>
+      <p class="field-desc">Creating a token offers a config file with the token and this router&rsquo;s address filled in. The machine connects out to:</p>
+      {{template "endpoint-display" dict "URL" (printf "wss://%s/ws/client" .Host) "ValId" "ws-endpoint-val"}}
+      <details class="mt-3" id="client-run-section">
+        <summary>llmesh-client: run it, and what goes in config.yaml</summary>
+        <div class="docs-code">chmod +x llmesh-client
+xattr -cr llmesh-client        # macOS only, before the first run
 ./llmesh-client -config ./config.yaml</div>
-      <p class="field-desc mt-3">macOS: remove quarantine before first run</p>
-      <div class="docs-code">xattr -cr llmesh-client</div>
-      <div class="docs-label mt-4">Config file</div>
-      <p class="field-desc">Create a <mono>config.yaml</mono> alongside the binary. A pre-filled file with your token is available above after generating a token.</p>
-      <div class="docs-code">router_url: "wss://{{.Host}}/ws/client"
-router_token: "ct-yourname-yourtoken"   # from Clients page
+        <div class="docs-code">router_url: "wss://{{.Host}}/ws/client"
+router_token: "ct-yourname-yourtoken"   # shown once, when you create it
 max_concurrent: 4                        # parallel jobs this machine handles
 models:
   - name: "llama3.2:3b"
     endpoint: "http://localhost:8080"    # llama-server base URL
   - name: "unsloth/qwen3-30b-a3b"
     endpoint: "http://localhost:8081"
-# Aliases are managed server-side in the admin UI &mdash; Dashboard page.</div>
-      <p class="field-desc mt-3">
-        Man page: <a href="/downloads/llmesh-client.1" download class="link-muted">llmesh-client.1</a>
-        &nbsp;&mdash;&nbsp;
-        install with <mono>sudo install -m644 llmesh-client.1 /usr/local/share/man/man1/</mono>
-      </p>
-    </div>
-  </div>
-</div>
-
-<div class="card mt-6">
-  <div class="card-title">llmesh-shim downloads</div>
-  <div class="docs-subtitle mt-1 mb-4">Routes requests to external HTTP APIs or command adapters. No GPU required.</div>
-
-  <div id="shim-tab-group" class="tab-container">
-    <div class="tab-bar">
-      <button class="tab-btn active" data-tab-target="shim-linux-amd64" data-tab-store="shim-tab-group">linux / amd64</button>
-      <button class="tab-btn" data-tab-target="shim-linux-arm64" data-tab-store="shim-tab-group">linux / arm64</button>
-      <button class="tab-btn" data-tab-target="shim-darwin-amd64" data-tab-store="shim-tab-group">macOS / Intel</button>
-      <button class="tab-btn" data-tab-target="shim-darwin-arm64" data-tab-store="shim-tab-group">macOS / Apple Silicon</button>
-    </div>
-    <div class="tab-content">
-      <div class="tab-panel active" id="shim-linux-amd64">
-        <p class="field-desc">Linux x86-64. Most servers, WSL2.</p>
-        <a class="btn-download" href="/downloads/llmesh-shim-linux-amd64" download="llmesh-shim">Download</a>
-      </div>
-      <div class="tab-panel" id="shim-linux-arm64">
-        <p class="field-desc">Raspberry Pi 4/5, Graviton.</p>
-        <a class="btn-download" href="/downloads/llmesh-shim-linux-arm64" download="llmesh-shim">Download</a>
-      </div>
-      <div class="tab-panel" id="shim-darwin-amd64">
-        <p class="field-desc">Intel Mac.</p>
-        <a class="btn-download" href="/downloads/llmesh-shim-darwin-amd64" download="llmesh-shim">Download</a>
-      </div>
-      <div class="tab-panel" id="shim-darwin-arm64">
-        <p class="field-desc">Apple Silicon (M1&ndash;M4).</p>
-        <a class="btn-download" href="/downloads/llmesh-shim-darwin-arm64" download="llmesh-shim">Download</a>
-      </div>
-    </div>
-  </div>
-
-  <div class="collapsible mt-5">
-    <div class="collapsible-header" data-toggle="shim-run-section" onclick="toggleSection('shim-run-section')">
-      <span class="toggle-arrow">&#9662;</span> Config &amp; run instructions
-    </div>
-    <div class="collapsible-body" id="shim-run-section">
-      <div class="docs-label">Run</div>
-      <div class="docs-code">chmod +x llmesh-shim
+# Aliases are managed server-side in the portal, on the Dashboard.</div>
+        <p class="field-desc">Manual page: <a href="/downloads/llmesh-client.1" download>llmesh-client.1</a>. Install it with <code>sudo install -m644 llmesh-client.1 /usr/local/share/man/man1/</code></p>
+      </details>
+      <details class="mt-2" id="shim-run-section">
+        <summary>llmesh-shim: run it, and what goes in shim-config.yaml</summary>
+        <div class="docs-code">chmod +x llmesh-shim
+xattr -cr llmesh-shim          # macOS only, before the first run
 ./llmesh-shim -config ./shim-config.yaml</div>
-      <p class="field-desc mt-3">macOS: remove quarantine before first run</p>
-      <div class="docs-code">xattr -cr llmesh-shim</div>
-      <div class="docs-label mt-4">Config file</div>
-      <p class="field-desc">Create a <mono>shim-config.yaml</mono> alongside the binary. A pre-filled file with your token is available above after generating a token. API keys are read from environment variables.</p>
-      <div class="docs-code">router_url: "wss://{{.Host}}/ws/client"
+        <div class="docs-code">router_url: "wss://{{.Host}}/ws/client"
 router_token: "ct-yourname-yourtoken"
 max_concurrent: 4
 
@@ -475,15 +307,40 @@ models:
   #   backend:
   #     type: command
   #     command: "/path/to/adapter.sh"</div>
-      <p class="field-desc mt-3">
-        Man page: <a href="/downloads/llmesh-shim.1" download class="link-muted">llmesh-shim.1</a>
-        &nbsp;&mdash;&nbsp;
-        install with <mono>sudo install -m644 llmesh-shim.1 /usr/local/share/man/man1/</mono>
-      </p>
-      <p class="field-desc mt-2">
-        Example config: <a href="/downloads/llmesh-shim-config.yaml.example" download class="link-muted">shim-config.yaml.example</a>
-      </p>
-    </div>
-  </div>
+        <p class="field-desc">API keys are read from environment variables. Example: <a href="/downloads/llmesh-shim-config.yaml.example" download>shim-config.yaml.example</a>. Manual page: <a href="/downloads/llmesh-shim.1" download>llmesh-shim.1</a>. Install it with <code>sudo install -m644 llmesh-shim.1 /usr/local/share/man/man1/</code></p>
+      </details>
+      <p class="field-desc mt-3">Every setting is described under <a href="/portal/help#client-setup">Help, Client config</a>.</p>
+    </li>
+  </ol>
+</details>
+
+{{if .Can.fleet_view}}
+{{/* Everyone's clients, grouped by owner, with a filter and pages. */}}
+{{if .Groups}}
+<div class="filter-bar">
+  <input type="search" id="client-filter" placeholder="Filter by owner, client or model" autocomplete="off" spellcheck="false" aria-label="Filter by owner, client or model">
+  <span id="filter-summary" class="muted" aria-live="polite"></span>
 </div>
+{{end}}
+<div id="groups-container">
+  {{range .Groups}}
+  <section class="user-group" data-username="{{.Username}}">
+    <h2 class="user-group-name">{{.Username}}</h2>
+    {{range .Tokens}}{{template "client-block" .}}{{end}}
+  </section>
+  {{else}}
+  <p class="empty-note">No machine is registered yet. Create a token above to connect the first one.</p>
+  {{end}}
+</div>
+<div id="pagination-controls" class="pagination" style="display:none;">
+  <button type="button" class="btn-secondary" id="prev-page" onclick="changeClientPage(-1)">Previous</button>
+  <span id="page-info" class="muted"></span>
+  <button type="button" class="btn-secondary" id="next-page" onclick="changeClientPage(1)">Next</button>
+</div>
+{{else}}
+{{range .Tokens}}{{template "client-block" .}}
+{{else}}
+<p class="empty-note">You have not added a machine. You do not need one to use the models other people share: <a href="/portal/api-keys">create an API key</a> for that.</p>
+{{end}}
+{{end}}
 {{end}}
