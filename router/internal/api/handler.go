@@ -269,7 +269,7 @@ func (h *Handler) enqueue(
 ) {
 	key := ExtractAPIKey(r)
 	if key == "" || !h.Keys.ValidAPIKey(key) {
-		apiLogger().Error("api: unauthorized", "ip", clientIP(r), "key_prefix", maskKey(key), "path", r.URL.Path)
+		apiLogger().Error("api: unauthorized", "ip", h.policyIP(r), "key_prefix", maskKey(key), "path", r.URL.Path)
 		unauthorised(w)
 		return
 	}
@@ -293,20 +293,20 @@ func (h *Handler) enqueue(
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
 			h.oversizeCount.Add(1)
-			apiLogger().Warn("api: request body too large", "limit_bytes", h.maxRequestBytes(), "ip", clientIP(r))
+			apiLogger().Warn("api: request body too large", "limit_bytes", h.maxRequestBytes(), "ip", h.policyIP(r))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			w.Write([]byte(`{"error":{"message":"request body too large","type":"invalid_request_error"}}` + "\n"))
 			return
 		}
-		apiLogger().Warn("api: read body failed", "error", err, "ip", clientIP(r))
+		apiLogger().Warn("api: read body failed", "error", err, "ip", h.policyIP(r))
 		internalError(w)
 		return
 	}
 
 	req, err := inbound(body)
 	if err != nil {
-		apiLogger().Warn("api: bad request", "error", err, "model", sanitizeModel(req), "ip", clientIP(r))
+		apiLogger().Warn("api: bad request", "error", err, "model", sanitizeModel(req), "ip", h.policyIP(r))
 		b, _ := json.Marshal(err.Error())
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -339,7 +339,7 @@ func (h *Handler) enqueue(
 	req.TargetClient = target
 	candidates := fl.candidates(model, aliases)
 	if !fl.serves(candidates) {
-		apiLogger().Warn("api: no worker for model", "model", req.Model, "owner", owner, "ip", clientIP(r))
+		apiLogger().Warn("api: no worker for model", "model", req.Model, "owner", owner, "ip", h.policyIP(r))
 		writeError(w, http.StatusServiceUnavailable, "server_error", "", fmt.Sprintf("no worker available for model %q — none that serves it is online and open to you", req.Model))
 		return
 	}
@@ -350,7 +350,7 @@ func (h *Handler) enqueue(
 	if h.Access != nil {
 		allowed, reason := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), candidates, h.modelAttrs(candidates))
 		if len(allowed) == 0 {
-			apiLogger().Warn("api: model access denied", "model", req.Model, "key", maskKey(key), "reason", reason, "ip", clientIP(r))
+			apiLogger().Warn("api: model access denied", "model", req.Model, "key", maskKey(key), "reason", reason, "ip", h.policyIP(r))
 			writeError(w, http.StatusForbidden, "permission_error", "", fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
 			return
 		}
@@ -368,7 +368,7 @@ func (h *Handler) enqueue(
 	// refused here with what it could not convert.
 	if req.Native != nil && !fl.takesNative(candidates, req.Native.Format) {
 		if req.Native.Required {
-			apiLogger().Warn("api: request needs a native worker", "model", req.Model, "reason", req.Native.Reason, "ip", clientIP(r))
+			apiLogger().Warn("api: request needs a native worker", "model", req.Model, "reason", req.Native.Reason, "ip", h.policyIP(r))
 			badRequest(w, req.Native.Reason+" (no worker for this model takes "+req.Native.Format+" requests as sent)")
 			return
 		}
@@ -383,7 +383,7 @@ func (h *Handler) enqueue(
 		h.multimodalCount.Add(1)
 		if !fl.takesInput(candidates, req.Modalities) {
 			apiLogger().Warn("api: model does not support required input modalities",
-				"model", req.Model, "modalities", req.Modalities, "ip", clientIP(r))
+				"model", req.Model, "modalities", req.Modalities, "ip", h.policyIP(r))
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "unsupported_modality", fmt.Sprintf("model %q does not support %v input", req.Model, req.Modalities))
 			return
 		}
@@ -399,7 +399,7 @@ func (h *Handler) enqueue(
 		largest, unknown := fl.contextLimit(candidates)
 		if largest > 0 && prompt > largest && !unknown {
 			apiLogger().Warn("api: context too large for model",
-				"model", req.Model, "estimated_tokens", prompt, "max_context", largest, "ip", clientIP(r))
+				"model", req.Model, "estimated_tokens", prompt, "max_context", largest, "ip", h.policyIP(r))
 			writeError(w, http.StatusBadRequest, "context_length_exceeded", "context_length_exceeded", fmt.Sprintf(
 				"estimated prompt length (%d tokens) exceeds the maximum context size (%d) for model %q", prompt, largest, req.Model))
 			return
@@ -444,7 +444,7 @@ func (h *Handler) enqueue(
 		switch role {
 		case dedup.RoleFollower:
 			req.Coalesced = true
-			apiLogger().Info("api: request coalesced", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "ip", clientIP(r))
+			apiLogger().Info("api: request coalesced", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "ip", h.policyIP(r))
 			defer h.Dedup.Unsubscribe(hash, live)
 			h.respond(w, r, req, dedup.MakeSubscriberChan(r.Context(), buf, live), "", nil)
 			return
@@ -480,7 +480,7 @@ func (h *Handler) enqueue(
 		writeError(w, http.StatusTooManyRequests, "server_error", "", "server busy, queue is full — try again shortly")
 		return
 	}
-	apiLogger().Info("api: request enqueued", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "priority", priorityName(int(req.Priority)), "stream", req.Stream, "word_count", req.WordCount, "ip", clientIP(r), "queue_depth", h.Queue.Len())
+	apiLogger().Info("api: request enqueued", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "priority", priorityName(int(req.Priority)), "stream", req.Stream, "word_count", req.WordCount, "ip", h.policyIP(r), "queue_depth", h.Queue.Len())
 	h.Scheduler.Wake()
 
 	// This caller going away must not cancel an answer other callers were
@@ -513,7 +513,7 @@ func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.Inf
 }
 
 func (h *Handler) keyLimitReached(w http.ResponseWriter, r *http.Request, label string, limit int) {
-	apiLogger().Warn("api: per-key concurrency limit reached", "key", label, "limit", limit, "ip", clientIP(r))
+	apiLogger().Warn("api: per-key concurrency limit reached", "key", label, "limit", limit, "ip", h.policyIP(r))
 	writeError(w, http.StatusTooManyRequests, "rate_limit_error", "", "concurrency limit reached for your API key — try again shortly")
 }
 
@@ -1406,21 +1406,6 @@ func logRequestDone(req *types.InferenceRequest, usage *types.UsageInfo, firstTo
 	apiLogger().Info("api: request completed", args...)
 }
 
-// clientIP extracts the client IP from the request, checking X-Forwarded-For first.
-func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		return strings.Split(fwd, ",")[0]
-	}
-	if ip := r.RemoteAddr; ip != "" {
-		// Strip port
-		if idx := strings.LastIndex(ip, ":"); idx != -1 {
-			return ip[:idx]
-		}
-		return ip
-	}
-	return "-"
-}
-
 // maskKey returns a log-safe identifier for an API key: a short non-secret
 // prefix for a plausibly-real key, or "****" for anything too short to mask
 // (never the raw key material — a mistyped real key must not land in logs).
@@ -1487,5 +1472,5 @@ func (h *Handler) permittedModels(key string, r *http.Request, models []string) 
 	return set
 }
 
-// policyIP is the caller's address as access policies see it.
+// policyIP is the caller's address, for access policies and the log.
 func (h *Handler) policyIP(r *http.Request) string { return clientip.From(r, h.ProxyHops) }
