@@ -2,6 +2,7 @@ package translate
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -20,8 +21,19 @@ type toolCall struct {
 // merge the same way: by index when the delta has one, by id otherwise.
 // The zero value is ready to use.
 type ToolCalls struct {
-	calls   []toolCall
+	calls   []*toolCallBuf
 	byIndex map[int]int // delta index -> position in calls
+}
+
+// toolCallBuf is a call being assembled. Its arguments can arrive in tens of
+// thousands of fragments (an agent writing a file), hence the builder.
+type toolCallBuf struct {
+	id, name string
+	args     strings.Builder
+}
+
+func (b *toolCallBuf) call() toolCall {
+	return toolCall{ID: b.id, Name: b.name, Args: b.args.String()}
 }
 
 type toolCallDelta struct {
@@ -51,7 +63,7 @@ func (a *ToolCalls) Add(raw json.RawMessage) {
 			}
 		} else if d.ID != "" {
 			for i := range a.calls {
-				if a.calls[i].ID == d.ID {
+				if a.calls[i].id == d.ID {
 					pos = i
 					break
 				}
@@ -59,7 +71,7 @@ func (a *ToolCalls) Add(raw json.RawMessage) {
 		}
 		if pos < 0 {
 			pos = len(a.calls)
-			a.calls = append(a.calls, toolCall{})
+			a.calls = append(a.calls, &toolCallBuf{})
 			if d.Index != nil {
 				if a.byIndex == nil {
 					a.byIndex = map[int]int{}
@@ -67,14 +79,14 @@ func (a *ToolCalls) Add(raw json.RawMessage) {
 				a.byIndex[*d.Index] = pos
 			}
 		}
-		c := &a.calls[pos]
-		if c.ID == "" {
-			c.ID = d.ID
+		c := a.calls[pos]
+		if c.id == "" {
+			c.id = d.ID
 		}
-		if c.Name == "" {
-			c.Name = d.Function.Name
+		if c.name == "" {
+			c.name = d.Function.Name
 		}
-		c.Args += d.Function.Arguments
+		c.args.WriteString(d.Function.Arguments)
 	}
 }
 
@@ -84,15 +96,20 @@ func (a *ToolCalls) Len() int { return len(a.calls) }
 // Calls returns the assembled calls. A call the backend sent without an id is
 // given one, since Anthropic and Responses callers need an id to answer it.
 func (a *ToolCalls) Calls() []toolCall {
+	if len(a.calls) == 0 {
+		return nil
+	}
+	out := make([]toolCall, len(a.calls))
 	for i := range a.calls {
 		a.ensureID(i)
+		out[i] = a.calls[i].call()
 	}
-	return a.calls
+	return out
 }
 
 func (a *ToolCalls) ensureID(i int) {
-	if a.calls[i].ID == "" {
-		a.calls[i].ID = "call_" + uuid.NewString()[:24]
+	if a.calls[i].id == "" {
+		a.calls[i].id = "call_" + uuid.NewString()[:24]
 	}
 }
 
@@ -134,7 +151,7 @@ func (t *toolStream) add(raw json.RawMessage) []toolStep {
 	}
 	t.calls.Add(raw)
 	steps := t.flush()
-	for t.next < len(t.calls.calls) && t.calls.calls[t.next].Name != "" {
+	for t.next < len(t.calls.calls) && t.calls.calls[t.next].name != "" {
 		steps = append(steps, t.openNext()...)
 	}
 	return steps
@@ -146,7 +163,7 @@ func (t *toolStream) closeOpen() []toolStep {
 	if t.cur < 0 {
 		return nil
 	}
-	steps := append(t.flush(), toolStep{kind: 'c', pos: t.cur, call: t.calls.calls[t.cur]})
+	steps := append(t.flush(), toolStep{kind: 'c', pos: t.cur, call: t.calls.calls[t.cur].call()})
 	t.cur = -1
 	return steps
 }
@@ -166,7 +183,7 @@ func (t *toolStream) openNext() []toolStep {
 	t.cur, t.sent = t.next, 0
 	t.next++
 	t.calls.ensureID(t.cur)
-	steps = append(steps, toolStep{kind: 'o', pos: t.cur, call: t.calls.calls[t.cur]})
+	steps = append(steps, toolStep{kind: 'o', pos: t.cur, call: t.calls.calls[t.cur].call()})
 	return append(steps, t.flush()...)
 }
 
@@ -175,7 +192,7 @@ func (t *toolStream) flush() []toolStep {
 	if t.cur < 0 {
 		return nil
 	}
-	c := t.calls.calls[t.cur]
+	c := t.calls.calls[t.cur].call()
 	if len(c.Args) <= t.sent {
 		return nil
 	}

@@ -92,6 +92,11 @@ type Message struct {
 	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Name       string          `json:"name,omitempty"`
+	// ReasoningContent is an assistant turn's chain of thought, as the caller
+	// sent it back. Templates of reasoning models render it for the turns of
+	// a tool loop in progress; without it the model loses its plan between
+	// steps, and the prompt no longer matches what the backend has cached.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // InferenceRequest is the canonical internal representation of an LLM request.

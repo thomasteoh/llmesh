@@ -60,6 +60,22 @@ type responsesItem struct {
 	Output    json.RawMessage `json:"output"`
 }
 
+// reasoningText is a reasoning item's raw text, which is how this router sends
+// it. Summaries and encrypted reasoning are for OpenAI's own models.
+func (it responsesItem) reasoningText() string {
+	var parts []responsesPart
+	if json.Unmarshal(it.Content, &parts) != nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, p := range parts {
+		if p.Type == "reasoning_text" {
+			sb.WriteString(p.Text)
+		}
+	}
+	return sb.String()
+}
+
 type responsesPart struct {
 	Type     string `json:"type"`
 	Text     string `json:"text"`
@@ -98,12 +114,26 @@ func ResponsesInbound(body []byte) (*types.InferenceRequest, error) {
 		if err := json.Unmarshal(r.Input, &items); err != nil {
 			return nil, fmt.Errorf("input must be a string or an array of items")
 		}
+		// A reasoning item precedes the message or call it led to.
+		reasoning := ""
 		for i, it := range items {
+			if it.Type == "reasoning" {
+				reasoning = it.reasoningText()
+				continue
+			}
 			if err := appendResponsesItem(req, it); err != nil {
 				return nil, fmt.Errorf("input[%d]: %w", i, err)
 			}
+			if last := &req.Messages[len(req.Messages)-1]; reasoning != "" && last.Role == "assistant" {
+				if last.ReasoningContent != "" {
+					reasoning = last.ReasoningContent + "\n" + reasoning
+				}
+				last.ReasoningContent = reasoning
+			}
+			reasoning = ""
 		}
 	}
+	mergeLeadingSystem(req)
 
 	if len(r.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(r.Tools))
@@ -160,6 +190,25 @@ func ResponsesInbound(body []byte) (*types.InferenceRequest, error) {
 	return req, nil
 }
 
+// mergeLeadingSystem joins the system messages a request opens with into one.
+// Responses callers send instructions and a developer message, and many chat
+// templates refuse a system message anywhere but first.
+func mergeLeadingSystem(req *types.InferenceRequest) {
+	var texts []string
+	for _, m := range req.Messages {
+		var s string
+		if m.Role != "system" || json.Unmarshal(m.Content, &s) != nil {
+			break
+		}
+		texts = append(texts, s)
+	}
+	if len(texts) < 2 {
+		return
+	}
+	merged := types.Message{Role: "system", Content: mustMarshal(strings.Join(texts, "\n\n"))}
+	req.Messages = append([]types.Message{merged}, req.Messages[len(texts):]...)
+}
+
 // appendResponsesItem adds one input item to req.Messages. Consecutive
 // function_call items join the assistant message before them, which is how
 // chat completions represents a turn that called several tools.
@@ -202,8 +251,6 @@ func appendResponsesItem(req *types.InferenceRequest, it responsesItem) error {
 			return err
 		}
 		req.Messages = append(req.Messages, types.Message{Role: "tool", ToolCallID: it.CallID, Content: mustMarshal(text)})
-	case "reasoning":
-		// A previous turn's reasoning; backends here regenerate their own.
 	default:
 		return fmt.Errorf("item type %q is not supported", it.Type)
 	}
@@ -374,7 +421,11 @@ func OpenAIResponsesFullResponse(requestID, model, content, reasoning, finishRea
 		output = append(output, messageItem("msg_"+requestID, content))
 	}
 	for i, tc := range calls {
-		output = append(output, functionCallItem(fmt.Sprintf("fc_%s_%d", requestID, i), tc, "completed"))
+		status := "completed"
+		if finishReason == "length" && i == len(calls)-1 {
+			status = "incomplete" // cut off; not to be run
+		}
+		output = append(output, functionCallItem(fmt.Sprintf("fc_%s_%d", requestID, i), tc, status))
 	}
 	status, incomplete := responsesStatus(finishReason)
 	resp := responseObject(requestID, model, nowUnix(), status, output)
@@ -409,6 +460,9 @@ type ResponsesStreamer struct {
 	output        []map[string]any
 	tools         toolStream
 	toolIndex     int // output_index of the open function_call item
+	messages      int // message items finished
+	reasonings    int // reasoning items finished
+	truncated     bool
 }
 
 // NewResponsesStreamer returns a streamer for the given request and model.
@@ -434,8 +488,37 @@ func (s *ResponsesStreamer) start() []string {
 	}
 }
 
-func (s *ResponsesStreamer) reasoningID() string { return "rs_" + s.id }
-func (s *ResponsesStreamer) messageID() string   { return "msg_" + s.id }
+// Text or reasoning that resumes after a tool call is an item of its own, and
+// ids must be unique, so all but the first are numbered.
+func (s *ResponsesStreamer) reasoningID() string { return numberedID("rs_"+s.id, s.reasonings) }
+func (s *ResponsesStreamer) messageID() string   { return numberedID("msg_"+s.id, s.messages) }
+
+func numberedID(id string, n int) string {
+	if n == 0 {
+		return id
+	}
+	return fmt.Sprintf("%s_%d", id, n)
+}
+
+// responsesDelta is the event sent once per token, hence a struct.
+type responsesDelta struct {
+	Type           string `json:"type"`
+	SequenceNumber int    `json:"sequence_number"`
+	ItemID         string `json:"item_id"`
+	OutputIndex    int    `json:"output_index"`
+	ContentIndex   int    `json:"content_index"`
+	Delta          string `json:"delta"`
+	Logprobs       *[]any `json:"logprobs,omitempty"`
+}
+
+func (s *ResponsesStreamer) deltaEvent(name, itemID, delta string, logprobs *[]any) string {
+	ev := responsesDelta{Type: name, SequenceNumber: s.seq, ItemID: itemID,
+		OutputIndex: len(s.output), Delta: delta, Logprobs: logprobs}
+	s.seq++
+	return sseEvent(name, ev)
+}
+
+var noLogprobs = &[]any{}
 
 // Delta returns the events for one chunk of streamed output.
 func (s *ResponsesStreamer) Delta(chunk types.ChunkMsg) []string {
@@ -450,12 +533,7 @@ func (s *ResponsesStreamer) Delta(chunk types.ChunkMsg) []string {
 			}))
 		}
 		s.reasoning.WriteString(chunk.ReasoningDelta)
-		out = append(out, s.event("response.reasoning_text.delta", map[string]any{
-			"item_id":       s.reasoningID(),
-			"output_index":  len(s.output),
-			"content_index": 0,
-			"delta":         chunk.ReasoningDelta,
-		}))
+		out = append(out, s.deltaEvent("response.reasoning_text.delta", s.reasoningID(), chunk.ReasoningDelta, nil))
 	}
 	if chunk.Delta == "" {
 		return append(out, s.toolEvents(s.tools.add(chunk.ToolCallsDelta))...)
@@ -480,13 +558,7 @@ func (s *ResponsesStreamer) Delta(chunk types.ChunkMsg) []string {
 			}))
 	}
 	s.text.WriteString(chunk.Delta)
-	out = append(out, s.event("response.output_text.delta", map[string]any{
-		"item_id":       s.messageID(),
-		"output_index":  len(s.output),
-		"content_index": 0,
-		"delta":         chunk.Delta,
-		"logprobs":      []any{},
-	}))
+	out = append(out, s.deltaEvent("response.output_text.delta", s.messageID(), chunk.Delta, noLogprobs))
 	return append(out, s.toolEvents(s.tools.add(chunk.ToolCallsDelta))...)
 }
 
@@ -512,7 +584,11 @@ func (s *ResponsesStreamer) toolEvents(steps []toolStep) []string {
 				"item_id": itemID, "output_index": s.toolIndex, "delta": st.args,
 			}))
 		case 'c':
-			item := functionCallItem(itemID, st.call, "completed")
+			status := "completed"
+			if s.truncated {
+				status = "incomplete" // cut off; not to be run
+			}
+			item := functionCallItem(itemID, st.call, status)
 			out = append(out,
 				s.event("response.function_call_arguments.done", map[string]any{
 					"item_id": itemID, "output_index": s.toolIndex, "arguments": st.call.Args,
@@ -538,6 +614,8 @@ func (s *ResponsesStreamer) closeReasoning() []string {
 		s.event("response.output_item.done", map[string]any{"output_index": len(s.output), "item": item}),
 	}
 	s.output = append(s.output, item)
+	s.reasoning.Reset()
+	s.reasonings++
 	return out
 }
 
@@ -560,6 +638,8 @@ func (s *ResponsesStreamer) closeText() []string {
 		s.event("response.output_item.done", map[string]any{"output_index": idx, "item": item}),
 	}
 	s.output = append(s.output, item)
+	s.text.Reset()
+	s.messages++
 	return out
 }
 
@@ -568,6 +648,7 @@ func (s *ResponsesStreamer) Done(finishReason string, usage *types.UsageInfo) []
 	out := s.start()
 	out = append(out, s.closeReasoning()...)
 	out = append(out, s.closeText()...)
+	s.truncated = finishReason == "length"
 	out = append(out, s.toolEvents(s.tools.finish())...)
 	status, incomplete := responsesStatus(finishReason)
 	resp := responseObject(s.id, s.model, s.created, status, s.output)
