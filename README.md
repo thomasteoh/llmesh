@@ -264,6 +264,8 @@ llmesh records prompt and completion tokens per hour, keyed by user, API key, an
 
 Rates are entered per million tokens, input and output separately, and are applied **at read time**. Setting a rate therefore prices that model's whole history, not just its future requests — so you can put a figure on traffic that ran long before anyone thought about billing. The trade-off is that editing a rate moves historical totals; there is no frozen ledger.
 
+When a backend reports how many prompt tokens it served from a prompt cache, that count is kept too, and an optional **cached input** rate prices those tokens separately, as most providers do. Left blank, cached tokens cost the input rate. Usage recorded before this existed counts as uncached.
+
 Each rate is tagged with a **basis**, and this is the part that matters:
 
 | Basis | Meaning |

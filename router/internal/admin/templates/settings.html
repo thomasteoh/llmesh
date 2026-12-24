@@ -691,6 +691,7 @@
             <tr>
               <th>Model</th>
               <th>Input / Mtok</th>
+              <th title="Prompt tokens a backend served from its prompt cache. Blank charges them the input rate.">Cached input / Mtok</th>
               <th>Output / Mtok</th>
               <th>Basis</th>
               <th></th>
@@ -704,12 +705,14 @@
                 {{if .Live}}<span class="badge connected" title="A connected client is serving this model now">●</span>{{end}}
                 {{if not .Configured}}<span class="badge muted-badge" title="No rate configured — this model's requests contribute nothing to cost totals">unpriced</span>{{end}}
               </td>
-              <td colspan="4">
+              <td colspan="5">
                 <form method="POST" action="/portal/settings/pricing#tab-pricing" class="inline-form">
                   <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
                   <input type="hidden" name="model" value="{{.Model}}">
                   <input name="input_rate" value="{{.InputRate}}" placeholder="0" inputmode="decimal"
                          style="width:88px;" aria-label="Input rate per million tokens for {{.Model}}">
+                  <input name="cached_rate" value="{{.CachedRate}}" placeholder="as input" inputmode="decimal"
+                         style="width:88px;" aria-label="Cached input rate per million tokens for {{.Model}}">
                   <input name="output_rate" value="{{.OutputRate}}" placeholder="0" inputmode="decimal"
                          style="width:88px;" aria-label="Output rate per million tokens for {{.Model}}">
                   <select name="basis" aria-label="Pricing basis for {{.Model}}">
@@ -724,7 +727,7 @@
               </td>
             </tr>
             {{else}}
-            <tr class="empty-row"><td colspan="5">No models seen yet. Rates can be set once a client has connected, or after usage has been recorded.</td></tr>
+            <tr class="empty-row"><td colspan="6">No models seen yet. Rates can be set once a client has connected, or after usage has been recorded.</td></tr>
             {{end}}
           </tbody>
         </table>

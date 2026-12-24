@@ -609,6 +609,9 @@ type ModelPricingRow struct {
 	// (blank when zero), so the form round-trips what the admin typed.
 	InputRate  string
 	OutputRate string
+	// CachedRate is blank when cached prompt tokens cost the input rate, and
+	// "0" when they are free.
+	CachedRate string
 	Basis      string // BasisActual | BasisEstimated
 	IsActual   bool   // precomputed; templates cannot compare strings inline
 	Configured bool   // a pricing row exists, even if it sets a zero rate
@@ -640,6 +643,7 @@ func modelPricingRows(pricing map[string]ModelPricing, liveModels, usageModels [
 			Model:      model,
 			InputRate:  FormatRatePerMtok(p.InputPPM),
 			OutputRate: FormatRatePerMtok(p.OutputPPM),
+			CachedRate: formatCachedRate(p.CachedPPM),
 			Basis:      basis,
 			IsActual:   basis == BasisActual,
 			Configured: configured,
@@ -1522,13 +1526,27 @@ func (a *Admin) handleModelPricingUpdate(w http.ResponseWriter, r *http.Request)
 		a.renderSettings(w, r, u, "", "output "+err.Error())
 		return
 	}
+	cachedPPM, err := parseCachedRate(r.FormValue("cached_rate"))
+	if err != nil {
+		a.renderSettings(w, r, u, "", "cached input "+err.Error())
+		return
+	}
 	basis := validBasis(r.FormValue("basis"))
-	if err := a.state.SetModelPricing(model, inPPM, outPPM, basis); err != nil {
+	err = a.state.SetModelPricing(model, inPPM, outPPM, basis)
+	// A form without the field, such as an older script's, changes nothing.
+	if err == nil && r.PostForm.Has("cached_rate") {
+		err = a.state.SetCachedRate(model, cachedPPM)
+	}
+	if err != nil {
 		a.renderSettings(w, r, u, "", "could not save pricing: "+err.Error())
 		return
 	}
+	cachedNote := ""
+	if cachedPPM != nil {
+		cachedNote = fmt.Sprintf(" cached=%d", *cachedPPM)
+	}
 	a.state.RecordAudit(u.Username, "pricing.set",
-		fmt.Sprintf("%s in=%d out=%d %s", model, inPPM, outPPM, basis), a.clientIP(r))
+		fmt.Sprintf("%s in=%d out=%d%s %s", model, inPPM, outPPM, cachedNote, basis), a.clientIP(r))
 	a.renderSettings(w, r, u, "Pricing saved for "+model+".", "")
 }
 

@@ -415,6 +415,8 @@ type usageResponseJSON struct {
 		Requests         int64 `json:"requests"`
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
+		// CachedPromptTokens is the part of PromptTokens served from a prompt cache.
+		CachedPromptTokens int64 `json:"cached_prompt_tokens"`
 		// Charged and estimated stay separate so the portal can never present a
 		// modelled figure as money actually spent.
 		ActualCostMicro    int64 `json:"actual_cost_micro"`
@@ -526,6 +528,7 @@ func (a *Admin) handleUsageJSON(w http.ResponseWriter, r *http.Request) {
 		resp.Totals.Requests += row.Requests
 		resp.Totals.PromptTokens += row.PromptTokens
 		resp.Totals.CompletionTokens += row.CompletionTokens
+		resp.Totals.CachedPromptTokens += row.CachedPromptTokens
 		resp.Totals.ActualCostMicro += row.ActualCostMicro
 		resp.Totals.EstimatedCostMicro += row.EstimatedCostMicro
 		resp.Totals.UnpricedRequests += row.UnpricedRequests

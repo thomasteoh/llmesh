@@ -66,7 +66,8 @@ type StatsRecorder interface {
 // UsageRecorder persists per-request usage for time-series reporting.
 // Satisfied by *admin.UsageRecorder (duck typing — no import needed).
 type UsageRecorder interface {
-	RecordUsage(model, owner, keyLabel string, prompt, completion int)
+	// cached is the part of prompt served from a prompt cache.
+	RecordUsage(model, owner, keyLabel string, prompt, cached, completion int)
 }
 
 // Canceller is satisfied by *hub.Hub (duck typing — no import needed).
@@ -297,7 +298,7 @@ func (h *Handler) recordStats(req *types.InferenceRequest, usage *types.UsageInf
 		h.Stats.Record(model, req.Owner, usage.PromptTokens, usage.CompletionTokens)
 	}
 	if h.Usage != nil {
-		h.Usage.RecordUsage(model, req.Owner, req.APIKeyLabel, usage.PromptTokens, usage.CompletionTokens)
+		h.Usage.RecordUsage(model, req.Owner, req.APIKeyLabel, usage.PromptTokens, usage.CacheReadTokens, usage.CompletionTokens)
 	}
 }
 

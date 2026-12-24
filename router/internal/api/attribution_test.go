@@ -23,12 +23,13 @@ func (f *fakeStats) Record(model, user string, prompt, completion int) {
 
 type recordedUsage struct {
 	model, owner, keyLabel string
+	cached                 int
 }
 
 type fakeUsage struct{ got []recordedUsage }
 
-func (f *fakeUsage) RecordUsage(model, owner, keyLabel string, prompt, completion int) {
-	f.got = append(f.got, recordedUsage{model, owner, keyLabel})
+func (f *fakeUsage) RecordUsage(model, owner, keyLabel string, prompt, cached, completion int) {
+	f.got = append(f.got, recordedUsage{model, owner, keyLabel, cached})
 }
 
 // aliasHandler wires a handler with a two-target alias: "chat" prefers the free
@@ -55,7 +56,11 @@ func aliasReq() *types.InferenceRequest {
 func TestRecordStats_AttributesToTheModelThatServed(t *testing.T) {
 	h, stats, usage := aliasHandler()
 
-	h.recordStats(aliasReq(), &types.UsageInfo{PromptTokens: 10, CompletionTokens: 20}, "gpt-4o")
+	h.recordStats(aliasReq(), &types.UsageInfo{PromptTokens: 10, CompletionTokens: 20, CacheReadTokens: 7}, "gpt-4o")
+
+	if len(usage.got) != 1 || usage.got[0].cached != 7 {
+		t.Fatalf("cached prompt tokens not recorded: %+v", usage.got)
+	}
 
 	if len(stats.got) != 1 || stats.got[0].model != "gpt-4o" {
 		t.Errorf("stats: got %+v, want model gpt-4o", stats.got)

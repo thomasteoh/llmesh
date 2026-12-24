@@ -22,9 +22,6 @@ import (
 // microPerUnit is the fixed-point scale for currency amounts.
 const microPerUnit = 1_000_000
 
-// tokensPerRateUnit is the token count a configured rate applies to.
-const tokensPerRateUnit = 1_000_000
-
 // Pricing bases. A rate is either what a provider actually charges, or a figure
 // modelled locally. The distinction is the point of the feature: totals are
 // reported split, so a modelled number can never be mistaken for a real invoice.
@@ -39,15 +36,19 @@ const defaultCurrency = "USD"
 // currencySettingKey is the settings-table key holding the display currency.
 const currencySettingKey = "cost.currency"
 
-// maxRatePerMtok caps a configured rate. Well above any real model price, low
-// enough that summing tokens * ppm across a 90-day window cannot overflow int64.
+// maxRatePerMtok caps a configured rate, well above any real model price in any
+// currency. Even at the cap, cost stays within int64 up to nine trillion tokens;
+// see costSum.
 const maxRatePerMtok = 1_000_000.0
 
 // ModelPricing is the configured rate for one model.
 type ModelPricing struct {
 	Model     string
-	InputPPM  int64  // micro-currency per million prompt tokens
-	OutputPPM int64  // micro-currency per million completion tokens
+	InputPPM  int64 // micro-currency per million prompt tokens
+	OutputPPM int64 // micro-currency per million completion tokens
+	// CachedPPM is the rate for prompt tokens served from a prompt cache. nil
+	// means they cost the same as any other prompt token.
+	CachedPPM *int64
 	Basis     string // BasisActual | BasisEstimated
 	UpdatedAt string // RFC3339; empty if never written
 }
@@ -55,7 +56,9 @@ type ModelPricing struct {
 // Priced reports whether this row would produce any cost. A row of all zeroes is
 // indistinguishable from having no row at all, and both must count as unpriced so
 // the portal can say how much traffic is missing from a total.
-func (p ModelPricing) Priced() bool { return p.InputPPM > 0 || p.OutputPPM > 0 }
+func (p ModelPricing) Priced() bool {
+	return p.InputPPM > 0 || p.OutputPPM > 0 || (p.CachedPPM != nil && *p.CachedPPM > 0)
+}
 
 // validBasis normalises a basis string, defaulting to estimated. Defaulting to
 // estimated rather than actual keeps the system from claiming a charge it cannot
@@ -106,6 +109,27 @@ func FormatRatePerMtok(ppm int64) string {
 	return strings.TrimSuffix(s, ".")
 }
 
+// parseCachedRate reads the optional cached-input rate: blank means the input
+// rate applies, which is not the same as 0.
+func parseCachedRate(s string) (*int64, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	ppm, err := ParseRatePerMtok(s)
+	return &ppm, err
+}
+
+// formatCachedRate is parseCachedRate's inverse.
+func formatCachedRate(ppm *int64) string {
+	switch {
+	case ppm == nil:
+		return ""
+	case *ppm == 0:
+		return "0"
+	}
+	return FormatRatePerMtok(*ppm)
+}
+
 // FormatMoney renders a micro-unit amount. Small amounts keep more decimals: a
 // per-request cost rounded to two places would read as 0.00 and look like a bug.
 func FormatMoney(micro int64) string {
@@ -134,18 +158,11 @@ func FormatMoney(micro int64) string {
 	return s
 }
 
-// CostMicro returns the cost of the given token counts under this rate, in
-// micro-units. Used for single-figure computations; bulk aggregation does the
-// same arithmetic in SQL.
-func (p ModelPricing) CostMicro(promptTokens, completionTokens int64) int64 {
-	return (promptTokens*p.InputPPM + completionTokens*p.OutputPPM) / tokensPerRateUnit
-}
-
 // --- Storage ---
 
 // ModelPricingAll returns every configured rate, keyed by model.
 func (s *State) ModelPricingAll() (map[string]ModelPricing, error) {
-	rows, err := s.db.Query(`SELECT model, input_ppm, output_ppm, basis, updated_at FROM model_pricing ORDER BY model`)
+	rows, err := s.db.Query(`SELECT model, input_ppm, output_ppm, cached_ppm, basis, updated_at FROM model_pricing ORDER BY model`)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +170,7 @@ func (s *State) ModelPricingAll() (map[string]ModelPricing, error) {
 	out := make(map[string]ModelPricing)
 	for rows.Next() {
 		var p ModelPricing
-		if err := rows.Scan(&p.Model, &p.InputPPM, &p.OutputPPM, &p.Basis, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.Model, &p.InputPPM, &p.OutputPPM, &p.CachedPPM, &p.Basis, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out[p.Model] = p
@@ -161,7 +178,8 @@ func (s *State) ModelPricingAll() (map[string]ModelPricing, error) {
 	return out, rows.Err()
 }
 
-// SetModelPricing upserts one model's rate. A rate of zero on both sides is kept
+// SetModelPricing upserts one model's input and output rate, leaving any cached
+// rate alone. A rate of zero on both sides is kept
 // rather than deleted, so an explicit "this model is free" survives a page
 // reload instead of reappearing as unpriced.
 func (s *State) SetModelPricing(model string, inputPPM, outputPPM int64, basis string) error {
@@ -181,6 +199,16 @@ func (s *State) SetModelPricing(model string, inputPPM, outputPPM int64, basis s
 			basis      = excluded.basis,
 			updated_at = excluded.updated_at`,
 		model, inputPPM, outputPPM, validBasis(basis), time.Now().UTC().Format(time.RFC3339))
+	return err
+}
+
+// SetCachedRate sets or, with nil, clears what a model already priced charges
+// for prompt tokens served from a prompt cache.
+func (s *State) SetCachedRate(model string, ppm *int64) error {
+	if ppm != nil && *ppm < 0 {
+		return fmt.Errorf("rates must not be negative")
+	}
+	_, err := s.db.Exec(`UPDATE model_pricing SET cached_ppm = ? WHERE model = ?`, ppm, model)
 	return err
 }
 

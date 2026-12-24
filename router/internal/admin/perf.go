@@ -151,8 +151,23 @@ func (d *PerfDelta) merge(o PerfDelta) {
 
 // AddPerfDelta merges a delta into its hourly bucket (upsert-add). Sums and
 // counts accumulate; maxima take whichever value is larger.
-func (s *State) AddPerfDelta(d PerfDelta) error {
-	_, err := s.db.Exec(`
+func (s *State) AddPerfDelta(d PerfDelta) error { return s.addPerfDeltas([]PerfDelta{d}) }
+
+// addPerfDeltas merges deltas into their hourly buckets, all or none.
+func (s *State) addPerfDeltas(ds []PerfDelta) error {
+	rows := make([][]any, len(ds))
+	for i, d := range ds {
+		rows[i] = []any{
+			d.Bucket.UTC().Truncate(time.Hour).Format(time.RFC3339),
+			d.Owner, d.KeyLabel, d.Model, d.Client, d.Samples,
+			d.QueueMSSum, d.QueueMSMax, d.TotalMSSum, d.TotalMSMax,
+			d.TTFTSamples, d.TTFTMSSum, d.TTFTMSMax,
+			d.PrefillSamples, d.PrefillMSSum, d.PrefillTokens,
+			d.DecodeSamples, d.DecodeMSSum, d.DecodeTokens,
+			d.BackendSamples,
+		}
+	}
+	return s.db.batchStat(`
 		INSERT INTO perf_hourly (
 			bucket, owner, key_label, model, client, samples,
 			queue_ms_sum, queue_ms_max, total_ms_sum, total_ms_max,
@@ -177,21 +192,12 @@ func (s *State) AddPerfDelta(d PerfDelta) error {
 			decode_samples  = decode_samples + excluded.decode_samples,
 			decode_ms_sum   = decode_ms_sum + excluded.decode_ms_sum,
 			decode_tokens   = decode_tokens + excluded.decode_tokens,
-			backend_samples = backend_samples + excluded.backend_samples`,
-		d.Bucket.UTC().Truncate(time.Hour).Format(time.RFC3339),
-		d.Owner, d.KeyLabel, d.Model, d.Client, d.Samples,
-		d.QueueMSSum, d.QueueMSMax, d.TotalMSSum, d.TotalMSMax,
-		d.TTFTSamples, d.TTFTMSSum, d.TTFTMSMax,
-		d.PrefillSamples, d.PrefillMSSum, d.PrefillTokens,
-		d.DecodeSamples, d.DecodeMSSum, d.DecodeTokens,
-		d.BackendSamples,
-	)
-	return err
+			backend_samples = backend_samples + excluded.backend_samples`, rows)
 }
 
 // PrunePerfBefore deletes performance buckets older than cutoff.
 func (s *State) PrunePerfBefore(cutoff time.Time) error {
-	_, err := s.db.Exec(`DELETE FROM perf_hourly WHERE bucket < ?`,
+	_, err := s.db.execStat(`DELETE FROM perf_hourly WHERE bucket < ?`,
 		cutoff.UTC().Format(time.RFC3339))
 	return err
 }
@@ -538,27 +544,32 @@ func (r *PerfRecorder) pruneOld() {
 	}
 }
 
-// Flush writes all buffered deltas to the database.
+// Flush writes all buffered deltas to the database in one transaction. If that
+// fails they go back in the buffer, so a passing error loses nothing.
 func (r *PerfRecorder) Flush() {
 	r.mu.Lock()
 	buf := r.buf
 	r.buf = make(map[perfKey]*PerfDelta)
 	r.mu.Unlock()
+	if len(buf) == 0 {
+		return
+	}
+	ds := make([]PerfDelta, 0, len(buf))
 	for _, d := range buf {
-		if err := r.state.AddPerfDelta(*d); err != nil {
-			r.log.Warn("perf: flush failed", "error", err)
-			// Re-buffer so a transient DB error doesn't lose the counters.
-			r.mu.Lock()
-			k := perfKey{
-				bucket: d.Bucket, owner: d.Owner, keyLabel: d.KeyLabel,
-				model: d.Model, client: d.Client,
-			}
-			if cur, ok := r.buf[k]; ok {
-				cur.merge(*d)
-			} else {
-				r.buf[k] = d
-			}
-			r.mu.Unlock()
+		ds = append(ds, *d)
+	}
+	err := r.state.addPerfDeltas(ds)
+	if err == nil {
+		return
+	}
+	r.log.Warn("perf: flush failed; will retry", "error", err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, d := range buf {
+		if cur, ok := r.buf[k]; ok {
+			cur.merge(*d)
+		} else {
+			r.buf[k] = d
 		}
 	}
 }
