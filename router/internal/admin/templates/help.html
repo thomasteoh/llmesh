@@ -189,7 +189,7 @@ models:
   - endpoint: "http://localhost:8080"     # name auto-detected from this endpoint
   - name: "unsloth/qwen3-30b-a3b"          # or set it explicitly
     endpoint: "http://localhost:8081"
-    chat_template: "qwen2.5"               # optional template override</div>
+    # context_size: 32768                  # optional - for backends that report none</div>
       <div class="docs-label">Fields</div>
       <div class="table-scroll mb-4">
         <table class="data-table">
@@ -201,7 +201,8 @@ models:
             <tr><td><mono>local_api_addr</mono></td><td>no</td><td>disabled</td><td>Bind address for a local OpenAI-compatible HTTP endpoint (e.g. <mono>127.0.0.1:8089</mono>). Exposes <mono>POST /v1/chat/completions</mono> and <mono>GET /v1/models</mono>, routing directly to llama.cpp without going through the router. Local requests share the same concurrency pool as router-dispatched jobs and take priority over them.</td></tr>
             <tr><td><mono>models[].name</mono></td><td>no</td><td>auto</td><td>Model name as callers will request it. When omitted, auto-detected from the endpoint&rsquo;s <mono>/v1/models</mono> at connect time. Aliases are managed server-side &mdash; see <a class="docs-xref" onclick="showDoc('model-aliases',null)">Model aliases</a>.</td></tr>
             <tr><td><mono>models[].endpoint</mono></td><td>yes</td><td>&mdash;</td><td>llama.cpp base URL. Client appends <code>/v1/chat/completions</code>.</td></tr>
-            <tr><td><mono>models[].chat_template</mono></td><td>no</td><td>&mdash;</td><td>Override the model&rsquo;s built-in Jinja2 chat template. llama.cpp applies it server-side. See <a class="docs-xref" onclick="showDoc('chat-templates',null)">Chat templates</a>.</td></tr>
+            <tr><td><mono>models[].context_size</mono></td><td>no</td><td>auto</td><td>Context window in tokens. Auto-detected from llama.cpp and vLLM. Set it for backends that report none, such as MLX&rsquo;s server.</td></tr>
+            <tr><td><mono>models[].chat_template</mono></td><td>no</td><td>&mdash;</td><td>Jinja2 chat template sent with each request, for backends that accept one. llama.cpp ignores it. See <a class="docs-xref" onclick="showDoc('chat-templates',null)">Chat templates</a>.</td></tr>
           </tbody>
         </table>
       </div>
@@ -518,13 +519,14 @@ flowchart LR
     <div class="docs-section" id="chat-templates">
       <div class="docs-title">Chat templates</div>
       <div class="docs-subtitle">Override the model&rsquo;s built-in Jinja2 prompt format</div>
-      <p class="docs-p">llama.cpp applies a Jinja2 chat template to format the message list into a prompt before feeding it to the model. By default it uses the template embedded in the GGUF file. If the embedded template is wrong, missing, or you want to experiment with a different format, set <mono>chat_template</mono> per model in <mono>config.yaml</mono>.</p>
+      <p class="docs-p">llama.cpp applies a Jinja2 chat template to format the message list into a prompt before feeding it to the model. By default it uses the template embedded in the GGUF file. If the embedded template is wrong or missing, start <mono>llama-server</mono> with <mono>--chat-template</mono> (a built-in template name) or <mono>--chat-template-file</mono>.</p>
+      <p class="docs-p">Backends that take a template with each request, such as vLLM started with <mono>--trust-request-chat-template</mono>, can be given one per model in the client&rsquo;s <mono>config.yaml</mono>.</p>
       <div class="docs-label">Example</div>
       <div class="docs-code">models:
   - name: "unsloth/qwen3-30b-a3b"
-    endpoint: "http://localhost:8081"
-    chat_template: "qwen2.5"  # use llama.cpp built-in template by name</div>
-      <p class="docs-p">The value is passed to llama.cpp as the <mono>chat_template</mono> field in the request body. llama.cpp accepts either a built-in template name (e.g. <mono>llama3</mono>, <mono>qwen2.5</mono>, <mono>mistral</mono>) or a raw Jinja2 template string.</p>
+    endpoint: "http://localhost:8000"
+    chat_template: "..."  # Jinja2 template text</div>
+      <p class="docs-p">The value is sent as the <mono>chat_template</mono> field of the request body. llama.cpp does not read that field.</p>
       <p class="docs-p">This is a client-side setting &mdash; different clients can use different templates for the same model name. Callers do not need to know or specify the template.</p>
     </div>
 

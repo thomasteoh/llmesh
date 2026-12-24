@@ -196,3 +196,15 @@ func TestShutdownDrainTimeout(t *testing.T) {
 		}
 	}
 }
+
+// llama.cpp ignores a template in the request, so only one the user set is
+// sent, for backends that take it.
+func TestChatTemplateFor(t *testing.T) {
+	cfg := Config{Models: []ModelConfig{{Name: "a", Endpoint: "http://h"}, {Name: "b", Endpoint: "http://h", ChatTemplate: "{{t}}"}}}
+	if got := cfg.ChatTemplateFor("a"); got != "" {
+		t.Errorf("template for a = %q, want none", got)
+	}
+	if got := cfg.ChatTemplateFor("b"); got != "{{t}}" {
+		t.Errorf("template for b = %q", got)
+	}
+}

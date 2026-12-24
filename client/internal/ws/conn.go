@@ -32,7 +32,7 @@ type Conn struct {
 // New creates a Conn wired to the given config and stats.
 func New(cfg *clientPkg.Config, version string, st *stats.Stats) *Conn {
 	br := health.NewBreaker(nil)
-	models := &clientModelProvider{cfg: cfg, breaker: br, backends: map[string]*backendState{}}
+	models := &clientModelProvider{cfg: cfg, breaker: br, backends: map[int]*backendState{}}
 	jobs := &clientJobDispatcher{cfg: cfg, st: st, breaker: br}
 	inner := wsclient.New(cfg.RouterURL, cfg.RouterToken, cfg.MaxConcurrent, version, st, models, jobs, log)
 	inner.SetKind("llama.cpp")
@@ -64,8 +64,8 @@ const (
 	probeTimeout = 15 * time.Second
 )
 
-// backendState is what the provider remembers about one backend between
-// probes.
+// backendState is what the provider remembers about one configured model
+// between probes.
 type backendState struct {
 	failures int              // readiness probes failed in a row
 	last     *types.ModelInfo // what it last advertised; nil while withdrawn
@@ -82,8 +82,10 @@ type clientModelProvider struct {
 	cfg     *clientPkg.Config
 	breaker *health.Breaker
 
-	mu       sync.Mutex // serialises Models; guards backends
-	backends map[string]*backendState
+	mu sync.Mutex // serialises Models; guards backends
+	// backends is keyed by position in cfg.Models, not by endpoint: one
+	// server can be configured for several models.
+	backends map[int]*backendState
 }
 
 // WatchModels makes wsclient call Models periodically while connected.
@@ -93,12 +95,13 @@ func (p *clientModelProvider) Models(ctx context.Context) ([]types.ModelInfo, in
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	models := make([]types.ModelInfo, 0, len(p.cfg.Models))
-	totalSlots := 0
-	for _, m := range p.cfg.Models {
-		st := p.backends[m.Endpoint]
+	// Models on one endpoint share its slots, so each endpoint counts once.
+	slotsAt := map[string]int{}
+	for i, m := range p.cfg.Models {
+		st := p.backends[i]
 		if st == nil {
 			st = &backendState{}
-			p.backends[m.Endpoint] = st
+			p.backends[i] = st
 		}
 		info, slots := p.probe(ctx, m, st)
 		if info == nil {
@@ -117,7 +120,11 @@ func (p *clientModelProvider) Models(ctx context.Context) ([]types.ModelInfo, in
 			st.tripped = false
 		}
 		models = append(models, *info)
-		totalSlots += slots
+		slotsAt[m.Endpoint] = max(slotsAt[m.Endpoint], slots)
+	}
+	totalSlots := 0
+	for _, n := range slotsAt {
+		totalSlots += n
 	}
 	return models, totalSlots
 }
@@ -154,12 +161,18 @@ func (p *clientModelProvider) probe(ctx context.Context, m clientPkg.ModelConfig
 	st.failures = 0
 	st.up = true
 
+	listed, listOK := lc.ProbeModels(pctx)
+
 	// Resolve the model name: explicit config name wins; otherwise ask the
 	// endpoint what model it serves via /v1/models.
 	name := m.Name
 	if name == "" {
-		name = lc.ProbeModelID(pctx)
-		if name == "" {
+		switch {
+		case len(listed) > 0 && listed[0].ID != "":
+			name = listed[0].ID
+		case !listOK && st.last != nil:
+			name = st.last.Name // no answer this time is not a withdrawal
+		default:
 			if st.last != nil {
 				log.Warn("ws: backend no longer names its model, withdrawing it", "endpoint", m.Endpoint)
 			}
@@ -169,26 +182,56 @@ func (p *clientModelProvider) probe(ctx context.Context, m clientPkg.ModelConfig
 		p.cfg.SetResolvedName(m.Endpoint, name)
 	}
 
-	props := lc.ProbeProps(pctx)
+	props, err := lc.ProbeProps(pctx)
+	if err != nil && st.last != nil && st.last.Name == name {
+		// The backend is up but did not answer this in time. Keep what is
+		// known: registering it without a context size, modalities or slots
+		// until the next probe would misroute requests meanwhile.
+		return st.last, st.slots
+	}
+	entry := modelEntry(listed, name)
+	contextSize := props.NCtx
+	if contextSize == 0 {
+		contextSize = entry.NCtx
+	}
+	if m.ContextSize > 0 {
+		contextSize = m.ContextSize
+	}
+	contextTrain := props.NCtxTrain
+	if contextTrain == 0 {
+		contextTrain = entry.NCtxTrain
+	}
 	modalities := m.EffectiveModalities(props.Modalities)
 	info := &types.ModelInfo{
 		Name:         name,
-		ContextSize:  props.NCtx,
-		ContextTrain: props.NCtxTrain,
+		ContextSize:  contextSize,
+		ContextTrain: contextTrain,
 		Modalities:   modalities,
 	}
-	if key := fmt.Sprintf("%s %d %d %d %v", name, props.NCtx, props.NCtxTrain, props.TotalSlots, modalities); key != st.props {
+	if key := fmt.Sprintf("%s %d %d %d %v", name, contextSize, contextTrain, props.TotalSlots, modalities); key != st.props {
 		st.props = key
 		log.Info("ws: model props", "model", name, "endpoint", m.Endpoint,
-			"context_size", props.NCtx, "context_train", props.NCtxTrain,
+			"context_size", contextSize, "context_train", contextTrain,
 			"total_slots", props.TotalSlots, "modalities", modalities)
-	}
-	if props.ChatTemplate != "" {
-		p.cfg.SetDetectedTemplate(name, props.ChatTemplate)
 	}
 	st.last = info
 	st.slots = props.TotalSlots
 	return info, props.TotalSlots
+}
+
+// modelEntry finds what /v1/models says about name. A server listing a single
+// model describes that one whatever it is called there, since the configured
+// name need not match the server's.
+func modelEntry(listed []llamacpp.ModelEntry, name string) llamacpp.ModelEntry {
+	for _, e := range listed {
+		if e.ID == name {
+			return e
+		}
+	}
+	if len(listed) == 1 {
+		return listed[0]
+	}
+	return llamacpp.ModelEntry{}
 }
 
 // clientJobDispatcher dispatches jobs via the llama.cpp worker.
