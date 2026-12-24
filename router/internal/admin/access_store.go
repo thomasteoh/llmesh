@@ -276,7 +276,6 @@ func (s *State) ReloadAuthz() error {
 		return fmt.Errorf("compile access policies: %w", err)
 	}
 	s.authzEngine.Store(e)
-	s.invalidateAccess()
 	return nil
 }
 
@@ -290,9 +289,6 @@ func (s *State) bumpAuthz() error {
 	}
 	return s.ReloadAuthz()
 }
-
-// AuthzVersion is the counter bumped on every access-model change.
-func (s *State) AuthzVersion() string { return s.setting(authzVersionKey) }
 
 // --- Subjects and liveness ---
 
@@ -335,12 +331,18 @@ func (s *State) SubjectForTeam(teamID string) (authz.Subject, error) {
 // principal is a legacy credential with no owner, which has always been
 // accepted and still is.
 func (s *State) PrincipalActive(principal string) bool {
+	active, _ := s.principalActive(principal)
+	return active
+}
+
+// principalActive is PrincipalActive with the error that made the answer no.
+func (s *State) principalActive(principal string) (bool, error) {
 	kind, name, ok := strings.Cut(principal, ":")
 	if principal == "" {
-		return true
+		return true, nil
 	}
 	if !ok {
-		return false
+		return false, nil
 	}
 	var disabled int
 	var err error
@@ -350,15 +352,15 @@ func (s *State) PrincipalActive(principal string) bool {
 	case "team":
 		err = s.db.QueryRow(`SELECT disabled FROM teams WHERE id = ?`, name).Scan(&disabled)
 	default:
-		return false
+		return false, nil
 	}
 	if err == sql.ErrNoRows {
 		// A user row that does not exist cannot have been disabled; this is
 		// the pre-accounts case of a key whose owner was never a user. A team
 		// that does not exist, though, has been deleted.
-		return kind == "user"
+		return kind == "user", nil
 	}
-	return err == nil && disabled == 0
+	return err == nil && disabled == 0, err
 }
 
 // --- Role bindings ---
@@ -945,7 +947,6 @@ func (s *State) SetUserAttrs(username string, attrs map[string]string) error {
 	if _, err := s.db.Exec(`UPDATE users SET attrs = ? WHERE username = ?`, string(b), username); err != nil {
 		return err
 	}
-	s.invalidateAccess()
 	return nil
 }
 

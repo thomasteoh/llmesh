@@ -216,7 +216,7 @@ func TestAccessReadFailureIsNotADefault(t *testing.T) {
 	s.AddUser(User{Username: "bob", Role: "member"})
 	s.AddClientToken(ClientToken{Name: "box", Owner: "bob", TokenHash: "h1", CreatedAt: time.Now()})
 	s.SetClientSharing("h1", authz.Sharing{Mode: authz.ShareIdle})
-	s.invalidateAccess()
+	s.invalidate()
 
 	for _, q := range []string{`ALTER TABLE users RENAME TO users_x`, `ALTER TABLE client_tokens RENAME TO tokens_x`} {
 		if _, err := s.db.Exec(q); err != nil {
@@ -226,7 +226,7 @@ func TestAccessReadFailureIsNotADefault(t *testing.T) {
 	if subj, err := s.keySubject("bob"); err == nil || errors.Is(err, errNotFound) || len(subj.Bindings) != 0 {
 		t.Errorf("subject with users unreadable: %+v, %v", subj, err)
 	}
-	s.requesterSubject("bob")
+	s.cachedSubject("bob")
 	if sh := s.ClientSharing("h1"); sh == nil || sh.Mode != authz.SharePrivate {
 		t.Errorf("sharing with the table unreadable: %+v, want private", sh)
 	}
@@ -241,7 +241,7 @@ func TestAccessReadFailureIsNotADefault(t *testing.T) {
 	if sh := s.ClientSharing("h1"); sh == nil || sh.Mode != authz.ShareIdle {
 		t.Errorf("the failure was remembered: %+v", sh)
 	}
-	if subj := s.requesterSubject("bob"); len(subj.Bindings) != 1 {
+	if subj, err := s.cachedSubject("bob"); err != nil || len(subj.Bindings) != 1 {
 		t.Errorf("the failure was remembered: %+v", subj)
 	}
 	if subj, err := s.keySubject("ghost"); err != nil || len(subj.Bindings) != 1 {

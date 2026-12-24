@@ -25,14 +25,15 @@ import (
 // team row predates accounts and acts as a plain member, which is what every
 // key could do before.
 func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []string, attrs map[string]map[string]any) ([]string, string) {
-	k, ok := s.LookupAPIKey(key)
-	if !ok {
+	c := s.credentialFor(key)
+	if c == nil {
 		return nil, "invalid API key"
 	}
+	k := &c.key
 	if len(k.Scope.Endpoints) > 0 && endpoint != "" && !containsString(k.Scope.Endpoints, endpoint) {
 		return nil, "this API key may not use " + endpoint
 	}
-	subj, err := s.keySubject(k.Owner)
+	subj, err := s.cachedSubject(k.Owner)
 	if err != nil {
 		return nil, "access could not be checked; try again"
 	}
@@ -261,11 +262,22 @@ func (a *Admin) handleModelRuleDelete(w http.ResponseWriter, r *http.Request) {
 // ModelAttrs describes a model for access policies from what the router
 // stores about it: pricing_basis is "actual" when an admin recorded that a
 // provider bills for it (a paid API) and "estimated" otherwise. A model with
-// no pricing row has no pricing_basis.
+// no pricing row has no pricing_basis. The caller must not modify the result.
 func (s *State) ModelAttrs(model string) map[string]any {
-	var basis string
-	if err := s.db.QueryRow(`SELECT basis FROM model_pricing WHERE model = ?`, model).Scan(&basis); err != nil || basis == "" {
+	c := s.cached()
+	if m := c.modelAttrs.Load(); m != nil {
+		return (*m)[model]
+	}
+	pricing, err := s.ModelPricingAll()
+	if err != nil {
 		return nil
 	}
-	return map[string]any{"pricing_basis": basis}
+	attrs := make(map[string]map[string]any, len(pricing))
+	for m, p := range pricing {
+		if p.Basis != "" {
+			attrs[m] = map[string]any{"pricing_basis": p.Basis}
+		}
+	}
+	c.modelAttrs.Store(&attrs)
+	return attrs[model]
 }

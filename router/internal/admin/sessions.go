@@ -71,7 +71,7 @@ func (s *sessionStore) lookup(id string) (string, bool) {
 	now := time.Now()
 	if prev, ok := s.lastSeen.Load(h); !ok || now.Sub(prev.(time.Time)) >= time.Minute {
 		s.lastSeen.Store(h, now)
-		_, _ = s.state.db.Exec(`UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?`, now.UTC().Format(time.RFC3339), h)
+		_, _ = s.state.db.execStat(`UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?`, now.UTC().Format(time.RFC3339), h)
 	}
 	return username, true
 }

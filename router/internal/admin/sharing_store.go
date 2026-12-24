@@ -13,8 +13,6 @@ import (
 	"llmesh/pkg/types"
 	"llmesh/router/internal/scheduler"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"llmesh/router/internal/authz"
 )
@@ -22,45 +20,8 @@ import (
 // Capacity sharing (design §7): each client token's sharing setting, and the
 // pairing decisions the scheduler asks for on every drain.
 //
-// The scheduler asks once per requester per client per drain, so answers are
-// served from a cache that any change to access — roles, teams, policies,
-// users, sharing, tokens — clears wholesale. Clearing is cheap and the cache
-// refills on the next drain; being clever about which entries a change
-// touches is not worth a stale permission.
-
-type pairingCache struct {
-	subjects sync.Map // requester owner → authz.Subject
-	sharing  sync.Map // token hash → *authz.Sharing (nil entry = shared default)
-	owners   sync.Map // token hash → owner column value
-}
-
-func (s *State) pairCache() *pairingCache {
-	if c := s.pairingCache.Load(); c != nil {
-		return c
-	}
-	c := &pairingCache{}
-	if s.pairingCache.CompareAndSwap(nil, c) {
-		return c
-	}
-	return s.pairingCache.Load()
-}
-
-// invalidateAccess drops cached pairing inputs after any access change.
-func (s *State) invalidateAccess() { s.pairingCache.Store(nil) }
-
-// requesterSubject is the subject a queued request runs as. Owner values are
-// a username or "team:<id>" for a team key.
-func (s *State) requesterSubject(owner string) authz.Subject {
-	c := s.pairCache()
-	if v, ok := c.subjects.Load(owner); ok {
-		return v.(authz.Subject)
-	}
-	subj, err := s.keySubject(owner)
-	if err == nil {
-		c.subjects.Store(owner, subj)
-	}
-	return subj
-}
+// The scheduler asks once per requester per client per drain, so its inputs
+// come from the state cache; see store.go.
 
 // ClientSharing returns a client token's sharing setting, or nil for the
 // default (shared, owner preferred). The scheduler reads the returned value,
@@ -91,7 +52,7 @@ func (s *State) editableSharing(tokenHash string) (authz.Sharing, error) {
 }
 
 func (s *State) clientSharing(tokenHash string) (*authz.Sharing, error) {
-	c := s.pairCache()
+	c := s.cached()
 	if v, ok := c.sharing.Load(tokenHash); ok {
 		return v.(*authz.Sharing), nil
 	}
@@ -121,7 +82,6 @@ func (s *State) SetClientSharing(tokenHash string, sh authz.Sharing) error {
 	if _, err := s.db.Exec(`UPDATE client_tokens SET sharing = ? WHERE token_hash = ?`, string(b), tokenHash); err != nil {
 		return err
 	}
-	s.invalidateAccess()
 	return nil
 }
 
@@ -134,12 +94,10 @@ func (s *State) PairClient(reqOwner, clientOwner, tokenHash string) authz.Client
 	}
 	client := ownedResource("client", tokenHash, clientOwner)
 	client.Sharing = s.ClientSharing(tokenHash)
-	return e.PairClient(s.requesterSubject(reqOwner), client, authz.Context{})
-}
-
-// pairingCacheHolder is embedded in State.
-type pairingCacheHolder struct {
-	pairingCache atomic.Pointer[pairingCache]
+	// A subject that could not be read has no roles, so it reaches nothing that
+	// needs one.
+	subj, _ := s.cachedSubject(reqOwner)
+	return e.PairClient(subj, client, authz.Context{})
 }
 
 // The pre-v2 per-user isolation flags became these deny policies on upgrade

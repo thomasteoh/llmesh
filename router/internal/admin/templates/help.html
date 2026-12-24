@@ -398,6 +398,7 @@ flowchart LR
 
       <div class="docs-label">Rates apply to history, not just new traffic</div>
       <p class="docs-p">Rates are entered per million tokens, input and output separately, and are applied when a figure is <em>read</em> rather than when a request completes. Setting a rate prices that model's entire recorded history &mdash; which is how you attach a number to traffic that ran before anyone was thinking about cost. The flip side: editing a rate moves past totals too. There is no frozen ledger, so if you need one, export before you change a rate.</p>
+      <p class="docs-p">Some backends report how many prompt tokens came from a prompt cache, and most providers charge less for those. Set <strong>cached input</strong> to price them separately; leave it blank to charge them the input rate. Cached tokens are recorded from this version on, so older usage is priced as uncached.</p>
       <div class="docs-code"># qwen3-30b ran for three weeks with no rate.
 # Set input 0.05 / output 0.15 today:
 #   → all three weeks are priced, not just from today.</div>

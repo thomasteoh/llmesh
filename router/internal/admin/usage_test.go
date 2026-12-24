@@ -99,8 +99,8 @@ func TestUsage_Prune(t *testing.T) {
 func TestUsageRecorder_FlushOnClose(t *testing.T) {
 	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
 	rec := NewUsageRecorder(s, slog.Default())
-	rec.RecordUsage("llama", "alice", "alice/prod", 100, 10)
-	rec.RecordUsage("llama", "alice", "alice/prod", 50, 5)
+	rec.RecordUsage("llama", "alice", "alice/prod", 100, 0, 10)
+	rec.RecordUsage("llama", "alice", "alice/prod", 50, 0, 5)
 	rec.Close()
 
 	now := time.Now().UTC()

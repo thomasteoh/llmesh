@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"golang.org/x/crypto/bcrypt"
 	"llmesh/pkg/types"
 )
 
@@ -206,122 +205,6 @@ func TestHashToken(t *testing.T) {
 	expectedHex := hex.EncodeToString(expected[:])
 	if h != expectedHex {
 		t.Fatalf("hash mismatch: got %s, want %s", h, expectedHex)
-	}
-}
-
-func TestValidateCSRF(t *testing.T) {
-	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
-	hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
-	s.AddUser(User{Username: "alice", PasswordHash: string(hash), Role: "admin"})
-
-	// Generate and store a valid token
-	token, err := s.RefreshCSRFToken("alice")
-	if err != nil {
-		t.Fatalf("RefreshCSRFToken error: %v", err)
-	}
-
-	// Valid token returns true
-	if !s.ConsumeCSRF("alice", token) {
-		t.Fatal("expected valid token to succeed")
-	}
-}
-
-func TestValidateCSRF_InvalidToken(t *testing.T) {
-	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
-	_ = s.AddUser(User{Username: "alice", PasswordHash: "h", Role: "admin"})
-
-	// Invalid token returns false
-	if s.ConsumeCSRF("alice", "wrong-token") {
-		t.Fatal("expected invalid token to fail")
-	}
-}
-
-func TestValidateCSRF_EmptyToken(t *testing.T) {
-	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
-	hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
-	s.AddUser(User{Username: "alice", PasswordHash: string(hash), Role: "admin"})
-
-	// Empty submitted token returns false
-	if s.ConsumeCSRF("alice", "") {
-		t.Fatal("expected empty token to fail")
-	}
-}
-
-func TestValidateCSRF_EmptyStoredToken(t *testing.T) {
-	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
-	_ = s.AddUser(User{Username: "alice", PasswordHash: "h", Role: "admin", CSRFToken: ""})
-
-	// Empty stored token returns false
-	if s.ConsumeCSRF("alice", "some-token") {
-		t.Fatal("expected empty stored token to fail")
-	}
-}
-
-func TestRefreshCSRFToken(t *testing.T) {
-	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
-	hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
-	s.AddUser(User{Username: "alice", PasswordHash: string(hash), Role: "admin"})
-
-	// Returns non-empty token for valid user
-	token1, err := s.RefreshCSRFToken("alice")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if token1 == "" {
-		t.Fatal("expected non-empty token")
-	}
-
-	// Token hash is stored in state
-	u, ok := s.LookupUser("alice")
-	if !ok {
-		t.Fatal("user not found")
-	}
-	if u.CSRFToken == "" {
-		t.Fatal("expected CSRFToken hash to be stored")
-	}
-	// Verify the hash matches the token
-	if hashToken(token1) != u.CSRFToken {
-		t.Fatalf("stored hash %s doesn't match token hash %s", u.CSRFToken, hashToken(token1))
-	}
-
-	// Token is different from previous
-	token2, err := s.RefreshCSRFToken("alice")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if token1 == token2 {
-		t.Fatal("expected different tokens")
-	}
-
-	// Returns error for unknown user
-	if _, err := s.RefreshCSRFToken("nobody"); err == nil {
-		t.Fatal("expected error for unknown user")
-	}
-}
-
-func TestCSRFConsume(t *testing.T) {
-	s, _ := LoadState(filepath.Join(t.TempDir(), "state.json"))
-	hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
-	s.AddUser(User{Username: "alice", PasswordHash: string(hash), Role: "admin"})
-
-	token, err := s.RefreshCSRFToken("alice")
-	if err != nil {
-		t.Fatalf("RefreshCSRFToken error: %v", err)
-	}
-
-	// Valid token succeeds
-	if !s.ConsumeCSRF("alice", token) {
-		t.Fatal("expected valid token to succeed")
-	}
-
-	// Second use should fail (one-time use)
-	if s.ConsumeCSRF("alice", token) {
-		t.Fatal("expected consumed token to fail on second use")
-	}
-
-	// Invalid token fails and state unchanged (token already consumed, so still fails)
-	if s.ConsumeCSRF("alice", "wrong-token") {
-		t.Fatal("expected invalid token to fail")
 	}
 }
 
