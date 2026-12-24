@@ -42,6 +42,9 @@ const (
 	oidcTeamMapKey     = "auth.oidc.team_map"
 	oidcAttrMapKey     = "auth.oidc.attr_map"
 	oidcRevalidateKey  = "auth.oidc.revalidate_minutes"
+	// Token sign-in; see token_login.go.
+	oidcMachineSubjectsKey = "auth.oidc.machine_subjects"
+	oidcMachineRoleKey     = "auth.oidc.machine_role"
 )
 
 // defaultOIDCName is what the login button says until an admin names the
@@ -99,6 +102,14 @@ type OIDCConfig struct {
 	// provider this often using their refresh token, and disables those the
 	// provider no longer vouches for. 0 turns it off.
 	RevalidateMinutes int
+
+	// MachineSubjects are the identities, as oidcSubjectID forms, that may
+	// sign in with an access token instead of a browser. Empty turns token
+	// sign-in off.
+	MachineSubjects []string
+	// MachineRole is the llmesh role given to an account signing in that way
+	// when the roles claim grants it none. Empty gives it nothing.
+	MachineRole string
 }
 
 // Discovered reports whether the endpoints a sign-in needs are known.
@@ -119,7 +130,8 @@ func (s *State) OIDC() OIDCConfig {
 	v := s.settings(oidcIssuerKey, oidcNameKey, oidcAuthMethodKey,
 		oidcAuthorizeURLKey, oidcTokenURLKey, oidcUserInfoURLKey,
 		oidcScopesKey, oidcRolesClaimKey, oidcMemberRoleKey, oidcAdminRoleKey, oidcProvisionKey,
-		oidcRoleMapKey, oidcGroupsClaimKey, oidcTeamMapKey, oidcAttrMapKey, oidcRevalidateKey)
+		oidcRoleMapKey, oidcGroupsClaimKey, oidcTeamMapKey, oidcAttrMapKey, oidcRevalidateKey,
+		oidcMachineSubjectsKey, oidcMachineRoleKey)
 	method := v[oidcAuthMethodKey]
 	if !oidcAuthMethods[method] {
 		method = oidcAuthBasic
@@ -142,6 +154,8 @@ func (s *State) OIDC() OIDCConfig {
 		TeamMap:           jsonMap(v[oidcTeamMapKey]),
 		AttrMap:           jsonMap(v[oidcAttrMapKey]),
 		RevalidateMinutes: revalidate,
+		MachineSubjects:   strings.Fields(v[oidcMachineSubjectsKey]),
+		MachineRole:       v[oidcMachineRoleKey],
 		Issuer:            v[oidcIssuerKey],
 		Name:              v[oidcNameKey],
 		AuthMethod:        method,
@@ -176,22 +190,24 @@ func (s *State) SetOIDC(c OIDCConfig) error {
 		return fmt.Errorf("revalidate at most every 5 minutes, to spare the provider")
 	}
 	return s.putSettings(map[string]string{
-		oidcRoleMapKey:      mapJSON(c.RoleMap),
-		oidcGroupsClaimKey:  strings.TrimSpace(c.GroupsClaim),
-		oidcTeamMapKey:      mapJSON(c.TeamMap),
-		oidcAttrMapKey:      mapJSON(c.AttrMap),
-		oidcRevalidateKey:   strconv.Itoa(c.RevalidateMinutes),
-		oidcScopesKey:       c.ExtraScopes,
-		oidcRolesClaimKey:   c.RolesClaim,
-		oidcMemberRoleKey:   "",
-		oidcAdminRoleKey:    "",
-		oidcProvisionKey:    boolSetting(c.Provision),
-		oidcIssuerKey:       c.Issuer,
-		oidcNameKey:         strings.TrimSpace(c.Name),
-		oidcAuthMethodKey:   c.AuthMethod,
-		oidcAuthorizeURLKey: c.AuthorizeURL,
-		oidcTokenURLKey:     c.TokenURL,
-		oidcUserInfoURLKey:  c.UserInfoURL,
+		oidcRoleMapKey:         mapJSON(c.RoleMap),
+		oidcGroupsClaimKey:     strings.TrimSpace(c.GroupsClaim),
+		oidcTeamMapKey:         mapJSON(c.TeamMap),
+		oidcAttrMapKey:         mapJSON(c.AttrMap),
+		oidcRevalidateKey:      strconv.Itoa(c.RevalidateMinutes),
+		oidcMachineSubjectsKey: strings.Join(c.MachineSubjects, "\n"),
+		oidcMachineRoleKey:     c.MachineRole,
+		oidcScopesKey:          c.ExtraScopes,
+		oidcRolesClaimKey:      c.RolesClaim,
+		oidcMemberRoleKey:      "",
+		oidcAdminRoleKey:       "",
+		oidcProvisionKey:       boolSetting(c.Provision),
+		oidcIssuerKey:          c.Issuer,
+		oidcNameKey:            strings.TrimSpace(c.Name),
+		oidcAuthMethodKey:      c.AuthMethod,
+		oidcAuthorizeURLKey:    c.AuthorizeURL,
+		oidcTokenURLKey:        c.TokenURL,
+		oidcUserInfoURLKey:     c.UserInfoURL,
 	})
 }
 

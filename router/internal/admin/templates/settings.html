@@ -204,6 +204,20 @@
             <label><input type="checkbox" name="provision" {{if $p.OIDCProvision}}checked{{end}}> Create an account on first sign-in</label>
             <p class="field-desc">Requires a roles claim. Accounts created this way are managed by {{$p.Name}}: their role follows it on every sign-in, and they can sign in no other way. Accounts made here and linked keep the role set here. Resetting a managed account's password hands it back to this router.</p>
           </div>
+          <div class="form-group mb-3">
+            <label>Machine accounts allowed to sign in with a token <span class="muted">(one subject per line; empty = none)</span></label>
+            <textarea name="machine_subjects" rows="2" class="code-input" placeholder="312345678901234567" spellcheck="false">{{$p.OIDCMachineSubjects}}</textarea>
+            <p class="field-desc">Lets a service account at the provider get a portal session by posting its access token to <code>/portal/api/token-login</code>. Only the subjects listed here may. They are stored with the issuer in front.</p>
+            {{if $p.OIDCUnscoped}}<p class="field-desc"><strong>Review these accounts:</strong> {{range $j, $n := $p.OIDCUnscoped}}{{if $j}}, {{end}}<code>{{$n}}</code>{{end}}. An earlier release created them through token sign-in, as admins. They can no longer sign in unless their subject is listed above, but API keys and client tokens they made still work. Disable any you do not recognise under Users.</p>{{end}}
+          </div>
+          <div class="form-group mb-3">
+            <label>Role for machine accounts</label>
+            <select name="machine_role">
+              <option value="">None; use the roles claim only</option>
+              {{range $.Roles}}{{if not .TeamRole}}{{if or (ne .ID "owner") $.Can.owner_manage}}<option value="{{.ID}}" {{if eq .ID $p.OIDCMachineRole}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}{{end}}
+            </select>
+            <p class="field-desc">Used when the roles claim grants the account no mapped role.</p>
+          </div>
           {{end}}
           <div class="form-group mb-4">
             <label><input type="checkbox" name="enabled" {{if $p.Enabled}}checked{{end}}> Offer {{$p.Name}} sign-in on the login page</label>

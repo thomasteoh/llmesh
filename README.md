@@ -237,6 +237,15 @@ For Zitadel: create roles such as `llmesh-user` and `llmesh-admin` in the projec
 
 The **role mapping** (`provider-role=llmesh-role`, one per line) can grant any llmesh role the admin saving it could grant directly, custom roles included. The member and admin role fields of earlier releases are folded into it; a **groups claim** with a **team mapping** (`group=team-id`) puts managed accounts in the mapped teams and takes them out when the group goes; an **attribute mapping** (`claim=attribute`) copies claims such as `department` into the attributes policies read. With **Revalidate every N minutes** set, llmesh re-checks managed accounts with the provider using a refresh token and disables any the provider has deactivated or stripped of every mapped role — which ends their sessions and stops their API keys and clients at once. An account disabled this way is restored when the provider lets it sign in again; one an admin disabled is not.
 
+**Machine accounts.** A service account at the provider (a Zitadel service user, for example) can sign in without a browser by posting its access token to `POST /portal/api/token-login` as `Authorization: Bearer <token>`. The reply sets the session cookie and returns the `csrf_token` that portal form posts need. This is off by default:
+
+- OpenID Connect sign-in must be on, and the account's subject must be listed under *Machine accounts allowed to sign in with a token*. An empty list refuses everyone. A subject is stored with its issuer in front (`https://your-instance.zitadel.cloud#312345678901234567`), so entries stop matching if you change the issuer.
+- The account's role comes from the roles claim if it grants a mapped role, otherwise from *Role for machine accounts*. With neither, the sign-in is refused. For Zitadel to send roles for a service user, request the scope `urn:zitadel:iam:org:projects:roles` (with `urn:zitadel:iam:org:project:id:<project-id>:aud`) when getting the token.
+- The first sign-in creates a managed account; *Create an account on first sign-in* is not needed. A disabled account is refused.
+- A refused attempt is recorded in the audit log with the full subject, which is what to paste into the list.
+
+The provider's userinfo endpoint says whose token it is but not which application it was issued to, so llmesh cannot check a token's audience. A listed subject can sign in with any access token the provider issued to it; list accounts used only by machines, not people.
+
 An address is only a sign-in identity once its owner has followed a link sent to it, so claiming someone else's gets you nothing. Sign-in links last 15 minutes, work once, and are invalidated by requesting another or by changing the address. Requesting one tells you nothing about whether the address has an account here.
 
 OAuth client secrets and the SMTP password are stored in the state database in plaintext. None is ever rendered back into the portal — each form shows only whether a secret is stored, and leaving its field blank keeps it. Protect the database file accordingly.
@@ -604,6 +613,7 @@ Replace `[HOST]` and `[PORT]` with your router's address (port default: `53002`)
 | `GET /metrics` | Prometheus metrics, including inference speed percentiles (no auth) |
 | `GET /` | Redirects to the portal |
 | `GET /portal` | Portal: sign-in, then the admin dashboard |
+| `POST /portal/api/token-login` | Portal session for an allowlisted machine account (off by default; needs a provider access token) |
 
 All `/v1/*` endpoints require `Authorization: Bearer <api-key>`.
 

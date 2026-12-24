@@ -592,6 +592,11 @@ type OAuthProviderSettings struct {
 	OIDCTeamMap    string
 	OIDCAttrMap    string
 	OIDCRevalidate int
+	// Token sign-in: the allowed subjects one per line, the role they get,
+	// and accounts left by releases that did not scope them to an issuer.
+	OIDCMachineSubjects string
+	OIDCMachineRole     string
+	OIDCUnscoped        []string
 
 	// The viewing user's own link.
 	Linked bool
@@ -1461,6 +1466,9 @@ func (a *Admin) authSettings(r *http.Request, u User) AuthSettings {
 			ps.OIDCTeamMap = attrLines(oc.TeamMap)
 			ps.OIDCAttrMap = attrLines(oc.AttrMap)
 			ps.OIDCRevalidate = oc.RevalidateMinutes
+			ps.OIDCMachineSubjects = strings.Join(oc.MachineSubjects, "\n")
+			ps.OIDCMachineRole = oc.MachineRole
+			ps.OIDCUnscoped = a.state.unscopedOIDCAccounts()
 		}
 		providers = append(providers, ps)
 	}

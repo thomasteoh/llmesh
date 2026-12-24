@@ -43,6 +43,9 @@ func (c OIDCConfig) validateAccess() error {
 	if c.Provision && c.RolesClaim == "" {
 		return fmt.Errorf("creating accounts on first sign-in requires a roles claim and a role to require")
 	}
+	if len(c.MachineSubjects) > 0 && c.RolesClaim == "" && c.MachineRole == "" {
+		return fmt.Errorf("choose a role for machine accounts, or set a roles claim that grants them one")
+	}
 	return nil
 }
 
@@ -267,35 +270,7 @@ func (a *Admin) syncManagedAccess(u User, cfg OIDCConfig, roles []string, ident 
 	}
 	s := a.state
 	if cfg.accessPolicyOn() && len(roles) > 0 {
-		want := map[string]bool{}
-		for _, r := range roles {
-			if s.roleExists(r) {
-				want[r] = true
-			}
-		}
-		have := map[string]bool{}
-		for _, r := range a.globalRoles(u.Username) {
-			have[r] = true
-		}
-		for r := range want {
-			if !have[r] {
-				if err := s.Bind(RoleBinding{Principal: userPrincipal(u.Username), Role: r}); err == nil {
-					s.RecordAudit(u.Username, "role.bind.oidc", r, ip)
-				}
-			}
-		}
-		for r := range have {
-			// Owners are made by owners; the provider only ever adds roles
-			// it maps, never takes the owner role away.
-			if want[r] || r == authz.RoleOwner {
-				continue
-			}
-			if err := s.Unbind(RoleBinding{Principal: userPrincipal(u.Username), Role: r}); err != nil {
-				a.log.Warn("admin: kept a role despite the provider", "user", u.Username, "role", r, "reason", err)
-				continue
-			}
-			s.RecordAudit(u.Username, "role.unbind.oidc", r, ip)
-		}
+		a.syncManagedRoles(u.Username, roles, ip)
 	}
 	if in, managed := cfg.teamsFor(ident.Claims); len(managed) > 0 {
 		member := map[string]bool{}
@@ -331,6 +306,40 @@ func (a *Admin) syncManagedAccess(u User, cfg OIDCConfig, roles []string, ident 
 			}
 		}
 		_ = s.SetUserAttrs(u.Username, attrs)
+	}
+}
+
+// syncManagedRoles makes a managed account's router-wide roles exactly roles.
+func (a *Admin) syncManagedRoles(username string, roles []string, ip string) {
+	s := a.state
+	want := map[string]bool{}
+	for _, r := range roles {
+		if s.roleExists(r) {
+			want[r] = true
+		}
+	}
+	have := map[string]bool{}
+	for _, r := range a.globalRoles(username) {
+		have[r] = true
+	}
+	for r := range want {
+		if !have[r] {
+			if err := s.Bind(RoleBinding{Principal: userPrincipal(username), Role: r}); err == nil {
+				s.RecordAudit(username, "role.bind.oidc", r, ip)
+			}
+		}
+	}
+	for r := range have {
+		// Owners are made by owners; the provider only ever adds roles
+		// it maps, never takes the owner role away.
+		if want[r] || r == authz.RoleOwner {
+			continue
+		}
+		if err := s.Unbind(RoleBinding{Principal: userPrincipal(username), Role: r}); err != nil {
+			a.log.Warn("admin: kept a role despite the provider", "user", username, "role", r, "reason", err)
+			continue
+		}
+		s.RecordAudit(username, "role.unbind.oidc", r, ip)
 	}
 }
 
