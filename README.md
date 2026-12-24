@@ -90,7 +90,7 @@ Affinity is a soft preference: by default any client can serve any user's reques
 - To keep a client serving only its owner, set its sharing to **Private** on the **Clients** page.
 - To keep someone's requests on their own hardware, add a deny policy on `client.use` for clients they do not own.
 
-A request that no client may serve waits (and eventually times out) rather than spilling onto hardware it is kept off — that is the intended trade-off. The per-user send and receive isolation switches of earlier releases were converted to exactly these policies on upgrade.
+A request that no connected client may serve is refused with a 503 rather than spilling onto hardware it is kept off, and `/v1/models` lists only what the calling key can reach. If the client goes offline while the request is queued, the request waits for it until it times out. The per-user send and receive isolation switches of earlier releases were converted to exactly these policies on upgrade.
 
 Model aliases allow multiple clients serving different implementations of the same model to be addressed by a single logical name (e.g., `gpt-4o` → `unsloth/qwen3-30b` or `llama3.1:70b`).
 

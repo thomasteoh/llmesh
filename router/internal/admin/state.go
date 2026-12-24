@@ -1642,6 +1642,7 @@ func (s *State) DeleteAliasGroup(alias string) error {
 // RequestOptimization struct. It is the single source of truth for which
 // toggles exist, used by both the reader and the validating writer.
 var optKeys = map[string]func(*types.RequestOptimization) *bool{
+	"reqopt.coalesce":           func(o *types.RequestOptimization) *bool { return &o.Coalesce },
 	"reqopt.coalesce_normalize": func(o *types.RequestOptimization) *bool { return &o.CoalesceNormalize },
 	"reqopt.prefix_affinity":    func(o *types.RequestOptimization) *bool { return &o.PrefixAffinity },
 	"reqopt.clean_requests":     func(o *types.RequestOptimization) *bool { return &o.CleanRequests },

@@ -36,7 +36,7 @@ func TestDrainQueue_UnplaceableRequestDoesNotBlockTheClient(t *testing.T) {
 	}
 	head := types.InferenceRequest{ID: "head", Model: "m", Owner: "bob", EnqueuedAt: time.Now().Add(-time.Minute)}
 	cases := map[string]func(*types.ClientSummary, *types.InferenceRequest){
-		"context too small": func(_ *types.ClientSummary, r *types.InferenceRequest) { r.WordCount = 50000 },
+		"context too small": func(_ *types.ClientSummary, r *types.InferenceRequest) { r.ContextTokens = 50000 },
 		"missing modality":  func(_ *types.ClientSummary, r *types.InferenceRequest) { r.Modalities = []string{types.ModalityVision} },
 		"native only": func(_ *types.ClientSummary, r *types.InferenceRequest) {
 			r.Native = &types.NativeRequest{Format: types.NativeFormatAnthropic, Required: true}
@@ -70,7 +70,7 @@ func TestPlaceOn_FallsToATargetThatFits(t *testing.T) {
 	c := types.ClientSummary{Models: map[string]bool{"small": true, "large": true},
 		ModelContextSizes: map[string]int{"small": 4096, "large": 131072}}
 	aliases := map[string][]types.AliasTarget{"chat": {{Model: "small", Priority: 0}, {Model: "large", Priority: 1}}}
-	m, tier, ok := placeOn(&types.InferenceRequest{Model: "chat", WordCount: 20000}, c, aliases, func(string) bool { return true })
+	m, tier, ok := placeOn(&types.InferenceRequest{Model: "chat", ContextTokens: 20000}, c, aliases, func(string) bool { return true })
 	if !ok || m != "large" || tier != 1 {
 		t.Errorf("placed on (%q, %d, %v), want (large, 1, true)", m, tier, ok)
 	}
