@@ -283,6 +283,9 @@ func (r *UsageRecorder) pruneOld() {
 	if err := r.state.PruneUsageBefore(time.Now().Add(-usageRetention)); err != nil {
 		r.log.Warn("usage: prune failed", "error", err)
 	}
+	if err := r.state.PruneAuditBefore(time.Now().Add(-auditRetention)); err != nil {
+		r.log.Warn("audit: prune failed", "error", err)
+	}
 }
 
 // Flush writes all buffered deltas to the database.

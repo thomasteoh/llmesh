@@ -118,7 +118,7 @@ In short: an **API key (`sk-`)** lets someone ask llmesh for an answer; a **clie
 https://<your-router-host>/v1
 ```
 
-That host resolves in this order: an admin override set in the portal (**Settings → General → Public address**), then the `host` value from the router's `config.yaml`, then the address your browser used to reach the portal (auto-detected, honouring `X-Forwarded-Host` when the router runs behind a trusted proxy). Set it explicitly in the portal when the portal is reached over a different hostname than clients use. The portal shows the exact URL at the top of the **API Keys** page, and the WebSocket URL workers use (`wss://<host>/ws/client`) at the top of the **Clients** page. Everything else hangs off the base URL — `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/models`.
+That host resolves in this order: an admin override set in the portal (**Settings → General → Public address**), then the `host` value from the router's `config.yaml`, then the address your browser used to reach the portal (auto-detected, honouring `X-Forwarded-Host` when the router runs behind a trusted proxy). Set it explicitly in the portal when the portal is reached over a different hostname than clients use. The portal shows the exact URL at the top of the **API Keys** page, and the WebSocket URL workers use (`wss://<host>/ws/client`) at the top of the **Clients** page. (Links in email use only the first two.) Everything else hangs off the base URL — `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/models`.
 
 ```bash
 curl https://<your-router-host>/v1/chat/completions \
@@ -158,6 +158,8 @@ server:
 | `host` | No | auto-detected | Public hostname shown in the portal and written into generated client configs. Optional: when unset it is auto-detected from the request, and an admin can override it in the portal (Settings → General). |
 | `server.port` | No | `53002` | Port the router listens on |
 | `server.max_request_mb` | No | `8` | Max inbound request body size in MiB. Raise to accept multimodal requests (base64 images/audio); clamped to 15 so a body that clears ingress still fits the client WebSocket frame limit. |
+| `server.trust_proxy_headers` | No | `false` | Believe `X-Forwarded-For`, `-Proto` and `-Host`. Set only when a reverse proxy in front of the router sets them. |
+| `server.trusted_proxy_hops` | No | `1` | With `trust_proxy_headers`, how many proxies in a row add to `X-Forwarded-For`. The caller's address is that many entries from the right; anything further left was sent by the caller and is ignored. Set `2` for a CDN in front of nginx, for example, or every caller appears to be the CDN. |
 
 **Start**
 
@@ -165,7 +167,7 @@ server:
 docker compose up -d
 ```
 
-The state database (admin users, API keys, client tokens, aliases, sign-in settings, audit log) is an embedded SQLite file created automatically on first run. It is mounted as a volume and persists across container restarts. A legacy `state.json` from older releases is imported automatically on first startup.
+The state database (admin users, API keys, client tokens, aliases, sign-in settings, audit log) is an embedded SQLite file created automatically on first run. It is mounted as a volume and persists across container restarts. Audit log entries are kept for a year. The file is readable only by its owner (and its group, for a file an earlier release created). A legacy `state.json` from older releases is imported automatically on first startup.
 
 **First-run setup**
 
@@ -212,6 +214,10 @@ Username and password always works. Four alternatives can be added under **Setti
 | **Google** | An OAuth client ID and secret (Google Cloud console → APIs & Services → Credentials → OAuth client ID, type *Web application*). Same callback URL treatment. | Links their own Google account under **Settings → Account**, then signs in with **Continue with Google**. |
 | **OpenID Connect** | An issuer URL, display name, client ID and secret, and token authentication method for any OIDC provider (Zitadel, Keycloak, Authentik, Entra ID). The provider's endpoints are read from its discovery document when you save. Same callback URL treatment. | Links their own account under **Settings → Account**, then signs in with **Continue with** *display name*. |
 | **Email link** | An SMTP relay (host, port, transport security, From address, optional credentials), with a **Send test** button that reports the relay's own error. | Adds an address under **Settings → Account** and confirms it by following the link sent to it, then requests a sign-in link from the login page. |
+
+New passwords must be 8 to 72 characters; shorter ones set earlier keep working. After 15 failed password attempts on one account, further attempts are held to one a minute, except from an address where that account is already signed in. Sign-ins and failed attempts are recorded in the audit log.
+
+Email links always use the address set under **Settings → General → Public address**, or `host` in `config.yaml`. With neither set, no links are sent and the page says so.
 
 All four are ways to reach an existing account, and by default never a way to obtain one (OpenID Connect can be set to create accounts; see below). A provider account nobody has linked and an address nobody has verified are both refused, and neither creates a user — accounts are still made by an admin under **Settings → Users**. Each identity belongs to one account: a second claim on the same provider account or the same verified address is rejected. A user may link several providers; any of them then signs them in.
 
@@ -610,7 +616,7 @@ Replace `[HOST]` and `[PORT]` with your router's address (port default: `53002`)
 | `GET /v1/models` | List available models (OpenAI-compatible) |
 | `GET /v1/models/slots` | llmesh-specific: models the key can currently get a slot on, with available slot counts |
 | `GET /health` | Health check, with per-model activity and throughput (no auth) |
-| `GET /metrics` | Prometheus metrics, including inference speed percentiles (no auth) |
+| `GET /metrics` | Prometheus metrics, including inference speed percentiles; per model, never per user (no auth) |
 | `GET /` | Redirects to the portal |
 | `GET /portal` | Portal: sign-in, then the admin dashboard |
 | `POST /portal/api/token-login` | Portal session for an allowlisted machine account (off by default; needs a provider access token) |

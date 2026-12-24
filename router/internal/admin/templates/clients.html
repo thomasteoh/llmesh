@@ -220,8 +220,14 @@
   <code id="new-tok-val">{{.NewToken}}</code>
   <div class="new-key-actions">
     <button class="btn-secondary" data-copy-from="new-tok-val">Copy token</button>
-    <a class="btn-secondary" href="/portal/clients/config?token={{.NewToken}}" download="config.yaml">Download config.yaml</a>
-    <a class="btn-secondary" href="/portal/clients/shim-config?token={{.NewToken}}" download="shim-config.yaml">Download shim config</a>
+    <form method="POST" action="/portal/clients/config" data-no-enhance>
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}"><input type="hidden" name="token" value="{{.NewToken}}">
+      <button type="submit" class="btn-secondary">Download config.yaml</button>
+    </form>
+    <form method="POST" action="/portal/clients/shim-config" data-no-enhance>
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}"><input type="hidden" name="token" value="{{.NewToken}}">
+      <button type="submit" class="btn-secondary">Download shim config</button>
+    </form>
   </div>
 </div>
 {{end}}

@@ -72,7 +72,6 @@ type DashboardPage struct {
 	AliasChains   []AliasChainRow     // alias → ordered fallback chain (for the preference UI)
 	Clients       []ClientRow
 	StatsByModel  []StatRow
-	StatsByUser   []StatRow
 	QueueLen      int
 	QueueItems    []QueuedJobRow // filtered to the jobs the viewer may see
 	// CanManageAliases draws the alias controls; shared with the poll's
@@ -754,9 +753,11 @@ func (a *Admin) filterQueue(r *http.Request, items []types.InferenceRequest) []t
 
 // dashboardClientRows builds the Dashboard's client table. Shared by the page
 // and the poll that refreshes it, so the two cannot come to describe the same
-// fleet in different words.
-func (a *Admin) dashboardClientRows() []ClientRow {
+// fleet in different words. It lists the clients the user may view; the rest
+// still count towards what the fleet serves.
+func (a *Admin) dashboardClientRows(r *http.Request) []ClientRow {
 	tokens := a.state.ClientTokensFor("", true)
+	all := a.canDo(r, "fleet.view")
 	// One snapshot for the whole table. Read per token, the count, models and
 	// version each came from a separate lock, so a client disconnecting partway
 	// through a row produced one that called it connected and then showed
@@ -771,6 +772,12 @@ func (a *Admin) dashboardClientRows() []ClientRow {
 
 	for _, t := range tokens {
 		st := states[t.TokenHash]
+		if !all && !a.can(r, "client.view", ownedResource("client", t.TokenHash, t.Owner)) {
+			for _, m := range st.Models {
+				fleet[m] = true
+			}
+			continue
+		}
 		row := ClientRow{Name: t.Owner + "/" + t.Name}
 		row.Status, row.StatusClass, row.StatusLabel = clientStatusBadge(st.Connections, !st.LastSeen.IsZero())
 		var mods []string
@@ -836,7 +843,7 @@ func summariseModels(mine []string, fleet map[string]bool) (label, title string)
 
 func (a *Admin) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
-	clients := a.dashboardClientRows()
+	clients := a.dashboardClientRows(r)
 	activeModels := a.hub.ActiveModels()
 	sort.Strings(activeModels)
 	activeAliases := a.state.AliasMap()
@@ -852,8 +859,7 @@ func (a *Admin) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		ModelAliases:  modelAliases,
 		AliasChains:   aliasChainRows(a.state.AliasTargets(), activeModels),
 		Clients:       clients,
-		StatsByModel:  statsRows(a.stats, true),
-		StatsByUser:   statsRows(a.stats, false),
+		StatsByModel:  statsRows(a.stats),
 	}
 	data.CanManageAliases = a.canDo(r, "alias.manage")
 	if a.queue != nil {
@@ -1099,6 +1105,9 @@ func (a *Admin) handleClientTokenCreate(w http.ResponseWriter, r *http.Request) 
 		TokenPrefix: SecretPrefix(tokVal),
 		CreatedAt:   time.Now().UTC(),
 	}
+	if owner != u.Username {
+		t.CreatedBy = u.Username
+	}
 	if err := a.state.AddClientToken(t); err != nil {
 		a.renderClientTokens(w, r, u, "", err.Error())
 		return
@@ -1165,12 +1174,14 @@ func (a *Admin) handleClientTokenOwnerSlots(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	a.hub.SetClientOwnerSlots(tokenHash, model, slots)
+	a.state.RecordAudit(u.Username, "client_token.reserved_slots",
+		fmt.Sprintf("%s/%s %s=%d", t.Owner, t.Name, model, slots), a.clientIP(r))
 	redirectOrRefresh(w, r, "/portal/clients")
 }
 
 // handleClientTokenConfig serves a pre-filled config.yaml for the given token.
 func (a *Admin) handleClientTokenConfig(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := r.PostFormValue("token")
 	if token == "" {
 		http.Error(w, "token required", http.StatusBadRequest)
 		return
@@ -1192,7 +1203,7 @@ func (a *Admin) handleClientTokenConfig(w http.ResponseWriter, r *http.Request) 
 
 // handleShimConfig serves a pre-filled shim config.yaml for the given client token.
 func (a *Admin) handleShimConfig(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := r.PostFormValue("token")
 	if token == "" {
 		http.Error(w, "token required", http.StatusBadRequest)
 		return
@@ -1654,12 +1665,19 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", "Current password is incorrect.")
 		return
 	}
+	if err := checkNewPassword(newPw); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
+		return
+	}
 	hash, err := HashPassword(newPw)
 	if err != nil {
 		a.renderSettings(w, r, u, "", "Internal error.")
 		return
 	}
-	a.state.UpdateUser(u.Username, func(user *User) { user.PasswordHash = hash })
+	if err := a.state.UpdateUser(u.Username, func(user *User) { user.PasswordHash = hash }); err != nil {
+		a.renderSettings(w, r, u, "", "Password not changed: "+err.Error())
+		return
+	}
 	// Whoever knew the old password may hold a session; keep only this one.
 	keep := ""
 	if c, err := r.Cookie(sessionCookie); err == nil {
@@ -1684,6 +1702,10 @@ func (a *Admin) handleAddUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, exists := a.state.LookupUser(username); exists {
 		a.renderSettings(w, r, u, "", fmt.Sprintf("Username %q already exists.", username))
+		return
+	}
+	if err := checkNewPassword(password); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
 	hash, err := HashPassword(password)
@@ -1835,17 +1857,11 @@ func (a *Admin) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // statsRows converts stats.Stats rows to StatRow slices sorted by total tokens desc.
-// byModel=true returns per-model rows; false returns per-user rows.
-func statsRows(s *stats.Stats, byModel bool) []StatRow {
+func statsRows(s *stats.Stats) []StatRow {
 	if s == nil {
 		return nil
 	}
-	var rows []stats.Row
-	if byModel {
-		rows = s.ByModel()
-	} else {
-		rows = s.ByUser()
-	}
+	rows := s.ByModel()
 	out := make([]StatRow, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, StatRow{
@@ -1880,6 +1896,7 @@ func (a *Admin) handleAPIKeyPriority(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not update priority: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	a.auditKeyChange(r, "api_key.priority", keyHash, priority)
 	redirectOrRefresh(w, r, "/portal/api-keys")
 }
 
@@ -1909,7 +1926,13 @@ func (a *Admin) handleAPIKeyMaxConcurrent(w http.ResponseWriter, r *http.Request
 		http.Error(w, "could not update max_concurrent: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	a.auditKeyChange(r, "api_key.max_concurrent", keyHash, strconv.Itoa(limit))
 	redirectOrRefresh(w, r, "/portal/api-keys")
+}
+
+func (a *Admin) auditKeyChange(r *http.Request, action, keyHash, value string) {
+	k, _ := a.state.LookupAPIKeyByHash(keyHash)
+	a.state.RecordAudit(ctxGetUser(r).Username, action, k.Owner+"/"+k.Label+"="+value, a.clientIP(r))
 }
 
 // buildClientGroups groups ClientTokenRows by owner, sorted: live users first, then alpha.
@@ -1952,6 +1975,8 @@ func (a *Admin) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.hub.CancelRequest(reqID)
+		a.state.RecordAudit(ctxGetUser(r).Username, "job.cancel",
+			"owner="+rec.Req.Owner+" model="+rec.Req.Model+" request="+reqID, a.clientIP(r))
 	}
 	redirectOrRefresh(w, r, "/portal/clients")
 }

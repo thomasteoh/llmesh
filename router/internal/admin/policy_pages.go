@@ -128,7 +128,11 @@ func (a *Admin) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", "Policy is not valid JSON: "+err.Error())
 		return
 	}
-	if msg := a.policyRefused(r, p); msg != "" {
+	msg := a.policyRefused(r, p)
+	if msg == "" {
+		msg = a.storedPolicyRefused(r, p.ID)
+	}
+	if msg != "" {
 		a.renderSettings(w, r, u, "", msg)
 		return
 	}
@@ -357,6 +361,22 @@ func (a *Admin) replay(live, draft *authz.Engine, window time.Duration) *ReplayR
 // "" if they may. An allow policy grants its actions directly, so writing one
 // for an action you do not hold would hand yourself (or anyone) that action:
 // policy.manage would otherwise be every permission there is.
+// storedPolicyRefused returns why the signed-in user may not change, disable,
+// or delete the policy now stored under id. A deny that only an owner may
+// write is one that only an owner may lift.
+func (a *Admin) storedPolicyRefused(r *http.Request, id string) string {
+	ps, err := a.state.Policies()
+	if err != nil {
+		return "Could not read the current policies: " + err.Error()
+	}
+	for _, p := range ps {
+		if p.ID == id && p.Enabled && p.Effect == authz.Deny && a.policyRefused(r, p) != "" {
+			return "Only an owner can change policy " + id + ": it limits who can manage access."
+		}
+	}
+	return ""
+}
+
 func (a *Admin) policyRefused(r *http.Request, p authz.Policy) string {
 	if !p.Enabled {
 		return ""

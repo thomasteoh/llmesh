@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"llmesh/router/internal/authz"
 )
@@ -134,7 +135,7 @@ func (s *State) PairClient(reqOwner, clientOwner, tokenHash string) authz.Client
 	}
 	client := ownedResource("client", tokenHash, clientOwner)
 	client.Sharing = s.ClientSharing(tokenHash)
-	return e.PairClient(s.requesterSubject(reqOwner), client, authz.Context{})
+	return e.PairClient(s.requesterSubject(reqOwner), client, authz.Context{Time: time.Now()})
 }
 
 // pairingCacheHolder is embedded in State.

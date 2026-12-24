@@ -17,6 +17,11 @@ type Config struct {
 		// reverse proxy that sets them — otherwise a client can spoof its IP and
 		// bypass per-IP rate limiting. Default: false.
 		TrustProxyHeaders bool `yaml:"trust_proxy_headers"`
+		// TrustedProxyHops is how many proxies in front of the router add to
+		// X-Forwarded-For. The client address is that many entries from the
+		// right; entries further left are whatever the client sent. Used only
+		// with TrustProxyHeaders. Default: 1.
+		TrustedProxyHops int `yaml:"trusted_proxy_hops"`
 		// MaxRequestMB caps the inbound API request body size, in mebibytes.
 		// Raise it to accept multimodal requests (base64 images/audio), which
 		// easily exceed a text-only budget. Default: 8. Clamped to 15 so a body
@@ -84,6 +89,15 @@ type Timeouts struct {
 	KeepAlive     time.Duration
 	Lease         time.Duration
 	QueueMaxDepth int
+}
+
+// ProxyHops is how many trusted proxies set X-Forwarded-For: 0 when proxy
+// headers are not trusted.
+func (c *Config) ProxyHops() int {
+	if !c.Server.TrustProxyHeaders {
+		return 0
+	}
+	return max(c.Server.TrustedProxyHops, 1)
 }
 
 // MaxRequestBytes returns the resolved inbound request body limit in bytes,

@@ -216,7 +216,6 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 				{Name: "alice/mini", StatusClass: "offline", StatusLabel: "○ offline", LastSeen: "3m ago"},
 			},
 			StatsByModel: []StatRow{{Name: "llama3", Requests: 40, PromptTokens: 100, CompletionTokens: 200}},
-			StatsByUser:  []StatRow{{Name: "alice", Requests: 40, PromptTokens: 100, CompletionTokens: 200}},
 			QueueLen:     1,
 			QueueItems: []QueuedJobRow{{
 				ID: "q-1", Model: "llama3", Owner: "alice", APIKeyLabel: "prod",

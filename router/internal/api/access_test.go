@@ -81,7 +81,7 @@ func TestModelAccessAtAdmission(t *testing.T) {
 	if access.gotIP != "10.1.1.1" {
 		t.Errorf("policy IP %q: an untrusted X-Forwarded-For was believed", access.gotIP)
 	}
-	h.TrustProxy = true
+	h.ProxyHops = 1
 	send("gpt-4o")
 	if access.gotIP != "6.6.6.6" {
 		t.Errorf("policy IP %q with a trusted proxy", access.gotIP)
