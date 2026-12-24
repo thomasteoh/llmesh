@@ -28,6 +28,14 @@ func (s *State) SetOIDCRefreshToken(username, token string) error {
 	return err
 }
 
+// rotateOIDCRefreshToken replaces old with the token the provider issued in
+// exchange for it. It does nothing if the stored token is no longer old: a
+// sign-in or a disabled account since then takes precedence.
+func (s *State) rotateOIDCRefreshToken(username, old, token string) error {
+	_, err := s.db.Exec(`UPDATE users SET oidc_refresh = ? WHERE username = ? AND oidc_refresh = ?`, token, username, old)
+	return err
+}
+
 // oidcRefreshToken returns a user's stored refresh token.
 func (s *State) oidcRefreshToken(username string) string {
 	var t string
@@ -45,19 +53,18 @@ func (s *State) DisabledBy(username string) string {
 
 // SetDisabledBy disables or enables an account and records by what.
 func (s *State) SetDisabledBy(username string, disabled bool, by string) error {
-	if err := s.UpdateUser(username, func(u *User) { u.Disabled = disabled }); err != nil {
-		return err
-	}
 	if !disabled {
 		by = ""
 	}
-	_, err := s.db.Exec(`UPDATE users SET disabled_by = ? WHERE username = ?`, by, username)
+	if err := s.updateUser(username, &by, func(u *User) { u.Disabled = disabled }); err != nil {
+		return err
+	}
 	if disabled {
 		// A disabled account keeps no refresh token: re-enabling it takes a
 		// fresh sign-in, which issues a new one.
-		_ = s.SetOIDCRefreshToken(username, "")
+		return s.SetOIDCRefreshToken(username, "")
 	}
-	return err
+	return nil
 }
 
 // managedWithRefresh lists enabled provider-managed accounts that hold a
@@ -90,13 +97,14 @@ type errProviderRefused struct{ reason string }
 
 func (e errProviderRefused) Error() string { return "provider refused: " + e.reason }
 
-// refreshOIDC trades a refresh token for fresh tokens and the identity behind
-// them.
-func (a *Admin) refreshOIDC(ctx context.Context, refresh string) (oauthIdentity, error) {
+// refreshOIDC trades a user's refresh token for fresh tokens and the identity
+// behind them.
+func (a *Admin) refreshOIDC(ctx context.Context, username string) (oauthIdentity, error) {
 	p, cfg, ready := a.providerReady(providerOIDC)
 	if !ready {
 		return oauthIdentity{}, fmt.Errorf("OIDC sign-in is not configured")
 	}
+	refresh := a.state.oidcRefreshToken(username)
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}
 	if !p.basicAuth {
 		form.Set("client_id", cfg.ClientID)
@@ -135,12 +143,15 @@ func (a *Admin) refreshOIDC(ctx context.Context, refresh string) (oauthIdentity,
 		}
 		return oauthIdentity{}, fmt.Errorf("token endpoint returned %d", status)
 	}
-	ident, err := a.fetchOAuthIdentity(ctx, p, tok.AccessToken)
-	if err != nil {
-		return oauthIdentity{}, err
+	// A provider that rotates refresh tokens has already retired the one just
+	// spent, so its replacement is stored before anything else can fail.
+	// Losing it would read as invalid_grant next time and disable the account.
+	if tok.RefreshToken != "" {
+		if err := a.state.rotateOIDCRefreshToken(username, refresh, tok.RefreshToken); err != nil {
+			a.log.Error("admin: storing refresh token", "user", username, "error", err)
+		}
 	}
-	ident.RefreshToken = tok.RefreshToken
-	return ident, nil
+	return a.fetchOAuthIdentity(ctx, p, tok.AccessToken)
 }
 
 // revalidateOIDC re-checks every managed account with a refresh token once.
@@ -184,16 +195,13 @@ func (a *Admin) revalidateOIDC(ctx context.Context) {
 		}
 		roles, _ := cfg.rolesFor(o.ident.Claims)
 		a.syncManagedAccess(o.u, cfg, roles, o.ident, "")
-		if o.ident.RefreshToken != "" {
-			_ = a.state.SetOIDCRefreshToken(o.u.Username, o.ident.RefreshToken)
-		}
 	}
 }
 
 // revalidateOne asks the provider about one account. ok is false when no
 // answer was obtained; refused is non-empty when the provider said no.
 func (a *Admin) revalidateOne(ctx context.Context, cfg OIDCConfig, u User) (ident oauthIdentity, refused string, ok bool) {
-	ident, err := a.refreshOIDC(ctx, a.state.oidcRefreshToken(u.Username))
+	ident, err := a.refreshOIDC(ctx, u.Username)
 	var r errProviderRefused
 	switch {
 	case err == nil && ident.ID != u.OIDCSubject:

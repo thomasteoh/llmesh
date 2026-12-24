@@ -1949,10 +1949,18 @@ func (a *Admin) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Admin) handleQueueCancel(w http.ResponseWriter, r *http.Request) {
-	// requireAdmin middleware already enforces admin-only.
-	reqID := r.FormValue("request_id")
+	// The route requires queue.cancel.
 	if a.queue != nil {
-		a.queue.PopByID(reqID)
+		// nil means it was dispatched, finished, or cancelled already.
+		if req := a.queue.PopByID(r.FormValue("request_id")); req != nil {
+			// Its caller is still waiting, and identical requests may have
+			// joined it; end them now rather than at the first-token timeout.
+			if a.failRequest != nil {
+				a.failRequest(req.ID, "request cancelled by an administrator")
+			}
+			a.state.RecordAudit(ctxGetUser(r).Username, "queue.cancel",
+				"owner="+req.Owner+" model="+req.Model+" request="+req.ID, a.clientIP(r))
+		}
 	}
 	redirectOrRefresh(w, r, "/portal/")
 }

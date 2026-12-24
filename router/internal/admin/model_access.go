@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -31,7 +32,10 @@ func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []str
 	if len(k.Scope.Endpoints) > 0 && endpoint != "" && !containsString(k.Scope.Endpoints, endpoint) {
 		return nil, "this API key may not use " + endpoint
 	}
-	subj := s.keySubject(k.Owner)
+	subj, err := s.keySubject(k.Owner)
+	if err != nil {
+		return nil, "access could not be checked; try again"
+	}
 	e := s.Authz()
 	if e == nil {
 		return nil, "access policies are not loaded"
@@ -74,25 +78,31 @@ func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []str
 	return allowed, reason
 }
 
-// keySubject builds the subject a key acts as.
-func (s *State) keySubject(owner string) authz.Subject {
+// keySubject builds the subject a key acts as. When the owner cannot be read
+// it returns the error and a subject with no roles, and the answer must not
+// be kept.
+func (s *State) keySubject(owner string) (authz.Subject, error) {
 	if t, ok := strings.CutPrefix(owner, "team:"); ok {
 		if subj, err := s.SubjectForTeam(t); err == nil {
-			return subj
+			return subj, nil
+		} else if !errors.Is(err, errNotFound) {
+			return authz.Subject{ID: owner, Kind: authz.KindTeam}, err
 		}
-		return authz.Subject{ID: owner, Kind: authz.KindTeam}
+		return authz.Subject{ID: owner, Kind: authz.KindTeam}, nil
 	}
 	if subj, err := s.SubjectFor(owner); err == nil {
-		return subj
+		return subj, nil
+	} else if !errors.Is(err, errNotFound) {
+		return authz.Subject{ID: ownerPrincipal(owner), Kind: authz.KindUser}, err
 	}
 	// Only a bare name — a key from before accounts existed — keeps member
 	// rights. A prefix other than team: names no principal here (such as
 	// the upstream: owners of the removed router federation) and gets none.
 	if strings.Contains(owner, ":") {
-		return authz.Subject{ID: owner, Kind: authz.KindUser}
+		return authz.Subject{ID: owner, Kind: authz.KindUser}, nil
 	}
 	return authz.Subject{ID: ownerPrincipal(owner), Kind: authz.KindUser,
-		Bindings: []authz.Binding{{Role: authz.RoleMember}}}
+		Bindings: []authz.Binding{{Role: authz.RoleMember}}}, nil
 }
 
 func containsString(list []string, s string) bool {

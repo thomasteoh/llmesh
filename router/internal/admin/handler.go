@@ -47,6 +47,9 @@ type Admin struct {
 	// authTokens holds outstanding email sign-in and address-verification links.
 	authTokens *authTokenStore
 
+	// failRequest ends a request that is still waiting, telling its caller why.
+	failRequest func(requestID, reason string)
+
 	// oauthOverrides replaces a provider's endpoints, and httpClient the client
 	// used to reach them. Both are empty/nil in production, where the real
 	// endpoints and a default client apply; tests point them at an httptest
@@ -58,6 +61,10 @@ type Admin struct {
 // SetTrustProxy configures whether proxy headers (X-Forwarded-For/Proto) are
 // honoured. Enable only when the router is behind a trusted reverse proxy.
 func (a *Admin) SetTrustProxy(v bool) { a.trustProxy = v }
+
+// SetRequestFailer wires how a request cancelled in the portal is reported to
+// its waiting caller.
+func (a *Admin) SetRequestFailer(fn func(requestID, reason string)) { a.failRequest = fn }
 
 // defaultConfiguredHost mirrors the fallback assigned in router/config.go when
 // no host is set in the config file. When a.host still equals this sentinel the

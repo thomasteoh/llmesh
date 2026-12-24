@@ -225,14 +225,8 @@ func (a *Admin) handleLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// Look up username BEFORE deleting the session.
-	var username string
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		username, _ = a.sessions.lookup(c.Value)
 		a.sessions.delete(c.Value)
-	}
-	if username != "" {
-		a.state.UpdateUser(username, func(user *User) { user.CSRFToken = "" })
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/portal", MaxAge: -1})
 	http.Redirect(w, r, "/portal/login", http.StatusFound)

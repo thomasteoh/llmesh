@@ -105,6 +105,9 @@ func main() {
 		os.Exit(1)
 	}
 	adminHandler.SetTrustProxy(cfg.Server.TrustProxyHeaders)
+	adminHandler.SetRequestFailer(func(id, reason string) {
+		store.Send(api.WorkerErrorChunk(types.ErrorMsg{RequestID: id, Message: reason, Final: true}))
+	})
 
 	sched := scheduler.New(q, h, adminHandler.State(), logring.NewLogger(sink, "scheduler", slog.LevelInfo))
 	sched.SetOptProvider(adminHandler.State())
