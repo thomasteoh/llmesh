@@ -96,7 +96,7 @@ Model aliases allow multiple clients serving different implementations of the sa
 
 To send a request to one particular client, ask for `model@owner/client`, for example `qwen3@thomas/gpu-box`, where `client` is the name of its client token. The owner can be left out when the client is your own or no other client you can use has that name. This works with aliases and `any` as well. The request goes to that client or nowhere: it waits if the client is busy, gets a `503` if the client is offline, and retries stay on it. Sharing rules, reserved slots and model access apply as usual. These names are not listed by `/v1/models`.
 
-An alias pointing at several *different* models is also a **fallback chain**. Each target carries a preference tier, ordered from the Dashboard under "Alias fallback order": a request goes to the most-preferred tier that has a free slot at that moment, and spills to the next while the one above is busy or has no worker online. That is how local hardware overflows to a paid API only under load. Targets sharing a tier are load-spread rather than ordered — the behaviour every alias had before tiers existed, and new targets land in tier 0, so upgrading changes no routing decision. Retries re-resolve the alias, so a failing model cannot trap a request on itself.
+An alias pointing at several *different* models is also a **fallback chain**. Each target carries a preference tier, ordered from the Dashboard under **Aliases**: a request goes to the most-preferred tier that has a free slot at that moment, and spills to the next while the one above is busy or has no worker online. That is how local hardware overflows to a paid API only under load. Targets sharing a tier are load-spread rather than ordered — the behaviour every alias had before tiers existed, and new targets land in tier 0, so upgrading changes no routing decision. Retries re-resolve the alias, so a failing model cannot trap a request on itself.
 
 ---
 
@@ -120,7 +120,7 @@ In short: an **API key (`sk-`)** lets someone ask llmesh for an answer; a **clie
 https://<your-router-host>/v1
 ```
 
-That host resolves in this order: an admin override set in the portal (**Settings → General → Public address**), then the `host` value from the router's `config.yaml`, then the address your browser used to reach the portal (auto-detected, honouring `X-Forwarded-Host` when the router runs behind a trusted proxy). Set it explicitly in the portal when the portal is reached over a different hostname than clients use. The portal shows the exact URL at the top of the **API Keys** page, and the WebSocket URL workers use (`wss://<host>/ws/client`) at the top of the **Clients** page. (Links in email use only the first two.) Everything else hangs off the base URL — `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/models`.
+That host resolves in this order: an admin override set in the portal (**Settings → General → Public address**), then the `host` value from the router's `config.yaml`, then the address your browser used to reach the portal (auto-detected, honouring `X-Forwarded-Host` when the router runs behind a trusted proxy). Set it explicitly in the portal when the portal is reached over a different hostname than clients use. The portal shows the exact URL at the top of the **API Keys** page, and the WebSocket URL workers use (`wss://<host>/ws/client`) under **Add a client** on the **Clients** page. (Links in email use only the first two.) Everything else hangs off the base URL — `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/models`.
 
 ```bash
 curl https://<your-router-host>/v1/chat/completions \
@@ -414,7 +414,7 @@ Where the numbers come from, in order of preference:
 
 The portal marks a figure as approximate when some of its samples came from the second path.
 
-**In the portal.** The **Dashboard** carries a summary row (generation speed, prompt eval speed, average TTFT, average queue wait) and adds *Gen tok/s*, *Prompt tok/s*, and *TTFT* to the chart's metric selector, grouped by model, user, or key over 24h/7d/30d/90d. The **Clients** page breaks the last 24 hours down per machine and per model on that machine, which is how you spot a box that has thermally throttled or loaded the wrong quantisation. Members see only their own requests; admins see everything.
+**In the portal.** The **Dashboard** carries a summary row (generation speed, prompt eval speed, average TTFT, average queue wait) and adds *Generation speed*, *Prompt speed*, and *First token* to the chart's metric selector, grouped by model, user, or key over 24h/7d/30d/90d. The **Clients** page breaks the last 24 hours down per machine and per model on that machine, which is how you spot a box that has thermally throttled or loaded the wrong quantisation. Members see only their own requests; admins see everything.
 
 Speeds are aggregated as total tokens ÷ total time rather than as a mean of per-request rates, so a three-token reply cannot weigh as heavily as a 4k-token one.
 
