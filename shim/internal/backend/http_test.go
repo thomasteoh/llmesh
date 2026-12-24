@@ -110,12 +110,3 @@ func TestReadAnthropicStream_PrematureEOFIsError(t *testing.T) {
 		t.Fatal("expected error on stream ending before message_stop")
 	}
 }
-
-func TestJoinURL_NoDoubleV1(t *testing.T) {
-	if got := joinURL("https://api.openai.com/v1", "/v1/chat/completions"); got != "https://api.openai.com/v1/chat/completions" {
-		t.Errorf("joinURL doubled /v1: %s", got)
-	}
-	if got := joinURL("https://api.openai.com", "/v1/chat/completions"); got != "https://api.openai.com/v1/chat/completions" {
-		t.Errorf("joinURL: %s", got)
-	}
-}

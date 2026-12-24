@@ -9,6 +9,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"time"
 
 	"llmesh/pkg/types"
 	"llmesh/pkg/wsclient"
@@ -37,6 +38,11 @@ func New(cfg *shimPkg.Config, version string, st *stats.Stats) *Conn {
 // Run connects to the router and reconnects on disconnect. Blocks until ctx is cancelled.
 func (c *Conn) Run(ctx context.Context) {
 	c.inner.Run(ctx)
+}
+
+// SetDrain makes shutdown let jobs in flight finish; see wsclient.Conn.SetDrain.
+func (c *Conn) SetDrain(timeout time.Duration, force <-chan struct{}) {
+	c.inner.SetDrain(timeout, force)
 }
 
 // shimModelProvider reads model names and context sizes directly from config.
@@ -96,5 +102,11 @@ func specFromBackend(bc *shimPkg.BackendConfig) *backend.Spec {
 		AuthValue:  bc.AuthValue,
 		Command:    bc.Command,
 		Native:     bc.Native,
+
+		Timeout:          bc.Timeout,
+		IdleTimeout:      bc.IdleTimeout,
+		MaxTokensField:   bc.MaxTokensField,
+		ExtraParams:      bc.ExtraParams,
+		DefaultMaxTokens: bc.DefaultMaxTokens,
 	}
 }

@@ -9,20 +9,21 @@ import (
 	"testing"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
 func TestInferUsageToUsageInfo(t *testing.T) {
 	// A nil backend usage passes straight through as nil.
-	if (*inferUsage)(nil).toUsageInfo() != nil {
-		t.Error("nil inferUsage should map to nil UsageInfo")
+	if (*upstream.OpenAIUsage)(nil).Info() != nil {
+		t.Error("nil OpenAIUsage should map to nil UsageInfo")
 	}
 
 	// prompt_tokens_details.cached_tokens is carried onto CacheReadTokens.
-	var u inferUsage
+	var u upstream.OpenAIUsage
 	if err := json.Unmarshal([]byte(`{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":80}}`), &u); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	got := u.toUsageInfo()
+	got := u.Info()
 	if got.PromptTokens != 100 || got.CompletionTokens != 20 || got.TotalTokens != 120 {
 		t.Errorf("base token counts wrong: %+v", got)
 	}
@@ -31,11 +32,11 @@ func TestInferUsageToUsageInfo(t *testing.T) {
 	}
 
 	// A backend that reports no cache details leaves CacheReadTokens zero.
-	var noCache inferUsage
+	var noCache upstream.OpenAIUsage
 	if err := json.Unmarshal([]byte(`{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}`), &noCache); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if noCache.toUsageInfo().CacheReadTokens != 0 {
+	if noCache.Info().CacheReadTokens != 0 {
 		t.Error("CacheReadTokens should be 0 when backend reports no cache details")
 	}
 }

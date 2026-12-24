@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"llmesh/pkg/types"
 	"llmesh/pkg/upstream"
@@ -19,113 +19,91 @@ var httpClient = &http.Client{Timeout: 0} // timeouts are handled by context
 
 // ─── HTTP executor ────────────────────────────────────────────────────────────
 
-func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) (BatchResult, error) {
+// send posts req to spec's upstream and returns its answer, having turned an
+// error status into an error. native reports whether the caller's own body
+// was sent.
+func send(ctx context.Context, spec *Spec, req *types.InferenceRequest, stream bool) (resp *http.Response, native bool, err error) {
 	if err := validateURL(spec.URL); err != nil {
-		return BatchResult{}, err
+		return nil, false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
-	defer cancel()
-
+	native = sendsNative(spec, req)
 	var body []byte
-	var endpoint string
-	var err error
-
-	native := sendsNative(spec, req)
-	switch spec.Format {
-	case "anthropic":
-		body, err = anthropicRequestBody(spec, req, false)
-		endpoint = joinURL(spec.URL, "/v1/messages")
-	default: // "openai"
-		body, err = buildOpenAIBody(req, false)
-		endpoint = joinURL(spec.URL, "/v1/chat/completions")
+	var path string
+	if spec.Format == "anthropic" {
+		path = "/v1/messages"
+		body, err = anthropicRequestBody(spec, req, stream)
+	} else {
+		path = "/v1/chat/completions"
+		body, err = buildOpenAIBody(spec, req, stream)
 	}
 	if err != nil {
-		return BatchResult{}, fmt.Errorf("build request: %w", err)
+		return nil, false, fmt.Errorf("build request: %w", err)
 	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream.JoinURL(spec.URL, path), bytes.NewReader(body))
 	if err != nil {
-		return BatchResult{}, fmt.Errorf("create request: %w", err)
+		return nil, false, fmt.Errorf("create request: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if stream {
+		httpReq.Header.Set("Accept", "text/event-stream")
+	}
 	applyAuth(httpReq, spec)
 	setBeta(httpReq, req, native)
 
-	resp, err := httpClient.Do(httpReq)
+	resp, err = httpClient.Do(httpReq)
 	if err != nil {
-		return BatchResult{}, fmt.Errorf("upstream request: %w", err)
+		return nil, false, fmt.Errorf("upstream request: %w", err)
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		return nil, false, upstream.ReadError(serverName, resp)
+	}
+	return resp, native, nil
+}
+
+// serverName is what errors call the server behind the shim.
+const serverName = "upstream"
+
+func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) (BatchResult, error) {
+	lim := newLimit(ctx, spec, false)
+	defer lim.cancel()
+
+	resp, native, err := send(lim, spec, req, false)
+	if err != nil {
+		return BatchResult{}, lim.explain(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return BatchResult{}, upstream.ReadError("upstream", resp)
-	}
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxBatchOutput))
+	out, err := io.ReadAll(io.LimitReader(resp.Body, maxBatchOutput+1))
 	if err != nil {
-		return BatchResult{}, fmt.Errorf("read upstream response: %w", err)
+		return BatchResult{}, lim.explain(fmt.Errorf("read upstream response: %w", err))
 	}
-
-	switch spec.Format {
-	case "anthropic":
+	if len(out) > maxBatchOutput {
+		return BatchResult{}, fmt.Errorf("upstream response is over %d MiB", maxBatchOutput>>20)
+	}
+	if spec.Format == "anthropic" {
 		res, err := parseAnthropicBatch(out)
 		if err == nil && native {
 			res.Native = out
 		}
 		return res, err
-	default:
-		return parseOpenAIBatch(out)
 	}
+	return parseOpenAIBatch(out)
 }
 
 func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest, fn ChunkFunc) error {
-	if err := validateURL(spec.URL); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, streamTimeout)
-	defer cancel()
+	lim := newLimit(ctx, spec, true)
+	defer lim.cancel()
 
-	var body []byte
-	var endpoint string
-	var err error
-
-	native := sendsNative(spec, req)
-	switch spec.Format {
-	case "anthropic":
-		body, err = anthropicRequestBody(spec, req, true)
-		endpoint = joinURL(spec.URL, "/v1/messages")
-	default:
-		body, err = buildOpenAIBody(req, true)
-		endpoint = joinURL(spec.URL, "/v1/chat/completions")
-	}
+	resp, native, err := send(lim, spec, req, true)
 	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	applyAuth(httpReq, spec)
-	setBeta(httpReq, req, native)
-
-	resp, err := httpClient.Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("upstream request: %w", err)
+		return lim.explain(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return upstream.ReadError("upstream", resp)
+	body := lim.reader(resp.Body)
+	if spec.Format == "anthropic" {
+		return lim.explain(readAnthropicStream(body, native, fn))
 	}
-
-	switch spec.Format {
-	case "anthropic":
-		return readAnthropicStream(resp.Body, native, fn)
-	default:
-		return readOpenAIStream(resp.Body, fn)
-	}
+	return lim.explain(readOpenAIStream(body, fn))
 }
 
 // ─── Request builders ─────────────────────────────────────────────────────────
@@ -139,7 +117,50 @@ type openAIMessage struct {
 	Name       string          `json:"name,omitempty"`
 }
 
-func buildOpenAIBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
+// openAIParams are the settings the router passes on that OpenAI's own API
+// has. The rest are llama.cpp's and similar servers', and OpenAI refuses a
+// request that has any of them.
+var openAIParams = map[string]bool{
+	"response_format":     true,
+	"seed":                true,
+	"frequency_penalty":   true,
+	"presence_penalty":    true,
+	"logit_bias":          true,
+	"reasoning_effort":    true,
+	"parallel_tool_calls": true,
+}
+
+// isOpenAI reports whether the upstream is OpenAI's own API.
+func isOpenAI(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && (u.Hostname() == "api.openai.com" || strings.HasSuffix(u.Hostname(), ".api.openai.com"))
+}
+
+// maxTokensField is the name to send the token limit under. OpenAI's
+// reasoning models refuse max_tokens, and its other chat models take
+// max_completion_tokens too. Other servers often know only max_tokens.
+func maxTokensField(spec *Spec) string {
+	if spec.MaxTokensField != "" {
+		return spec.MaxTokensField
+	}
+	if isOpenAI(spec.URL) {
+		return "max_completion_tokens"
+	}
+	return "max_tokens"
+}
+
+// warned holds the model and setting pairs noteDropped has reported.
+var warned sync.Map
+
+// noteDropped logs, once for each model and setting, that a caller's setting
+// was left out because the upstream has no such thing.
+func noteDropped(model, setting string) {
+	if _, seen := warned.LoadOrStore(model+"\x00"+setting, true); !seen {
+		logger().Warn("backend: request setting not supported by this backend, leaving it out", "model", model, "setting", setting)
+	}
+}
+
+func buildOpenAIBody(spec *Spec, req *types.InferenceRequest, stream bool) ([]byte, error) {
 	msgs := make([]openAIMessage, len(req.Messages))
 	for i, m := range req.Messages {
 		msgs[i] = openAIMessage{
@@ -159,7 +180,7 @@ func buildOpenAIBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
 		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	if req.MaxTokens > 0 {
-		body["max_tokens"] = req.MaxTokens
+		body[maxTokensField(spec)] = req.MaxTokens
 	}
 	if req.Temperature != nil {
 		body["temperature"] = *req.Temperature
@@ -176,7 +197,15 @@ func buildOpenAIBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
 	if len(req.ToolChoice) > 0 {
 		body["tool_choice"] = req.ToolChoice
 	}
+	extra := !isOpenAI(spec.URL)
+	if spec.ExtraParams != nil {
+		extra = *spec.ExtraParams
+	}
 	for k, v := range req.Params {
+		if !extra && !openAIParams[k] {
+			noteDropped(req.Model, k)
+			continue
+		}
 		if _, set := body[k]; !set {
 			body[k] = v
 		}
@@ -187,31 +216,26 @@ func buildOpenAIBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
 // ─── Response parsers ─────────────────────────────────────────────────────────
 
 func parseOpenAIBatch(out []byte) (BatchResult, error) {
-	var r struct {
-		Choices []struct {
-			Message struct {
-				Content          string          `json:"content"`
-				ReasoningContent string          `json:"reasoning_content"`
-				ToolCalls        json.RawMessage `json:"tool_calls"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-	}
+	var r upstream.OpenAIResponse
 	if err := json.Unmarshal(out, &r); err != nil {
 		return BatchResult{}, fmt.Errorf("parse openai response: %w", err)
+	}
+	if err := upstream.BodyError(serverName, r.Error); err != nil {
+		return BatchResult{}, err
 	}
 	if len(r.Choices) == 0 {
 		return BatchResult{}, fmt.Errorf("openai response has no choices")
 	}
-	fr := r.Choices[0].FinishReason
-	if fr == "" {
-		fr = "stop"
+	c := r.Choices[0]
+	if c.FinishReason == "" {
+		c.FinishReason = "stop"
 	}
 	return BatchResult{
-		Content:      r.Choices[0].Message.Content,
-		Reasoning:    r.Choices[0].Message.ReasoningContent,
-		ToolCalls:    r.Choices[0].Message.ToolCalls,
-		FinishReason: fr,
+		Content:      c.Message.Content,
+		Reasoning:    c.Message.ReasoningContent,
+		ToolCalls:    c.Message.ToolCalls,
+		FinishReason: c.FinishReason,
+		Usage:        upstream.AttachTimings(r.Usage.Info(), r.Timings.Info()),
 	}, nil
 }
 
@@ -289,79 +313,58 @@ func newOpenAIToolCall(index int, id, name, arguments string) openAIToolCall {
 func readOpenAIStream(body io.Reader, fn ChunkFunc) error {
 	finishReason := "stop"
 	sawFinish := false
-	doneEmitted := false
 	var usage *types.UsageInfo
+	var timings *types.Timings
+	finish := func() {
+		fn(Chunk{FinishReason: finishReason, Done: true, Usage: upstream.AttachTimings(usage, timings)})
+	}
 
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), maxStreamLine)
+	scanner := upstream.NewLineScanner(body)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		data, ok := upstream.SSEData(scanner.Text())
+		if !ok {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
 		if data == "[DONE]" {
-			// Emit the terminal chunk here, after the usage-only chunk that
-			// OpenAI sends *after* the finish_reason chunk — breaking on
-			// finish_reason (as before) dropped usage entirely.
-			fn(Chunk{FinishReason: finishReason, Done: true, Usage: usage})
-			doneEmitted = true
-			break
+			// The terminal chunk goes out here, not with the finish_reason
+			// chunk: OpenAI sends the usage after that one.
+			finish()
+			return nil
 		}
-		var chunk struct {
-			Choices []struct {
-				Delta struct {
-					Content string `json:"content"`
-					// Upstreams that separate thinking from the answer leave
-					// content empty for the whole thinking phase, so reading
-					// only content discards most of a reasoning model's output.
-					ReasoningContent string          `json:"reasoning_content"`
-					ToolCalls        json.RawMessage `json:"tool_calls"`
-				} `json:"delta"`
-				FinishReason *string `json:"finish_reason"`
-			} `json:"choices"`
-			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-				TotalTokens      int `json:"total_tokens"`
-			} `json:"usage"`
-		}
+		var chunk upstream.OpenAIChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue
 		}
-		if chunk.Usage != nil {
-			usage = &types.UsageInfo{
-				PromptTokens:     chunk.Usage.PromptTokens,
-				CompletionTokens: chunk.Usage.CompletionTokens,
-				TotalTokens:      chunk.Usage.TotalTokens,
-			}
+		if err := upstream.BodyError(serverName, chunk.Error); err != nil {
+			return err
+		}
+		if u := chunk.Usage.Info(); u != nil {
+			usage = u
+		}
+		if t := chunk.Timings.Info(); t != nil {
+			timings = t
 		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
-		if fr := chunk.Choices[0].FinishReason; fr != nil && *fr != "" {
-			finishReason = *fr
+		if fr := chunk.Choices[0].FinishReason; fr != "" {
+			finishReason = fr
 			sawFinish = true
 		}
-		delta := chunk.Choices[0].Delta.Content
-		reasoning := chunk.Choices[0].Delta.ReasoningContent
-		toolCalls := chunk.Choices[0].Delta.ToolCalls
-		if delta != "" || reasoning != "" || len(toolCalls) > 0 {
-			fn(Chunk{Delta: delta, Reasoning: reasoning, ToolCalls: toolCalls, FinishReason: finishReason})
+		if d := chunk.Choices[0].Delta; d.Content != "" || d.ReasoningContent != "" || len(d.ToolCalls) > 0 {
+			fn(Chunk{Delta: d.Content, Reasoning: d.ReasoningContent, ToolCalls: d.ToolCalls, FinishReason: finishReason})
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read upstream stream: %w", err)
 	}
-	if !doneEmitted {
-		// The stream ended without [DONE]. If we at least saw a finish_reason
-		// the response is complete enough to close out; otherwise it was
-		// truncated and must surface as an error rather than a silent success.
-		if !sawFinish {
-			return fmt.Errorf("openai stream ended before completion")
-		}
-		fn(Chunk{FinishReason: finishReason, Done: true, Usage: usage})
+	// The stream ended without [DONE]. If we at least saw a finish_reason the
+	// response is complete enough to close out; otherwise it was truncated and
+	// must surface as an error rather than a silent success.
+	if !sawFinish {
+		return fmt.Errorf("openai stream ended before completion")
 	}
+	finish()
 	return nil
 }
 
@@ -405,14 +408,12 @@ func readAnthropicStream(body io.Reader, native bool, fn ChunkFunc) error {
 		return b
 	}
 
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), maxStreamLine)
+	scanner := upstream.NewLineScanner(body)
 	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "data: ") {
+		data, ok := upstream.SSEData(scanner.Text())
+		if !ok {
 			continue
 		}
-		data := strings.TrimPrefix(line, "data: ")
 		var ev struct {
 			Type    string `json:"type"`
 			Message *struct {
@@ -431,9 +432,13 @@ func readAnthropicStream(body io.Reader, native bool, fn ChunkFunc) error {
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage *anthropicUsage `json:"usage"`
+			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			continue
+		}
+		if err := upstream.BodyError(serverName, ev.Error); err != nil {
+			return err
 		}
 		if native {
 			// The event name is always the payload's type.
@@ -544,17 +549,4 @@ func validateURL(rawURL string) error {
 		return fmt.Errorf("backend URL %q must use http or https scheme", rawURL)
 	}
 	return nil
-}
-
-func joinURL(base, path string) string {
-	base = strings.TrimRight(base, "/")
-	if strings.HasSuffix(base, path) {
-		return base
-	}
-	// Avoid doubling a shared /v1 segment when the configured url already ends
-	// in /v1 (the common convention, e.g. https://api.openai.com/v1).
-	if strings.HasSuffix(base, "/v1") && strings.HasPrefix(path, "/v1/") {
-		return base + strings.TrimPrefix(path, "/v1")
-	}
-	return base + path
 }
