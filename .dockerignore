@@ -1,6 +1,10 @@
 # Keep secrets and local state out of the build context / image layers.
 .git
 .github
+.worktrees
+.superpowers
+coverage.out
+**/.env*
 **/data/
 **/*.db
 **/*.db-wal

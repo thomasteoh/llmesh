@@ -5,7 +5,13 @@ on:
     types: [published]
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
   build-push:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read

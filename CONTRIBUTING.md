@@ -43,7 +43,7 @@ Both suites must pass before a PR will be merged.
 ## Pull requests
 
 - **Keep PRs focused.** One logical change per PR. If you are fixing a bug and spot an unrelated issue, open a separate PR.
-- **Start from `master`.** Branch off the latest `master` and target it on submission.
+- **Start from `main`.** Branch off the latest `main` and target it on submission.
 - **Tests are required.** New behaviour needs tests; bug fixes should include a regression test where practical.
 - **Document config changes.** If you add a config field, update `config.yaml.example` and the README table.
 - **No generated files in the diff.** Do not commit `vendor/` or build artefacts.

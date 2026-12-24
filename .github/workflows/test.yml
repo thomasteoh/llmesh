@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # by the release workflow, before it publishes
 
 permissions:
   contents: read
@@ -17,7 +18,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.26.2"
+          go-version: "1.26.x"
+          check-latest: true
           cache: true
 
       - name: gofmt
@@ -34,25 +36,21 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        go: [1.26.2]
-
     steps:
       - uses: actions/checkout@v6
 
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: ${{ matrix.go }}
+          go-version: "1.26.x"
+          check-latest: true
           cache: true
 
       - name: Download dependencies
         run: go mod download
 
       - name: Run tests
-        run: go test -v -race -coverprofile=coverage.out -covermode=atomic -count=1 ./...
+        run: go test -v -race -timeout 20m -coverprofile=coverage.out -covermode=atomic -count=1 ./...
 
       - name: Upload coverage
         uses: codecov/codecov-action@v6
