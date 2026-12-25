@@ -20,6 +20,7 @@ import (
 	"llmesh/router/internal/clientip"
 	"llmesh/router/internal/dedup"
 	"llmesh/router/internal/reqopt"
+	"llmesh/router/internal/respcache"
 	"llmesh/router/internal/translate"
 )
 
@@ -143,7 +144,8 @@ type Handler struct {
 	// ProxyHops is how many trusted proxies add to X-Forwarded-For, for
 	// deciding the caller's address in access policies. 0 trusts none.
 	ProxyHops int
-	Dedup     *dedup.Registry // optional; nil = no coalescing
+	Dedup     *dedup.Registry  // optional; nil = no coalescing
+	Cache     *respcache.Cache // optional; nil = no response cache
 	// MaxRequestBytes caps the inbound request body size. 0 = default (8 MiB);
 	// values above the 15 MiB ceiling are clamped so a body that clears ingress
 	// still fits the client WebSocket frame limit once wrapped in a job.
@@ -155,6 +157,7 @@ type Handler struct {
 	active            keyCounter
 	requestCount      atomic.Int64
 	oversizeCount     atomic.Int64 // requests rejected for exceeding MaxRequestBytes
+	contextSample     contextSample
 	multimodalCount   atomic.Int64 // requests carrying non-text input modalities
 }
 
@@ -439,8 +442,9 @@ func (h *Handler) enqueue(
 	// end of the window. So it steers the request to a client with room for
 	// both where there is one, and never rules out the largest.
 	if req.WordCount > 0 {
-		prompt := types.EstimateTokens(req.WordCount, 0)
 		largest, unknown := fl.contextLimit(candidates)
+		h.trimContext(req, opts, largest)
+		prompt := types.EstimateTokens(req.WordCount, 0)
 		if largest > 0 && prompt > largest && !unknown {
 			apiLogger().Warn("api: context too large for model",
 				"model", req.Model, "estimated_tokens", prompt, "max_context", largest, "ip", h.policyIP(r))
@@ -477,20 +481,41 @@ func (h *Handler) enqueue(
 	h.requestCount.Add(1)
 	req.EnqueuedAt = time.Now()
 
+	// Answers are kept per user, and only repeated for a request that may use
+	// the same models by the same names.
+	scope := owner + "|" + strings.Join(req.AllowedModels, ",")
+	var plan cachePlan
+	cacheKey := ""
+	if h.Cache != nil {
+		if plan = planCache(r, req, opts); plan.store {
+			cacheKey = dedup.ContentHashScoped(req, false, scope+"|"+strings.Join(aliases[model], ","))
+			if plan.maxAge > 0 {
+				if chunks, age, ok := h.Cache.Get(cacheKey, plan.maxAge); ok {
+					req.Coalesced = true // its tokens were counted the first time
+					apiLogger().Info("api: answered from the response cache", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "age", age.Round(time.Second).String())
+					w.Header().Set("X-Cache", "HIT")
+					w.Header().Set("Age", strconv.Itoa(int(age.Seconds())))
+					h.respond(w, r, req, dedup.MakeSubscriberChan(r.Context(), chunks, nil), nil, nil)
+					return
+				}
+			}
+		}
+	}
+
 	// Coalescing: if an identical request is already in flight, subscribe to its
 	// response instead of occupying a new worker slot. Only requests made with
 	// the same owner and the same permitted models join, so a follower never
 	// receives output produced under permissions it does not hold.
 	hash := ""
 	if h.Dedup != nil && opts.Coalesce {
-		hash = dedup.ContentHashScoped(req, opts.CoalesceNormalize, owner+"|"+strings.Join(req.AllowedModels, ","))
+		hash = dedup.ContentHashScoped(req, opts.CoalesceNormalize, scope)
 		role, buf, live := h.Dedup.RegisterOrSubscribe(hash)
 		switch role {
 		case dedup.RoleFollower:
 			req.Coalesced = true
 			apiLogger().Info("api: request coalesced", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "ip", h.policyIP(r))
 			defer h.Dedup.Unsubscribe(hash, live)
-			h.respond(w, r, req, dedup.MakeSubscriberChan(r.Context(), buf, live), "", nil)
+			h.respond(w, r, req, dedup.MakeSubscriberChan(r.Context(), buf, live), nil, nil)
 			return
 		case dedup.RoleOriginal:
 			// Unregistered when done, however that comes about.
@@ -533,6 +558,11 @@ func (h *Handler) enqueue(
 	// This caller going away must not cancel an answer other callers were
 	// coalesced onto. When followers remain, a pump takes over the stream, and
 	// this handler leaves the request and its cleanup to it.
+	also := &tap{dedup: h.Dedup, hash: hash}
+	if plan.store {
+		also.rec = h.Cache.Record(cacheKey)
+		w.Header().Set("X-Cache", "MISS")
+	}
 	var onDisconnect func(partialAnswer) bool
 	if hash != "" {
 		onDisconnect = func(partial partialAnswer) bool {
@@ -542,20 +572,20 @@ func (h *Handler) enqueue(
 			detached = true
 			go func() {
 				defer release()
-				h.pumpForFollowers(req, hash, ch, partial)
+				h.pumpForFollowers(req, also, ch, partial)
 			}()
 			return true
 		}
 	}
-	h.respond(w, r, req, ch, hash, onDisconnect)
+	h.respond(w, r, req, ch, also, onDisconnect)
 }
 
 // respond writes the answer arriving on ch in the form the caller asked for.
-func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func(partialAnswer) bool) {
+func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
 	if req.Stream {
-		h.streamResponse(w, r, req, ch, dedupHash, onDisconnect)
+		h.streamResponse(w, r, req, ch, also, onDisconnect)
 	} else {
-		h.batchResponse(w, r, req, ch, dedupHash, onDisconnect)
+		h.batchResponse(w, r, req, ch, also, onDisconnect)
 	}
 }
 
@@ -640,7 +670,8 @@ func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, 
 // Without it, one caller closing its connection would cancel the inference and
 // close every follower's channel without a terminal chunk, so all of them would
 // report a failure for work that was progressing normally.
-func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch <-chan types.ChunkMsg, partial partialAnswer) {
+func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-chan types.ChunkMsg, partial partialAnswer) {
+	hash := also.hash
 	defer h.Dedup.Unregister(hash)
 	defer h.Correlation.Delete(req.ID)
 
@@ -661,7 +692,7 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch 
 				apiLogger().Warn("api: coalesced stream ended without completion", "request_id", req.ID)
 				return
 			}
-			h.Dedup.Forward(hash, chunk)
+			also.forward(chunk)
 			if !chunk.Requeued {
 				partial.add(chunk)
 			}
@@ -699,7 +730,7 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch 
 // onDisconnect, when non-nil, is called if the caller's connection drops while
 // the response is still in flight. Returning true means ownership of ch has
 // passed to a background pump, so this handler must not cancel the request.
-func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func(partialAnswer) bool) {
+func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -780,9 +811,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				return
 			}
 			if chunk.Requeued {
-				if dedupHash != "" && h.Dedup != nil {
-					h.Dedup.Forward(dedupHash, chunk)
-				}
+				also.forward(chunk)
 				started = false
 				activityTimer.Stop()
 				queueTimer.Reset(ttft)
@@ -805,9 +834,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			if chunk.Model != "" {
 				servedModel = chunk.Model
 			}
-			if dedupHash != "" && h.Dedup != nil {
-				h.Dedup.Forward(dedupHash, chunk)
-			}
+			also.forward(chunk)
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, firstTokenAt, true, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
@@ -937,7 +964,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 // again and end the same way.
 //
 // onDisconnect carries the same contract as in streamResponse.
-func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func(partialAnswer) bool) {
+func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
 	batch := h.batchTimeout()
 	activity := h.activityTimeout()
 	// idle runs the TTFT timeout until the first chunk, keep-alives included,
@@ -973,9 +1000,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				return
 			}
 			if chunk.Requeued {
-				if dedupHash != "" && h.Dedup != nil {
-					h.Dedup.Forward(dedupHash, chunk)
-				}
+				also.forward(chunk)
 				started = false
 				overall.Stop()
 				idle.Reset(h.ttftTimeout())
@@ -987,9 +1012,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			}
 			idle.Reset(activity)
 			partial.add(chunk)
-			if dedupHash != "" && h.Dedup != nil {
-				h.Dedup.Forward(dedupHash, chunk)
-			}
+			also.forward(chunk)
 			if chunk.Model != "" {
 				servedModel = chunk.Model
 			}
@@ -1066,9 +1089,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				// Coalesced followers were forwarded this attempt's partial
 				// output as it arrived; drop it so the retry's response does
 				// not arrive appended to it.
-				if dedupHash != "" && h.Dedup != nil {
-					h.Dedup.Reset(dedupHash)
-				}
+				also.reset()
 				h.Queue.Push(*req)
 				h.Scheduler.Wake()
 				started = false

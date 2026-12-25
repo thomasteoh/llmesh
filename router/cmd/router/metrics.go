@@ -46,6 +46,15 @@ func metricsHandler(ah *api.Handler, q *queue.Queue, h *hub.Hub, s *stats.Stats,
 		writeGauge(&b, "llmrouter_requests_rejected_too_large_total",
 			"Total requests rejected for exceeding the body-size limit since process start",
 			float64(ah.RejectedTooLarge()))
+		if ah.Cache != nil {
+			hits, misses, _, bytes := ah.Cache.Stats()
+			writeGauge(&b, "llmrouter_response_cache_hits_total",
+				"Requests answered from the response cache since process start", float64(hits))
+			writeGauge(&b, "llmrouter_response_cache_misses_total",
+				"Requests looked up in the response cache and not found since process start", float64(misses))
+			writeGauge(&b, "llmrouter_response_cache_bytes",
+				"Approximate size of the answers held", float64(bytes))
+		}
 
 		writeGauge(&b, "llmrouter_multimodal_requests_total",
 			"Total accepted requests carrying non-text input (images/audio) since process start",

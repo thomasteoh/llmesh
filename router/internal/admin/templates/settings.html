@@ -709,7 +709,7 @@
     <div class="settings-narrow">
       <div class="panel">
         <h2 class="section-title">Request optimization</h2>
-        <p class="hint mb-3">How the router places and shapes requests. The two prompt cache options are on by default, because they only affect where and when a request runs. The rest are off.</p>
+        <p class="hint mb-3">How the router places and shapes requests. Clear a number to go back to its default. The two prompt cache options are on by default, because they only affect where and when a request runs. The rest are off.</p>
         <form method="POST" action="/portal/settings/optimization#tab-optimization">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
@@ -725,14 +725,57 @@
 
           <div class="form-group mb-3">
             <label class="check"><input type="checkbox" name="reqopt.prefix_affinity" {{if .Opt.PrefixAffinity}}checked{{end}}> Prefer the client that has seen the prompt</label>
-            <p class="hint">Send a request to the client that was last sent the longest part of its beginning, so the backend can reuse that work. Covers follow-up turns, and different conversations that open with the same system prompt. Running jobs count against a client, so work still spreads out.</p>
+            <p class="hint">Send a request to the client that was last sent the longest part of its beginning, so the backend can reuse that work. Covers follow-up turns, and different conversations that open with the same system prompt. A request whose prompt a client has seen moves up that client's queue by the head start. Raise it to reuse more, lower it to stay closer to first come, first served. Running jobs count against a client, so raise their weight to spread work out more.</p>
+            <div class="opt-tuning">
+              <div><label for="warm-head-start-seconds">Queue head start (seconds)</label><input id="warm-head-start-seconds" type="number" min="0" max="600" name="reqopt.warm_head_start_seconds" value="{{.Opt.WarmHeadStartSeconds}}" class="input-num"></div>
+              <div><label for="job-cost-tokens">A running job outweighs (tokens)</label><input id="job-cost-tokens" type="number" min="0" max="1000000" name="reqopt.job_cost_tokens" value="{{.Opt.JobCostTokens}}" class="input-num"></div>
+            </div>
           </div>
 
           <div class="form-group mb-3 check-sub">
             <label class="check"><input type="checkbox" name="reqopt.prefix_wait" {{if .Opt.PrefixWait}}checked{{end}}> Wait briefly for a busy client</label>
-            <p class="hint">Hold a request for a busy client that has seen much more of its prompt than a free one, for no longer than the free one would need to catch up, and at most 20 seconds. Only applies to clients whose backend has reported reusing prompts.</p>
+            <p class="hint">Hold a request for a busy client that has seen much more of its prompt than a free one, for no longer than the free one would need to catch up. Only applies to clients whose backend has reported reusing prompts.</p>
+            <div class="opt-tuning">
+              <div><label for="max-wait-seconds">Longest wait (seconds)</label><input id="max-wait-seconds" type="number" min="1" max="300" name="reqopt.max_wait_seconds" value="{{.Opt.MaxWaitSeconds}}" class="input-num"></div>
+            </div>
           </div>
 
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.response_cache" {{if .Opt.ResponseCache}}checked{{end}}> Repeat stored answers</label>
+            <p class="hint">When a user sends exactly the same request again, return the earlier answer without running it. Applies to requests with temperature 0, and to any that send <code>Cache-Control: max-age=</code> with a number of seconds. <code>no-cache</code> and <code>no-store</code> opt out. Answers are held in memory only and never shared between users.</p>
+            <div class="opt-tuning">
+              <div><label for="response-cache-minutes">Keep answers for (minutes)</label><input id="response-cache-minutes" type="number" min="1" max="1440" name="reqopt.response_cache_minutes" value="{{.Opt.ResponseCacheMinutes}}" class="input-num"></div>
+              <div><label for="response-cache-mb">Memory for answers (MB)</label><input id="response-cache-mb" type="number" min="1" max="4096" name="reqopt.response_cache_mb" value="{{.Opt.ResponseCacheMB}}" class="input-num"></div>
+            </div>
+          </div>
+
+          <h3 class="sub-title">Tool results in long conversations</h3>
+          <p class="hint mb-3">These shorten what the model sees, so they can change its answers. In published tests, agents given shortened history often took more steps, and some cost more overall. Requests passed on in the caller's own API format are not changed.
+            {{if .Context.Requests}}Over {{.Context.Requests}} sampled request{{if ne .Context.Requests 1}}s{{end}} since the router started, the options would remove these shares of prompt tokens: old results {{.Context.Cleared}}, repeats {{.Context.Repeated}}, JSON whitespace {{.Context.Spaces}}.{{else}}Once requests with tool results come in, this page shows what each option would remove.{{end}}</p>
+
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.clear_old_results" {{if .Opt.ClearOldResults}}checked{{end}}> Clear the oldest near the context limit</label>
+            <p class="hint">When a prompt passes a share of the largest context window that could serve it, replace the oldest tool results with a note. Works in large steps, because each one makes the backend read the prompt again.</p>
+            <div class="opt-tuning">
+              <div><label for="clear-at-percent">Start at (% of the window)</label><input id="clear-at-percent" type="number" min="20" max="95" name="reqopt.clear_at_percent" value="{{.Opt.ClearAtPercent}}" class="input-num"></div>
+              <div><label for="keep-results">Newest results to keep</label><input id="keep-results" type="number" min="1" max="100" name="reqopt.keep_results" value="{{.Opt.KeepResults}}" class="input-num"></div>
+            </div>
+          </div>
+
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.dedup_results" {{if .Opt.DedupResults}}checked{{end}}> Replace repeats with a reference</label>
+            <p class="hint">When a tool returns exactly what an earlier call in the same conversation did, send a short note naming that call instead. The first copy stays, so backends can still reuse the prompt.</p>
+            <div class="opt-tuning">
+              <div><label for="min-repeat-chars">Shortest repeat (characters)</label><input id="min-repeat-chars" type="number" min="200" max="1000000" name="reqopt.min_repeat_chars" value="{{.Opt.MinRepeatChars}}" class="input-num"></div>
+            </div>
+          </div>
+
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.compact_json" {{if .Opt.CompactJSON}}checked{{end}}> Remove whitespace from JSON</label>
+            <p class="hint">Only for results that are JSON as a whole. Leave it off if agents edit JSON files, because the text they read would no longer match the file.</p>
+          </div>
+
+          <h3 class="sub-title">Other request changes</h3>
           <div class="form-group mb-3">
             <label for="drop-system-lines">Drop system prompt lines starting with</label>
             <textarea id="drop-system-lines" name="drop_system_lines" rows="3" class="code-input" spellcheck="false">{{range $i, $l := .Opt.DropSystemLines}}{{if $i}}&#10;{{end}}{{$l}}{{end}}</textarea>

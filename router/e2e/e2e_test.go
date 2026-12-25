@@ -27,6 +27,7 @@ import (
 	"llmesh/router/internal/latency"
 	"llmesh/router/internal/logring"
 	"llmesh/router/internal/queue"
+	"llmesh/router/internal/respcache"
 	"llmesh/router/internal/scheduler"
 	"llmesh/router/internal/stats"
 	"llmesh/router/internal/translate"
@@ -180,6 +181,7 @@ func setupTestStack(t *testing.T) *testStack {
 		Queue:       q,
 		Correlation: store,
 		Scheduler:   sched,
+		Cache:       respcache.New(),
 		Canceller:   h,
 	}
 
