@@ -24,9 +24,12 @@ type Config struct {
 
 // ModelConfig describes a single model and its backend.
 type ModelConfig struct {
-	Name        string        `yaml:"name"`
-	ContextSize int           `yaml:"context_size"` // reported to router; 0 = unknown
-	Backend     BackendConfig `yaml:"backend"`
+	Name        string `yaml:"name"`
+	ContextSize int    `yaml:"context_size"` // reported to router; 0 = unknown
+	// MaxConcurrent limits this model's jobs below the shim's total; 0 = no
+	// limit of its own.
+	MaxConcurrent int           `yaml:"max_concurrent"`
+	Backend       BackendConfig `yaml:"backend"`
 }
 
 // BackendConfig describes how to fulfil requests for a model.
@@ -123,6 +126,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("config: at least one model must be configured")
 	}
 	for i, m := range c.Models {
+		if m.MaxConcurrent < 0 {
+			return fmt.Errorf("config: models[%d]: max_concurrent must be >= 0", i)
+		}
 		if m.Name == "" {
 			return fmt.Errorf("config: model[%d]: name is required", i)
 		}

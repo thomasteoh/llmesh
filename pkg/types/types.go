@@ -266,6 +266,10 @@ type ModelInfo struct {
 	// native enabled reports "anthropic". Such a model is sent the caller's
 	// own request body instead of the router's conversion of it.
 	Native []string `json:"native,omitempty"`
+	// MaxConcurrent is how many jobs this model can run at once, when that is
+	// fewer than the worker's total: a worker may front a four-slot server and
+	// a one-slot one. 0 means only the worker's total limits it.
+	MaxConcurrent int `json:"max_concurrent,omitempty"`
 }
 
 // ModelSlots reports live inference-slot availability for one model from the
@@ -513,9 +517,19 @@ type ClientSummary struct {
 	// ModelNative maps model name → the caller API formats it takes verbatim
 	// (ModelInfo.Native). Absent means none.
 	ModelNative map[string][]string
+	// ModelSlots is ModelInfo.MaxConcurrent for the models that have one.
+	ModelSlots map[string]int
 	// LimitedUntil is when to try a model again whose backend answered that it
 	// is limiting requests. Absent means it has not.
 	LimitedUntil map[string]time.Time
+}
+
+// SlotsFor is how many jobs of one model the client can run at once.
+func (c ClientSummary) SlotsFor(model string) int {
+	if n := c.ModelSlots[model]; n > 0 {
+		return min(n, c.MaxConcurrent)
+	}
+	return c.MaxConcurrent
 }
 
 // Limited reports whether the backend behind model on this client has lately

@@ -53,7 +53,7 @@ type shimModelProvider struct {
 func (p *shimModelProvider) Models(_ context.Context) ([]types.ModelInfo, int) {
 	models := make([]types.ModelInfo, 0, len(p.cfg.Models))
 	for _, m := range p.cfg.Models {
-		info := types.ModelInfo{Name: m.Name, ContextSize: m.ContextSize}
+		info := types.ModelInfo{Name: m.Name, ContextSize: m.ContextSize, MaxConcurrent: m.MaxConcurrent}
 		if m.Backend.Type == "http" && m.Backend.Native {
 			info.Native = []string{types.NativeFormatAnthropic}
 		}

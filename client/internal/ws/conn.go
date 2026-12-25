@@ -97,6 +97,7 @@ func (p *clientModelProvider) Models(ctx context.Context) ([]types.ModelInfo, in
 	models := make([]types.ModelInfo, 0, len(p.cfg.Models))
 	// Models on one endpoint share its slots, so each endpoint counts once.
 	slotsAt := map[string]int{}
+	var from []clientPkg.ModelConfig // the config behind each of models
 	for i, m := range p.cfg.Models {
 		st := p.backends[i]
 		if st == nil {
@@ -120,11 +121,23 @@ func (p *clientModelProvider) Models(ctx context.Context) ([]types.ModelInfo, in
 			st.tripped = false
 		}
 		models = append(models, *info)
+		from = append(from, m)
 		slotsAt[m.Endpoint] = max(slotsAt[m.Endpoint], slots)
 	}
 	totalSlots := 0
 	for _, n := range slotsAt {
 		totalSlots += n
+	}
+	// The total pools every endpoint's slots, so say how many of them each
+	// model can use, or a one-slot server would be sent another's share.
+	// With a total set by hand, only limits set by hand apply.
+	for i, m := range from {
+		switch n := slotsAt[m.Endpoint]; {
+		case m.MaxConcurrent > 0:
+			models[i].MaxConcurrent = m.MaxConcurrent
+		case p.cfg.MaxConcurrent == 0 && n < totalSlots:
+			models[i].MaxConcurrent = n
+		}
 	}
 	return models, totalSlots
 }

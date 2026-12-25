@@ -75,3 +75,23 @@ func TestPlaceOn_FallsToATargetThatFits(t *testing.T) {
 		t.Errorf("placed on (%q, %d, %v), want (large, 1, true)", m, tier, ok)
 	}
 }
+
+// A model's own limit holds within a client with room to spare, whoever asks,
+// and the client's other models use the rest.
+func TestDrainQueue_ModelSlotLimit(t *testing.T) {
+	d := &oneClient{client: types.ClientSummary{ID: "c", Owner: "alice", MaxConcurrent: 5,
+		Models: map[string]bool{"small": true, "big": true}, ModelSlots: map[string]int{"small": 1}}}
+	q := queue.New()
+	for i := range 4 {
+		q.Push(types.InferenceRequest{ID: fmt.Sprint("s", i), Model: "small", Owner: "alice", EnqueuedAt: time.Now()})
+		q.Push(types.InferenceRequest{ID: fmt.Sprint("b", i), Model: "big", Owner: "bob", EnqueuedAt: time.Now()})
+	}
+	New(q, d, noAlias{}, slog.Default()).drainQueue()
+	got := map[string]int{}
+	for _, m := range d.models {
+		got[m]++
+	}
+	if got["small"] != 1 || got["big"] != 4 {
+		t.Errorf("dispatched %v, want 1 small and 4 big", got)
+	}
+}

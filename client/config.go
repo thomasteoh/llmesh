@@ -29,6 +29,10 @@ type ModelConfig struct {
 	// different limit from the one detected. 0 means auto-detect.
 	ContextSize int `yaml:"context_size,omitempty"`
 
+	// MaxConcurrent limits this model's jobs below the client's total. When
+	// neither is set, each model is limited to the slots its endpoint reports.
+	MaxConcurrent int `yaml:"max_concurrent,omitempty"`
+
 	// APIKey, when set, is sent to the endpoint as "Authorization: Bearer <key>"
 	// on every request. Use for backends that require authentication (vLLM,
 	// LM Studio with an API key, llama.cpp --api-key, hosted OpenAI-compatible
@@ -148,6 +152,9 @@ func (c *Config) Validate() error {
 		}
 		if m.ContextSize < 0 {
 			return fmt.Errorf("models[%d]: context_size must be >= 0", i)
+		}
+		if m.MaxConcurrent < 0 {
+			return fmt.Errorf("models[%d]: max_concurrent must be >= 0", i)
 		}
 		for name := range m.Headers {
 			if strings.TrimSpace(name) == "" {
