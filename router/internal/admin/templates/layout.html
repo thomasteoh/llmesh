@@ -19,7 +19,7 @@
       <span class="brand-host">{{.Host}}</span>
     </div>
     <nav class="sidebar-nav" aria-label="Portal">
-      <a href="/portal/" class="navlink"{{if eq .Page "dashboard"}} aria-current="page"{{end}}>{{template "icon" "dashboard"}}Dashboard</a>
+      <a href="/portal/" class="navlink"{{if eq .Page "dashboard"}} aria-current="page"{{else if eq .Page "alias"}} aria-current="page"{{end}}>{{template "icon" "dashboard"}}Dashboard</a>
       <a href="/portal/api-keys" class="navlink"{{if eq .Page "api-keys"}} aria-current="page"{{end}}>{{template "icon" "key"}}API keys</a>
       <a href="/portal/clients" class="navlink"{{if eq .Page "clients"}} aria-current="page"{{end}}>{{template "icon" "server"}}Clients</a>
       <a href="/portal/teams" class="navlink"{{if eq .Page "teams"}} aria-current="page"{{end}}>{{template "icon" "people"}}Teams</a>

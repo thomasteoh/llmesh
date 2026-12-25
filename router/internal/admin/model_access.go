@@ -24,7 +24,7 @@ import (
 // A key owned by a team acts as the team. A key whose owner is not a user or
 // team row predates accounts and acts as a plain member, which is what every
 // key could do before.
-func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []string, attrs map[string]map[string]any) ([]string, string) {
+func (s *State) AuthorizeModels(key, endpoint, sourceIP, asked string, candidates []string, attrs map[string]map[string]any) ([]string, string) {
 	c := s.credentialFor(key)
 	if c == nil {
 		return nil, "invalid API key"
@@ -52,8 +52,9 @@ func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []str
 	}
 	var allowed []string
 	reason := ""
+	scoped := len(k.Scope.Models) > 0 && !(containsString(k.Scope.Models, asked) && s.isAlias(asked))
 	for _, m := range candidates {
-		if len(k.Scope.Models) > 0 && !globAnyString(k.Scope.Models, m) {
+		if scoped && !globAnyString(k.Scope.Models, m) {
 			if reason == "" {
 				reason = "this API key is not scoped to model " + m
 			}
@@ -77,6 +78,28 @@ func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []str
 			Resource: strings.Join(candidates, ", "), Reason: reason})
 	}
 	return allowed, reason
+}
+
+func (s *State) isAlias(name string) bool {
+	_, ok := s.AliasMap()[name]
+	return ok
+}
+
+// ScopeAliases lists the aliases a key is scoped to by name. A pattern names
+// models, never aliases: one written before the alias was would otherwise
+// come to cover whatever the alias points at.
+func (s *State) ScopeAliases(key string) []string {
+	c := s.credentialFor(key)
+	if c == nil {
+		return nil
+	}
+	var out []string
+	for _, name := range c.key.Scope.Models {
+		if s.isAlias(name) {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // keySubject builds the subject a key acts as. When the owner cannot be read

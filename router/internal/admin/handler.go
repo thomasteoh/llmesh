@@ -229,7 +229,7 @@ func (a *Admin) parseTemplates() error {
 		},
 	}
 
-	layoutPages := []string{"dashboard", "api-keys", "clients", "teams", "settings", "help"}
+	layoutPages := []string{"dashboard", "api-keys", "clients", "teams", "settings", "help", "alias"}
 	a.tmpls = make(map[string]*template.Template)
 	for _, name := range layoutPages {
 		t, err := template.New("layout.html").Funcs(funcMap).ParseFS(
@@ -354,6 +354,8 @@ func (a *Admin) registerRoutes() {
 
 	mux.HandleFunc("/portal/model-aliases", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasCreate)), 20))
 	mux.HandleFunc("/portal/model-aliases/delete", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasDelete)), 20))
+	mux.HandleFunc("/portal/aliases", a.requirePerm("alias.manage", a.handleAliasPage))
+	mux.HandleFunc("/portal/model-aliases/behaviour", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleAliasBehaviour)), 20))
 	mux.HandleFunc("/portal/model-aliases/reorder", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasReorder)), 30))
 
 	mux.HandleFunc("/portal/jobs/cancel", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleJobCancel)), 20))

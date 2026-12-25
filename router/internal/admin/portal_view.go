@@ -163,6 +163,9 @@ func (a *Admin) dashboardModels(r *http.Request) dashboardModels {
 		out.Models = append(out.Models, row)
 	}
 	out.AliasChains = aliasChainRows(targets, live)
+	for i := range out.AliasChains {
+		out.AliasChains[i].Tags = a.state.aliasTags(out.AliasChains[i].Alias)
+	}
 	return out
 }
 

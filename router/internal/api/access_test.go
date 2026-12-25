@@ -18,7 +18,7 @@ type fakeAccess struct {
 	gotPath string
 }
 
-func (f *fakeAccess) AuthorizeModels(key, endpoint, ip string, candidates []string, _ map[string]map[string]any) ([]string, string) {
+func (f *fakeAccess) AuthorizeModels(key, endpoint, ip, _ string, candidates []string, _ map[string]map[string]any) ([]string, string) {
 	f.gotIP, f.gotPath = ip, endpoint
 	var out []string
 	for _, c := range candidates {
@@ -31,6 +31,8 @@ func (f *fakeAccess) AuthorizeModels(key, endpoint, ip string, candidates []stri
 	}
 	return out, ""
 }
+
+func (f *fakeAccess) ScopeAliases(string) []string { return nil }
 
 // fakeFleet is a set of clients with nothing running on them.
 type fakeFleet []types.ClientSummary

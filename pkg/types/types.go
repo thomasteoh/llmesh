@@ -553,6 +553,25 @@ type AliasTarget struct {
 	Priority int    `json:"priority"`
 }
 
+// AliasBehaviour is what an alias does to the requests sent to it, besides
+// choosing their model. The zero value does nothing.
+type AliasBehaviour struct {
+	// Instructions go before the caller's own system prompt.
+	Instructions string `json:"instructions,omitempty"`
+	// Defaults are settings for callers that send none; Fixed ones replace
+	// what they send. Both are keyed by OpenAI chat-completions name.
+	Defaults map[string]json.RawMessage `json:"defaults,omitempty"`
+	Fixed    map[string]json.RawMessage `json:"fixed,omitempty"`
+	// Schema is the JSON Schema every answer has to follow. Labels is short
+	// for one that allows only {"label": "<one of these>"}. At most one is set.
+	Schema json.RawMessage `json:"schema,omitempty"`
+	Labels []string        `json:"labels,omitempty"`
+	// Check holds each answer back until it has been checked against the
+	// schema. One that fails is asked for again up to Retries times.
+	Check   bool `json:"check,omitempty"`
+	Retries int  `json:"retries,omitempty"`
+}
+
 // ClientSummary is a snapshot of an available client used by the scheduler.
 // Defined here (rather than in the hub package) so the scheduler can depend
 // on it via an interface without importing hub.

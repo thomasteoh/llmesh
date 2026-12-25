@@ -103,6 +103,7 @@ var tokenRoutes = []tokenRoute{
 	{"POST", "/portal/queue/cancel", []string{"queue.cancel"}, "request_id", "Drop a queued request"},
 	{"POST", "/portal/model-aliases", []string{"alias.manage"}, "alias, model, tier", "Add a model to an alias"},
 	{"POST", "/portal/model-aliases/reorder", []string{"alias.manage"}, "alias, model, dir", "Move a model up or down in an alias"},
+	{"POST", "/portal/model-aliases/behaviour", []string{"alias.manage"}, "alias, instructions, temperature, top_p, max_tokens, reasoning_effort, (each)_fixed, defaults, fixed, format (labels, schema), labels, schema, check, retries", "Replace what an alias does to its requests; a field left out is cleared"},
 	{"POST", "/portal/model-aliases/delete", []string{"alias.manage"}, "alias, model", "Remove a model from an alias, or the alias"},
 	{"POST", "/portal/settings/pricing", []string{"pricing.manage"}, "model, input_rate, output_rate, cached_rate, basis", "Set a model's rates"},
 	{"POST", "/portal/settings/pricing/delete", []string{"pricing.manage"}, "model", "Remove a model's rates"},

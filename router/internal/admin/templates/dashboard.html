@@ -29,7 +29,9 @@
     <div class="alias-chain">
       <div class="alias-chain-name">
         <span class="text-mono">{{$alias}}</span>{{template "copy-name" $alias}}
+        {{range .Tags}}<span class="tag">{{.}}</span>{{end}}
         {{if $.CanManageAliases}}
+        <a class="btn-quiet" href="/portal/aliases?alias={{$alias}}" title="Instructions, settings and answer format for {{$alias}}">Behaviour</a>
         {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias) "Confirm" (printf "Remove the whole %s alias?" $alias) "Class" "btn-quiet danger" "Label" "Remove alias" "Done" (printf "Alias %s removed." $alias)}}
         {{end}}
       </div>
@@ -206,7 +208,7 @@
 <section id="aliases"{{if .Can.alias_manage}}{{else if .AliasChains}}{{else}} hidden{{end}}>
   <div class="section-header">
     <h2 class="section-title">Aliases</h2>
-    <p class="section-note">An alias goes to the lowest tier with a free slot, and moves to the next while that one is busy or offline. Targets on the same tier share the load.</p>
+    <p class="section-note">An alias goes to the lowest tier with a free slot, and moves to the next while that one is busy or offline. Targets on the same tier share the load. An alias can also add instructions, set options and fix the answer format.</p>
   </div>
   <div class="panel" id="alias-chains-card"{{if .AliasChains}}{{else}} hidden{{end}}>
     <div class="alias-chain-list" id="alias-chains">

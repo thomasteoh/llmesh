@@ -101,15 +101,15 @@ func TestDenialsAreRecorded(t *testing.T) {
 	s.AddAPIKey(testAPIKey("k", "bob", "sk-bob-d", "normal"))
 	s.SavePolicy(authz.Policy{ID: "no-gpt", Effect: authz.Deny, Enabled: true, Actions: []string{"model.use"},
 		Resource: authz.ResourceMatcher{Type: "model", IDs: []string{"gpt-*"}}}, "t")
-	s.AuthorizeModels("sk-bob-d", "/v1/chat/completions", "", []string{"gpt-4o"}, nil)
-	s.AuthorizeModels("sk-bob-d", "/v1/chat/completions", "", []string{"qwen3"}, nil) // allowed: not recorded
+	s.AuthorizeModels("sk-bob-d", "/v1/chat/completions", "", "", []string{"gpt-4o"}, nil)
+	s.AuthorizeModels("sk-bob-d", "/v1/chat/completions", "", "", []string{"qwen3"}, nil) // allowed: not recorded
 	d := s.RecentDenials()
 	if len(d) != 1 || d[0].Subject != "user:bob" || d[0].Resource != "gpt-4o" || !strings.Contains(d[0].Reason, "no-gpt") {
 		t.Fatalf("denials: %+v", d)
 	}
 	// The ring keeps the newest.
 	for i := 0; i < maxDenials+5; i++ {
-		s.AuthorizeModels("sk-bob-d", "", "", []string{"gpt-4o"}, nil)
+		s.AuthorizeModels("sk-bob-d", "", "", "", []string{"gpt-4o"}, nil)
 	}
 	if n := len(s.RecentDenials()); n != maxDenials {
 		t.Errorf("ring holds %d, want %d", n, maxDenials)
@@ -131,7 +131,7 @@ func TestAttributeRules(t *testing.T) {
 		"local": {"served_by_kind": "llama.cpp"},
 		"paid":  {"served_by_kind": "shim"},
 	}
-	got, _ := s.AuthorizeModels("sk-carl", "", "", []string{"local", "paid", "unknown"}, attrs)
+	got, _ := s.AuthorizeModels("sk-carl", "", "", "", []string{"local", "paid", "unknown"}, attrs)
 	if strings.Join(got, ",") != "local" {
 		t.Errorf("contractor got %v, want only the local model (unknown kind stays denied)", got)
 	}

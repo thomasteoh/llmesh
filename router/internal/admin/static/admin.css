@@ -398,7 +398,7 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 
 .alias-chain { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: var(--sp-1) var(--sp-4); }
 .alias-chain + .alias-chain { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
-.alias-chain-name { display: flex; flex-wrap: wrap; align-items: center; align-self: start; font-weight: 600; }
+.alias-chain-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-1); align-self: start; font-weight: 600; }
 .alias-tier { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-2); min-height: 28px; }
 .alias-tier-num { color: var(--muted); font-size: var(--fs-xs); width: 1.5em; font-variant-numeric: tabular-nums; }
 .alias-tier-model { font-family: var(--mono); font-size: var(--fs-s); overflow-wrap: anywhere; }

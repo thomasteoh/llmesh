@@ -1,0 +1,74 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">Alias <span class="text-mono">{{.Alias}}</span></h1>
+  <p class="page-sub">Goes to {{range $i, $m := .Models}}{{if $i}}, {{end}}<span class="text-mono">{{$m}}</span>{{end}}. <a href="/portal/#aliases">Change the models</a></p>
+</div>
+<form method="POST" action="/portal/model-aliases/behaviour" data-done="Alias saved.">
+  <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+  <input type="hidden" name="alias" value="{{.Alias}}">
+
+  <section class="panel">
+    <h2 class="section-title">Instructions</h2>
+    <p class="section-note">Sent before the caller's own system prompt, which is kept. They steer the model but do not bind it: a user can talk it out of them.</p>
+    <div class="form-group mt-3">
+      <label for="alias-instructions">Instructions</label>
+      <textarea id="alias-instructions" name="instructions" rows="7" placeholder="You help staff with HR policy. Answer in Australian English.">{{.Behaviour.Instructions}}</textarea>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 class="section-title">Settings</h2>
+    <p class="section-note">Used when the caller sends none. A fixed setting also replaces what the caller sends.</p>
+    <div class="form-row mt-3">
+      {{range .Common}}
+      <div class="form-group">
+        <label for="alias-{{.Name}}">{{.Label}}</label>
+        <input id="alias-{{.Name}}" name="{{.Name}}" value="{{.Value}}" placeholder="not set" autocomplete="off">
+        <label class="check"><input type="checkbox" name="{{.Name}}_fixed" value="1"{{if .Fixed}} checked{{end}}> Fixed<span class="visually-hidden">: {{.Label}}</span></label>
+        <p class="field-desc">{{.Hint}}</p>
+      </div>
+      {{end}}
+    </div>
+    <details class="mt-3"{{if .OtherDefaults}} open{{else if .OtherFixed}} open{{end}}>
+      <summary>Other settings</summary>
+      <p class="field-desc mb-3">One to a line, as <code>seed = 42</code>. Names: {{.SettingNames}}.</p>
+      <div class="form-row">
+        <div class="form-group flex-2"><label for="alias-defaults">When the caller sends none</label><textarea id="alias-defaults" name="defaults" rows="3" class="text-mono" spellcheck="false">{{.OtherDefaults}}</textarea></div>
+        <div class="form-group flex-2"><label for="alias-fixed">Fixed</label><textarea id="alias-fixed" name="fixed" rows="3" class="text-mono" spellcheck="false">{{.OtherFixed}}</textarea></div>
+      </div>
+    </details>
+  </section>
+
+  <section class="panel">
+    <h2 class="section-title">Answer format</h2>
+    <p class="section-note">The model is told the format, and its server is asked to enforce it. Requests with tools are refused, because servers do not take both.</p>
+    <div class="form-group mt-3">
+      <label for="alias-format">Format</label>
+      <select id="alias-format" name="format" data-shows="alias-format-">
+        <option value=""{{if eq .Format ""}} selected{{end}}>Anything</option>
+        <option value="labels"{{if eq .Format "labels"}} selected{{end}}>One label from a list</option>
+        <option value="schema"{{if eq .Format "schema"}} selected{{end}}>JSON that follows a schema</option>
+      </select>
+    </div>
+    <div class="form-group mt-3" id="alias-format-labels">
+      <label for="alias-labels">Labels, one to a line</label>
+      <textarea id="alias-labels" name="labels" rows="5" placeholder="billing&#10;technical&#10;other">{{.Labels}}</textarea>
+      <p class="field-desc">The answer is <code>{"label": "billing"}</code>.</p>
+    </div>
+    <div class="form-group mt-3" id="alias-format-schema">
+      <label for="alias-schema">JSON Schema</label>
+      <textarea id="alias-schema" name="schema" rows="10" class="text-mono" spellcheck="false" placeholder='{"type": "object", "properties": {"total": {"type": "number"}}, "required": ["total"]}'>{{.Schema}}</textarea>
+    </div>
+    <div class="mt-3" data-shown-with="alias-format">
+      <label class="check"><input type="checkbox" name="check" value="1"{{if .Behaviour.Check}} checked{{end}}> Check answers before sending them</label>
+      <p class="hint">Catches servers that ignore the format, and answers that were cut off. The caller gets an error instead of a bad answer. A streamed answer arrives all at once at the end. This checks the format, not whether the answer is right. Each extra try uses tokens, and goes to another of the alias's models if one is online.</p>
+      <div class="opt-tuning">
+        <div><label for="alias-retries">Extra tries (0 to {{.MaxRetries}})</label><input id="alias-retries" type="number" min="0" max="{{.MaxRetries}}" name="retries" value="{{.Behaviour.Retries}}" class="input-num"></div>
+      </div>
+    </div>
+  </section>
+
+  {{if .FormError}}<p class="form-error" role="alert">{{.FormError}}</p>{{end}}
+  <button type="submit" class="btn mt-3">Save</button>
+</form>
+{{end}}

@@ -379,6 +379,24 @@ flowchart LR
       <p class="docs-p">Retries re-resolve the alias. If a worker dies or reports an error before any output is streamed, the request goes back on the queue under the name the caller used, so the next of its three attempts can land on another worker in the same tier, or drop to the next tier &mdash; rather than being pinned to the model that just failed.</p>
       <p class="docs-p">Some errors are not retried. When the model's server rejects the request itself (400, 413 or 422), you get that status and its reason. When it is limiting requests (429, or Anthropic's 529), the request moves to another client that can serve it, and the limited one is avoided until its <code>Retry-After</code> has passed (10 seconds if it gave none). With no other client, you get the status and the <code>Retry-After</code>, so your client can wait. A <code>429</code> with the code <code>insufficient_quota</code> comes from this router instead: a <a href="#budgets">budget</a> is used up. Other failures come back as a 502 with no details, including an API key the server refused: that key is the worker's, not yours.</p>
 
+      <h3 class="docs-label" id="alias-behaviour">Give an alias its own behaviour</h3>
+      <p class="docs-p">An alias can do more than choose a model. Open <strong>Behaviour</strong> next to it on the <a href="/portal/#aliases">Dashboard</a> to set:</p>
+      <ul class="docs-p">
+        <li><strong>Instructions</strong>, sent before the caller's own system prompt.</li>
+        <li><strong>Settings</strong> such as temperature, used when the caller sends none. A fixed setting also replaces what the caller sends, except that a fixed <code>max_tokens</code> is a ceiling.</li>
+        <li><strong>An answer format</strong>: one label from a list, or JSON that follows a schema.</li>
+        <li><strong>Checking</strong>: each answer is held back until it has been checked against the format, and can be asked for again up to three times, from another of the alias's models if one is online. If none passes, the caller gets a 502 that says what was wrong.</li>
+      </ul>
+      <div class="docs-code"># Alias "triage", with the labels billing, technical and other:
+curl https://{{.Host}}/v1/chat/completions \
+  -H "Authorization: Bearer sk-yourkey" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"triage","messages":[{"role":"user","content":"I was charged twice"}]}'
+# → the answer is {"label": "billing"}</div>
+      <p class="docs-p">Instructions are not a security control, because a user can talk a model out of them. Fixed settings hold whatever the user writes, and a format holds when it is checked. A check covers the shape of an answer, not whether it is right.</p>
+      <p class="docs-p">To stop a key going around the alias to its models, create the key with the alias's exact name under <em>Only these models</em>. The key's owner still needs access to the models behind the alias. Patterns such as <code>chat-*</code> match models, not aliases.</p>
+      <p class="docs-p">With a format set, requests that bring tools are refused, and streamed answers that are being checked arrive all at once at the end. Requests in the Anthropic format go through the router's conversion, so ones that need Anthropic's own server tools are refused by an alias with behaviour.</p>
+
       <h3 class="docs-label" id="target-client">Target one client</h3>
       <p class="docs-p">To send a request to one machine, add <code>@owner/client</code> to the model name, where <code>client</code> is the name of its client token:</p>
       <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \

@@ -39,7 +39,7 @@ func must(t testing.TB, err error) {
 }
 
 func modelsFor(s *State, key string) []string {
-	got, _ := s.AuthorizeModels(key, "/v1/chat/completions", "", []string{"m"},
+	got, _ := s.AuthorizeModels(key, "/v1/chat/completions", "", "", []string{"m"},
 		map[string]map[string]any{"m": s.ModelAttrs("m")})
 	return got
 }

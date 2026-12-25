@@ -145,6 +145,7 @@ func main() {
 		Fleet:             h,
 		Pairing:           admin.SchedulerPairing{State: adminHandler.State()},
 		Aliases:           adminHandler.State(),
+		Rules:             adminHandler.State(),
 		Opts:              adminHandler.State(),
 		Stats:             reqStats,
 		Usage:             usageRec,
