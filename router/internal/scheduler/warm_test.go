@@ -185,7 +185,7 @@ func TestWarm_Hold(t *testing.T) {
 	}{
 		"proven and worth it":      {func(r *rig) { r.proven("A", 2560) }, 0, true},
 		"waited long enough":       {func(r *rig) { r.proven("A", 2560) }, 11 * time.Second, false},
-		"never beyond the maximum": {func(r *rig) { r.proven("A", 256) }, maxHold + time.Second, false},
+		"never beyond the maximum": {func(r *rig) { r.proven("A", 256) }, 21 * time.Second, false},
 		"backend reports no reuse": {func(r *rig) {
 			r.s.Observe("B", types.InferenceRequest{Model: "m"}, 2560, 1000, 0)
 			for range 4 {
@@ -270,5 +270,47 @@ func TestWarmIndex_Ages(t *testing.T) {
 	}
 	if n := x.matched(k, chain(99, 0, 1000)); n != 1000 {
 		t.Errorf("the latest prompt matches %d blocks", n)
+	}
+}
+
+func TestWarm_Tuning(t *testing.T) {
+	tuned := func(change func(*types.RequestOptimization), slots ...int) *rig {
+		r := newRig(slots...)
+		o := types.DefaultRequestOptimization()
+		change(&o)
+		r.s.SetOptProvider(fixedOpts(o))
+		r.s.warm.record(servedKey{"A", "m"}, chain(1, 0, 40), time.Now())
+		return r
+	}
+	// 40 blocks are 10,240 tokens, so a running job at 2,000 does not send the
+	// conversation away and one at 20,000 does.
+	for cost, want := range map[int]string{2000: "A", 20000: "B"} {
+		r := tuned(func(o *types.RequestOptimization) { o.JobCostTokens = cost }, 4, 4)
+		r.client("A").InFlight = 1
+		r.push("x", chain(1, 0, 40), 0)
+		if r.ran["x"] != want {
+			t.Errorf("job cost %d: ran on %s, want %s", cost, r.ran["x"], want)
+		}
+	}
+	for secs, want := range map[int]string{0: "cold", 30: "warm"} {
+		r := tuned(func(o *types.RequestOptimization) { o.WarmHeadStartSeconds = secs }, 1)
+		r.client("A").InFlight = 1
+		r.push("cold", chain(2, 0, 40), 10*time.Second)
+		r.push("warm", chain(1, 0, 40), 0)
+		r.client("A").InFlight = 0
+		r.s.drainQueue()
+		if r.ran[want] == "" {
+			t.Errorf("head start %ds: ran %v, want %s", secs, r.ran, want)
+		}
+	}
+	// Evaluating 10,240 tokens at 256 a second takes 40 seconds.
+	for secs, held := range map[int]bool{5: false, 60: true} {
+		r := tuned(func(o *types.RequestOptimization) { o.MaxWaitSeconds = secs }, 1, 1)
+		r.proven("A", 256)
+		r.client("A").InFlight = 1
+		r.push("x", chain(1, 0, 40), 10*time.Second)
+		if (r.ran["x"] == "") != held {
+			t.Errorf("longest wait %ds: ran on %q after 10s", secs, r.ran["x"])
+		}
 	}
 }

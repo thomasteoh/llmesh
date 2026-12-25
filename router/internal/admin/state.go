@@ -1718,8 +1718,10 @@ func (s *State) RequestOpts() types.RequestOptimization {
 		if accessor, ok := optKeys[key]; ok {
 			*accessor(&o) = value == "1"
 		}
-		if n, err := strconv.Atoi(value); key == responseCacheMinutesKey && err == nil {
-			o.ResponseCacheTTL = time.Duration(n) * time.Minute
+		if t, ok := optNumbers[key]; ok {
+			if n, err := strconv.Atoi(value); err == nil && n >= t.Min && n <= t.Max {
+				*t.field(&o.OptimizationTuning) = n
+			}
 		}
 		if key == dropSystemLinesKey {
 			o.DropSystemLines = strings.Split(value, "\n")
@@ -1751,18 +1753,54 @@ func (s *State) SetRequestOpt(key string, enabled bool) error {
 	return nil
 }
 
-const responseCacheMinutesKey = "reqopt.response_cache_minutes"
+// optNumber is one tuning setting: where it goes, what it is called in an error
+// message, and the values it may take.
+type optNumber struct {
+	field    func(*types.OptimizationTuning) *int
+	Name     string
+	Min, Max int
+}
 
-// SetResponseCacheMinutes stores how long the response cache keeps an answer.
-func (s *State) SetResponseCacheMinutes(n int) error {
-	if n < 1 || n > 1440 {
-		return fmt.Errorf("the response cache can keep answers for 1 to 1440 minutes")
+var optNumbers = map[string]optNumber{
+	"reqopt.warm_head_start_seconds": {func(t *types.OptimizationTuning) *int { return &t.WarmHeadStartSeconds }, "queue head start", 0, 600},
+	"reqopt.job_cost_tokens":         {func(t *types.OptimizationTuning) *int { return &t.JobCostTokens }, "weight of a running job", 0, 1000000},
+	"reqopt.max_wait_seconds":        {func(t *types.OptimizationTuning) *int { return &t.MaxWaitSeconds }, "longest wait", 1, 300},
+	"reqopt.clear_at_percent":        {func(t *types.OptimizationTuning) *int { return &t.ClearAtPercent }, "share of the context window", 20, 95},
+	"reqopt.keep_results":            {func(t *types.OptimizationTuning) *int { return &t.KeepResults }, "number of results to keep", 1, 100},
+	"reqopt.min_repeat_chars":        {func(t *types.OptimizationTuning) *int { return &t.MinRepeatChars }, "shortest repeat", 200, 1000000},
+	"reqopt.response_cache_minutes":  {func(t *types.OptimizationTuning) *int { return &t.ResponseCacheMinutes }, "time to keep answers", 1, 1440},
+	"reqopt.response_cache_mb":       {func(t *types.OptimizationTuning) *int { return &t.ResponseCacheMB }, "memory for answers", 1, 4096},
+}
+
+// SetRequestOptNumbers stores tuning settings given as text, all or none. An
+// empty value goes back to the default.
+func (s *State) SetRequestOptNumbers(values map[string]string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(
-		`INSERT INTO settings (key, value) VALUES (?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		responseCacheMinutesKey, strconv.Itoa(n))
-	return err
+	defer tx.Rollback()
+	for key, v := range values {
+		t, ok := optNumbers[key]
+		if !ok {
+			return fmt.Errorf("unknown setting %q", key)
+		}
+		if v = strings.TrimSpace(v); v == "" {
+			if _, err := tx.Exec(`DELETE FROM settings WHERE key = ?`, key); err != nil {
+				return err
+			}
+			continue
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil || n < t.Min || n > t.Max {
+			return fmt.Errorf("%s must be a whole number from %d to %d", t.Name, t.Min, t.Max)
+		}
+		if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, strconv.Itoa(n)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 const dropSystemLinesKey = "reqopt.drop_system_lines"

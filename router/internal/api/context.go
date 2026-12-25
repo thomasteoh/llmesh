@@ -31,6 +31,7 @@ func (h *Handler) trimContext(req *types.InferenceRequest, opts types.RequestOpt
 		// options are on.
 		measure := func(o types.RequestOptimization) reqopt.ContextSavings {
 			trial := *req
+			o.OptimizationTuning = opts.OptimizationTuning
 			return reqopt.TrimContext(&trial, o, window, prompt, size)
 		}
 		c.requests.Add(1)

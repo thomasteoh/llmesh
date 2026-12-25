@@ -13,9 +13,8 @@ import (
 )
 
 const (
-	defaultMaxBytes = 64 << 20
-	maxEntryBytes   = 1 << 20
-	chunkOverhead   = 300 // of a ChunkMsg, beyond the text it carries
+	maxEntryBytes = 1 << 20
+	chunkOverhead = 300 // of a ChunkMsg, beyond the text it carries
 )
 
 type entry struct {
@@ -37,7 +36,7 @@ type Cache struct {
 }
 
 func New() *Cache {
-	return &Cache{entries: map[string]*list.Element{}, order: list.New(), maxBytes: defaultMaxBytes}
+	return &Cache{entries: map[string]*list.Element{}, order: list.New(), maxBytes: types.DefaultOptimizationTuning().ResponseCacheMB << 20}
 }
 
 // Get returns the answer stored under key if it is no older than maxAge. The
@@ -65,9 +64,21 @@ func (c *Cache) put(e *entry) {
 	}
 	c.entries[e.key] = c.order.PushFront(e)
 	c.bytes += e.bytes
-	for c.bytes > c.maxBytes {
+	c.fit()
+}
+
+func (c *Cache) fit() {
+	for c.bytes > c.maxBytes && c.order.Len() > 0 {
 		c.remove(c.order.Back())
 	}
+}
+
+// SetMaxBytes changes how much the cache may hold.
+func (c *Cache) SetMaxBytes(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.maxBytes = n
+	c.fit()
 }
 
 func (c *Cache) remove(el *list.Element) {

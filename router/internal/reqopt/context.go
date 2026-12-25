@@ -20,12 +20,8 @@ import (
 // more at its end gives the same text again. Only clearing old results changes
 // earlier text, and it does so rarely and in large steps.
 const (
-	// minRepeatBytes is the shortest result worth replacing with a reference.
-	minRepeatBytes = 2048
-	// minClearBytes is the shortest result worth clearing, and keepResults how
-	// many of the newest are never cleared.
+	// minClearBytes is the shortest result worth clearing.
 	minClearBytes = 1024
-	keepResults   = 5
 
 	clearedText = "[Old tool result removed to save context. Run the tool again if it is needed.]"
 )
@@ -79,10 +75,10 @@ func TrimContext(req *types.InferenceRequest, opts types.RequestOptimization, wi
 
 	cleared := 0 // results before this index have been through clearing
 	if opts.ClearOldResults && window > 0 {
-		limit := window * 4 / 5
+		limit := window * opts.ClearAtPercent / 100
 		step := max(1, limit/4)
 		var eligible, total = 0, prompt - saved.JSON
-		for i := range results[:max(0, len(results)-keepResults)] {
+		for i := range results[:max(0, len(results)-opts.KeepResults)] {
 			if r := &results[i]; len(r.text) >= minClearBytes {
 				r.tokens = size(r.text)
 				eligible += r.tokens
@@ -105,7 +101,7 @@ func TrimContext(req *types.InferenceRequest, opts types.RequestOptimization, wi
 		first := map[uint64]*result{}
 		for i := range results {
 			r := &results[i]
-			if len(r.text) < minRepeatBytes {
+			if len(r.text) < opts.MinRepeatChars {
 				continue
 			}
 			k := maphash.String(prefixSeed, r.text)

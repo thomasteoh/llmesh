@@ -25,32 +25,24 @@ const (
 	warmMaxBlocks = 32768
 	// minWarmBlocks is the shortest match worth acting on, about 1,000 tokens.
 	minWarmBlocks = 4
-	// jobCostBlocks is how much of a match one running job on the client
-	// outweighs. It keeps a system prompt that many conversations open with
-	// from piling them all onto one client while others stand idle, and
-	// still returns a long conversation to its own.
-	jobCostBlocks = 8
-	// warmHeadStart is how much earlier a request counts as having arrived on
-	// a client that holds its whole prompt, and in proportion for a part. So a
-	// system prompt all requests share gives none of them an edge over the one
-	// whose conversation is there. Being bounded, it cannot starve others.
-	warmHeadStart = 30 * time.Second
-
 	// A request is held for a busy client only for a match this much longer
-	// than the free client's, about 4,000 tokens, and never beyond maxHold.
+	// than the free client's, about 4,000 tokens.
 	minHoldBlocks = 16
-	maxHold       = 20 * time.Second
 
 	// tokensPerBlock is for turning blocks into time, at 4 bytes a token.
 	tokensPerBlock = reqopt.PrefixBlockBytes / 4
 )
 
-// headStart is what a request gets on a client holding warm blocks of its chain.
-func headStart(warm int, chain []uint64) time.Duration {
+// headStart is how much earlier a request counts as having arrived on a client
+// holding warm blocks of its chain: full if it holds them all, and in
+// proportion for a part. So a system prompt all requests share gives none of
+// them an edge over the one whose conversation is there. Being bounded, it
+// cannot starve others.
+func headStart(full time.Duration, warm int, chain []uint64) time.Duration {
 	if warm == 0 {
 		return 0
 	}
-	return warmHeadStart * time.Duration(warm) / time.Duration(len(chain))
+	return full * time.Duration(warm) / time.Duration(len(chain))
 }
 
 // servedKey is one model on one client connection.
@@ -183,10 +175,10 @@ type warmHome struct {
 // that would have to evaluate gain blocks a busy one already holds. Waiting as
 // long as the evaluation takes, and no longer, means that even if the busy
 // client never frees up the request loses at most what it stood to gain.
-func holdFor(gain int, rate float64) time.Duration {
+func holdFor(gain int, rate float64, most time.Duration) time.Duration {
 	if gain < minHoldBlocks || rate <= 0 {
 		return 0
 	}
 	saved := time.Duration(float64(gain*tokensPerBlock) / rate * float64(time.Second))
-	return min(saved, maxHold)
+	return min(saved, most)
 }

@@ -425,7 +425,7 @@ docker compose -f docker-compose.client.yml up -d
 
 Prompt caching is handled at the backend, not the router, and it already works with no extra configuration:
 
-- **KV / prefix reuse:** the client sends `cache_prompt` to the backend, so llama.cpp (and engines like [ds4](https://github.com/antirez/ds4), which keeps a disk-persistent KV cache) reuse computation for shared prefixes automatically. The router remembers which prompts it sent where, and by default prefers the client that has seen the longest part of a prompt's beginning. If that client is busy and its backend has reported reusing prompts, the request may wait for it, for no longer than a free client would need to evaluate the difference and at most 20 seconds. Both are under **Settings → Optimization**, and each client's share of prompt tokens served from cache is on the **Clients** page.
+- **KV / prefix reuse:** the client sends `cache_prompt` to the backend, so llama.cpp (and engines like [ds4](https://github.com/antirez/ds4), which keeps a disk-persistent KV cache) reuse computation for shared prefixes automatically. The router remembers which prompts it sent where, and by default prefers the client that has seen the longest part of a prompt's beginning. If that client is busy and its backend has reported reusing prompts, the request may wait for it, for no longer than a free client would need to evaluate the difference and at most 20 seconds. Both, and how strongly they act, are under **Settings → Optimization**, and each client's share of prompt tokens served from cache is on the **Clients** page.
 - **Text that changes between requests:** an ID or time near the start of the system prompt stops a backend reusing anything after it. Turn it off in the tool that adds it if you can, or list how such lines begin under **Drop system prompt lines starting with**.
 - **Usage reporting:** when a backend reports cache token counts, the router surfaces them in the response `usage` object in each API's own shape (OpenAI `prompt_tokens_details.cached_tokens`, Anthropic `cache_read_input_tokens` / `cache_creation_input_tokens`, Responses `input_tokens_details.cached_tokens`). Backends that report nothing leave the usage object unchanged.
 
@@ -435,11 +435,11 @@ Anthropic-style `cache_control` markers on message blocks pass through to the ba
 
 Agents resend their whole history with every request, and most of it is tool output. Three options under **Settings → Optimization** shorten it, all off by default because they change what the model sees:
 
-- **Clear the oldest near the context limit:** past 80% of the largest window that could serve the request, the oldest results become a short note. The newest five always stay.
-- **Replace repeats with a reference:** a result identical to an earlier one in the same request becomes a note naming that call.
+- **Clear the oldest near the context limit:** past 80% of the largest window that could serve the request, the oldest results become a short note. The newest five always stay. Both numbers can be changed.
+- **Replace repeats with a reference:** a result identical to an earlier one in the same request becomes a note naming that call. Results under 2,000 characters are left alone, unless you set another length.
 - **Remove whitespace from JSON:** only for results that are JSON as a whole.
 
-All three give the same text for the same history, so backends can keep reusing a prompt. Only clearing changes earlier text, in steps of a fifth of the window. The settings page shows what each would have saved on a sample of your own requests, so check there before switching one on.
+All three give the same text for the same history, so backends can keep reusing a prompt. Only clearing changes earlier text, in steps of a quarter of that limit. The settings page shows what each would have saved on a sample of your own requests, so check there before switching one on.
 
 ### Response cache
 
@@ -448,7 +448,7 @@ Off by default, under **Settings → Optimization**. When a user sends exactly t
 - **Which requests:** those with `temperature: 0`. Any other can ask for it with `Cache-Control: max-age=<seconds>`.
 - **Opting out:** `Cache-Control: no-cache` answers afresh and stores that answer. `no-store` leaves the cache out of it.
 - **Seeing it work:** responses carry `X-Cache: HIT` or `MISS`, and a hit has its `Age` in seconds.
-- **What is kept:** complete answers only, up to 64 MB in memory, never on disk and never shared between users. A repeat uses no tokens and counts towards no budget.
+- **What is kept:** complete answers only, up to 64 MB in memory unless you set another size, never on disk and never shared between users. A repeat uses no tokens and counts towards no budget.
 
 ---
 

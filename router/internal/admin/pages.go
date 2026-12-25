@@ -1654,17 +1654,15 @@ func (a *Admin) handleOptimizationUpdate(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if v := strings.TrimSpace(r.FormValue("response_cache_minutes")); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			err = fmt.Errorf("%q is not a number of minutes", v)
-		} else {
-			err = a.state.SetResponseCacheMinutes(n)
+	numbers := map[string]string{}
+	for key := range optNumbers {
+		if r.PostForm.Has(key) {
+			numbers[key] = r.PostForm.Get(key)
 		}
-		if err != nil {
-			a.renderSettings(w, r, u, "", err.Error())
-			return
-		}
+	}
+	if err := a.state.SetRequestOptNumbers(numbers); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
+		return
 	}
 	if err := a.state.SetDropSystemLines(r.FormValue("drop_system_lines")); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())

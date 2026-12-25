@@ -32,6 +32,11 @@ type candidate struct {
 	// warm is how many leading blocks of the prompt this client is thought to
 	// hold for the resolved model; 0 when too few to matter.
 	warm int
+	// jobCost is how many prompt tokens of warmth one running job outweighs.
+	// It keeps a system prompt that many conversations open with from piling
+	// them all onto one client while others stand idle, and still returns a
+	// long conversation to its own.
+	jobCost int
 	// resolved is the concrete model name this client would serve for req.Model,
 	// chosen by placeOn from those the client can take the request on.
 	resolved string
@@ -193,6 +198,8 @@ func (s *Scheduler) drainQueue() {
 	}
 
 	now := time.Now()
+	fullHeadStart := time.Duration(opts.WarmHeadStartSeconds) * time.Second
+	maxHold := time.Duration(opts.MaxWaitSeconds) * time.Second
 	s.warm.expire(now)
 	s.served.expire(now)
 
@@ -309,7 +316,7 @@ func (s *Scheduler) drainQueue() {
 				continue
 			}
 			k := servedKey{clientID, model}
-			until := req.EnqueuedAt.Add(holdFor(h.blocks-s.warm.matched(k, req.PrefixChain), s.served.get(k).rate))
+			until := req.EnqueuedAt.Add(holdFor(h.blocks-s.warm.matched(k, req.PrefixChain), s.served.get(k).rate, maxHold))
 			if now.Before(until) {
 				if release.IsZero() || until.Before(release) {
 					release = until
@@ -411,7 +418,7 @@ func (s *Scheduler) drainQueue() {
 				if !ok || held(r, client.ID, m, tier) {
 					return 0, false
 				}
-				return headStart(warmOn(r, client.ID, m), r.PrefixChain), true
+				return headStart(fullHeadStart, warmOn(r, client.ID, m), r.PrefixChain), true
 			})
 			if req == nil {
 				continue
@@ -424,8 +431,8 @@ func (s *Scheduler) drainQueue() {
 			// snapshot's stale value, so load-spreading stays accurate.
 			cc := c
 			cc.InFlight = inFlight[c.ID]
-			cand := &candidate{client: cc, req: *req, warm: warmOn(req, c.ID, resolved), resolved: resolved, tier: tier}
-			cand.req.EnqueuedAt = cand.req.EnqueuedAt.Add(-headStart(cand.warm, req.PrefixChain))
+			cand := &candidate{client: cc, req: *req, warm: warmOn(req, c.ID, resolved), jobCost: opts.JobCostTokens, resolved: resolved, tier: tier}
+			cand.req.EnqueuedAt = cand.req.EnqueuedAt.Add(-headStart(fullHeadStart, cand.warm, req.PrefixChain))
 			if best == nil || betterCandidate(cand, best) {
 				best = cand
 			}
@@ -582,7 +589,7 @@ func betterCandidate(a, b *candidate) bool {
 			return a.tier < b.tier
 		}
 		if a.warm != b.warm {
-			wa, wb := a.warm-jobCostBlocks*a.client.InFlight, b.warm-jobCostBlocks*b.client.InFlight
+			wa, wb := a.warm*tokensPerBlock-a.jobCost*a.client.InFlight, b.warm*tokensPerBlock-b.jobCost*b.client.InFlight
 			if wa != wb {
 				return wa > wb
 			}

@@ -374,6 +374,7 @@ input.input-num, .form-group input.input-num { width: 88px; }
 .check { display: flex; align-items: flex-start; gap: var(--sp-2); margin: 0; }
 .check-sub { margin-left: var(--sp-5); }
 .check + .hint { margin-left: var(--sp-5); }
+.opt-tuning { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); margin: var(--sp-2) 0 0 var(--sp-5); }
 fieldset { border: 0; padding: 0; min-width: 0; }
 .check-row { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); margin-top: var(--sp-3); }
 .check-row legend, .check-row .field-desc { flex-basis: 100%; }

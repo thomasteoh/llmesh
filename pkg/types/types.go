@@ -269,17 +269,46 @@ type RequestOptimization struct {
 	// ResponseCache repeats a stored answer to a user who sends exactly the
 	// same request again within ResponseCacheTTL, if it has temperature 0 or
 	// the caller accepts it.
-	ResponseCache    bool          `json:"response_cache"`
-	ResponseCacheTTL time.Duration `json:"response_cache_ttl"`
+	ResponseCache bool `json:"response_cache"`
+
+	OptimizationTuning
 }
 
-// DefaultResponseCacheTTL applies until an admin sets another.
-const DefaultResponseCacheTTL = 10 * time.Minute
+// OptimizationTuning is how strongly the options act. DefaultOptimizationTuning
+// has the values that apply until an admin sets others.
+type OptimizationTuning struct {
+	// WarmHeadStartSeconds is how much earlier a request counts as having
+	// arrived on a client that has seen all of its prompt.
+	WarmHeadStartSeconds int `json:"warm_head_start_seconds"`
+	// JobCostTokens is how many matching prompt tokens one job already running
+	// on a client outweighs.
+	JobCostTokens int `json:"job_cost_tokens"`
+	// MaxWaitSeconds caps the wait for a busy client (PrefixWait).
+	MaxWaitSeconds int `json:"max_wait_seconds"`
+	// ClearAtPercent of the context window is where ClearOldResults starts,
+	// and KeepResults how many of the newest results it never clears.
+	ClearAtPercent int `json:"clear_at_percent"`
+	KeepResults    int `json:"keep_results"`
+	// MinRepeatChars is the shortest result DedupResults replaces.
+	MinRepeatChars int `json:"min_repeat_chars"`
+	// ResponseCacheMinutes is how long an answer is kept, and ResponseCacheMB
+	// how much memory all of them may take.
+	ResponseCacheMinutes int `json:"response_cache_minutes"`
+	ResponseCacheMB      int `json:"response_cache_mb"`
+}
+
+func DefaultOptimizationTuning() OptimizationTuning {
+	return OptimizationTuning{
+		WarmHeadStartSeconds: 30, JobCostTokens: 2000, MaxWaitSeconds: 20,
+		ClearAtPercent: 80, KeepResults: 5, MinRepeatChars: 2000,
+		ResponseCacheMinutes: 10, ResponseCacheMB: 64,
+	}
+}
 
 // DefaultRequestOptimization is what applies until an admin chooses: the
 // options that only affect where and when a request runs.
 func DefaultRequestOptimization() RequestOptimization {
-	return RequestOptimization{PrefixAffinity: true, PrefixWait: true, ResponseCacheTTL: DefaultResponseCacheTTL}
+	return RequestOptimization{PrefixAffinity: true, PrefixWait: true, OptimizationTuning: DefaultOptimizationTuning()}
 }
 
 // --- WebSocket message types ---

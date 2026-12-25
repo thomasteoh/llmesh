@@ -55,7 +55,7 @@ func TestCache_AgeAndSize(t *testing.T) {
 	if _, _, ok := c.Get("a", time.Millisecond); ok {
 		t.Error("returned an answer older than asked for")
 	}
-	c.maxBytes = 5000
+	c.SetMaxBytes(5000)
 	for i := range 20 {
 		store(c, fmt.Sprint(i), types.ChunkMsg{Delta: strings.Repeat("x", 500)}, stop)
 		c.Get("0", time.Minute) // in use, so it stays
@@ -66,6 +66,10 @@ func TestCache_AgeAndSize(t *testing.T) {
 	}
 	if _, _, ok := c.Get("0", time.Minute); !ok {
 		t.Error("dropped the answer used most recently")
+	}
+	c.SetMaxBytes(1000)
+	if _, _, n, bytes := c.Stats(); n > 1 || bytes > 1000 {
+		t.Errorf("%d entries, %d bytes after shrinking", n, bytes)
 	}
 	c.Expire(0)
 	if _, _, n, bytes := c.Stats(); n != 0 || bytes != 0 {

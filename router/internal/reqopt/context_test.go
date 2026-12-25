@@ -20,6 +20,9 @@ func byteSize(s string) int { return len(s) }
 
 // trim runs TrimContext at one token a byte, over tool results alone.
 func trim(msgs []types.Message, opts types.RequestOptimization, window int) ([]types.Message, ContextSavings) {
+	if opts.OptimizationTuning == (types.OptimizationTuning{}) {
+		opts.OptimizationTuning = types.DefaultOptimizationTuning()
+	}
 	total := 0
 	for _, m := range msgs {
 		s, _ := textContent(m.Content)
@@ -92,7 +95,7 @@ func TestTrimContext_StableAsHistoryGrows(t *testing.T) {
 			breaks++
 		}
 		last, cleared = out, saved.Cleared
-		for _, m := range out[max(0, len(out)-2*keepResults):] {
+		for _, m := range out[max(0, len(out)-2*5):] {
 			if m.Role == "tool" && contentOf(t, m) == clearedText {
 				t.Fatalf("step %d: cleared one of the newest results", i)
 			}
@@ -123,5 +126,38 @@ func TestTrimContext_LeavesAloneWhatFits(t *testing.T) {
 	}
 	if _, saved := trim(in, types.RequestOptimization{}, 10); saved != (ContextSavings{}) {
 		t.Error("changed with every option off")
+	}
+}
+
+func TestTrimContext_Tuning(t *testing.T) {
+	var in []types.Message
+	for i := range 10 {
+		in = append(in, toolMsg(fmt.Sprint(i), strings.Repeat(fmt.Sprint(i%5), 1500)))
+	}
+	run := func(change func(*types.OptimizationTuning)) (cleared, repeated int) {
+		o := types.RequestOptimization{ClearOldResults: true, DedupResults: true, OptimizationTuning: types.DefaultOptimizationTuning()}
+		change(&o.OptimizationTuning)
+		out, _ := trim(in, o, 20000)
+		for _, m := range out {
+			switch s := contentOf(t, m); {
+			case s == clearedText:
+				cleared++
+			case strings.HasPrefix(s, "[Same"):
+				repeated++
+			}
+		}
+		return
+	}
+	if c, n := run(func(*types.OptimizationTuning) {}); c != 0 || n != 0 {
+		t.Errorf("by default: %d cleared, %d replaced, want none", c, n)
+	}
+	if c, _ := run(func(o *types.OptimizationTuning) { o.ClearAtPercent = 50 }); c == 0 || c > 5 {
+		t.Errorf("clearing from 50%%: %d cleared", c)
+	}
+	if c, _ := run(func(o *types.OptimizationTuning) { o.ClearAtPercent, o.KeepResults = 50, 10 }); c != 0 {
+		t.Errorf("keeping all ten: %d cleared", c)
+	}
+	if _, n := run(func(o *types.OptimizationTuning) { o.MinRepeatChars = 1000 }); n != 5 {
+		t.Errorf("shorter repeats allowed: %d replaced, want 5", n)
 	}
 }

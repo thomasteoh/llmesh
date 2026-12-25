@@ -59,9 +59,10 @@ func planCache(r *http.Request, req *types.InferenceRequest, opts types.RequestO
 	if !opts.ResponseCache {
 		return cachePlan{}
 	}
+	ttl := time.Duration(opts.ResponseCacheMinutes) * time.Minute
 	p := cachePlan{}
 	if req.Temperature != nil && *req.Temperature == 0 {
-		p = cachePlan{maxAge: opts.ResponseCacheTTL, store: true}
+		p = cachePlan{maxAge: ttl, store: true}
 	}
 	fresh := false
 	for _, d := range strings.Split(strings.ToLower(strings.Join(r.Header.Values("Cache-Control"), ",")), ",") {
@@ -77,7 +78,7 @@ func planCache(r *http.Request, req *types.InferenceRequest, opts types.RequestO
 				fresh = true
 				continue
 			}
-			p = cachePlan{maxAge: min(opts.ResponseCacheTTL, time.Duration(min(n, 1<<30))*time.Second), store: true}
+			p = cachePlan{maxAge: min(ttl, time.Duration(min(n, 1<<30))*time.Second), store: true}
 		}
 	}
 	if fresh {

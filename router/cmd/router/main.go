@@ -279,7 +279,7 @@ func main() {
 // shutdownReason is what callers still waiting at shutdown are told.
 const shutdownReason = "the router is shutting down, try again shortly"
 
-// expireAnswers drops stored answers once they are too old to be used, and all
+// expireAnswers keeps the cache to the size set, and drops answers once they are too old to be used, and all
 // of them soon after the response cache is switched off.
 func expireAnswers(ctx context.Context, c *respcache.Cache, state *admin.State) {
 	t := time.NewTicker(time.Minute)
@@ -290,10 +290,12 @@ func expireAnswers(ctx context.Context, c *respcache.Cache, state *admin.State) 
 			return
 		case <-t.C:
 			opts := state.RequestOpts()
-			if !opts.ResponseCache {
-				opts.ResponseCacheTTL = 0
+			c.SetMaxBytes(opts.ResponseCacheMB << 20)
+			if opts.ResponseCache {
+				c.Expire(time.Duration(opts.ResponseCacheMinutes) * time.Minute)
+			} else {
+				c.Expire(0)
 			}
-			c.Expire(opts.ResponseCacheTTL)
 		}
 	}
 }
