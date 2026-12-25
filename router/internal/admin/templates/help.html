@@ -44,6 +44,7 @@
     <a class="docs-link" href="#cost-tracking" data-doc="cost-tracking">Cost tracking</a>
     <a class="docs-link" href="#budgets" data-doc="budgets">Budgets</a>
     <a class="docs-link" href="#portal-tokens" data-doc="portal-tokens">Portal tokens</a>
+    <a class="docs-link" href="#webhooks" data-doc="webhooks">Webhooks</a>
     <a class="docs-link" href="#tool-calling" data-doc="tool-calling">Tool calling</a>
     <a class="docs-link" href="#chat-templates" data-doc="chat-templates">Chat templates</a>
     <a class="docs-link" href="#performance" data-doc="performance">Performance metrics</a>
@@ -505,6 +506,38 @@ curl https://{{.Host}}/v1/chat/completions \
       <p class="docs-p">Answers are JSON. An action answers <code>{"ok": true}</code>, with the new secret when it created one. An error has a 4xx or 5xx status and <code>{"error": "&hellip;"}</code>: 401 when the token is not valid, 403 when it or its owner may not do this, 400 when a field is wrong, 429 when requests come too fast.</p>
       <p class="docs-p">Do not send cookies. A request with a portal session cookie is treated as coming from a browser: its token is ignored and it needs a CSRF token.</p>
       <p class="docs-p">The audit log names both the user and the token, as in <code>alice (token ci)</code>.</p>
+    </div>
+
+    {{/* ── Webhooks ───────────────────────────────────────────── */}}
+    <div class="docs-section" id="webhooks">
+      <h2 class="docs-title">Webhooks</h2>
+      <p class="docs-subtitle">Have the router tell another program when something happens</p>
+      <p class="docs-p">Whoever manages the router&rsquo;s settings adds them under <strong>Settings &rarr; Webhooks</strong>. Each has an address, a format and the events it wants. The chat formats send one sentence; the JSON format sends the details and is signed.</p>
+
+      <h3 class="docs-label">Events</h3>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Event</th><th>Sent when</th><th>Fields of <code>data</code></th></tr></thead>
+          <tbody>
+            {{range .WebhookEvents}}<tr><td class="cell-name"><code>{{.Name}}</code></td><td class="cell-wrap">{{.Does}}</td><td class="cell-wrap">{{.Data}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">What arrives</h3>
+      <div class="docs-code">POST /hooks/llmesh
+webhook-id: evt_5b0c&hellip;
+webhook-timestamp: 1798174800
+webhook-signature: v1,K5oZ&hellip;
+
+{"id": "evt_5b0c&hellip;", "type": "model.unavailable", "timestamp": "2026-12-25T05:00:00.000Z",
+ "router": "llmesh", "text": "Model qwen3 is unavailable: no client is serving it.",
+ "data": {"model": "qwen3"}}</div>
+      <p class="docs-p">Answer with any 2xx status within 10 seconds. Anything else, redirects included, counts as a failure. The router tries again after 10 seconds, 1 minute, 5 minutes, 30 minutes and 2 hours, and then gives up. Events can arrive out of order, and now and then twice; a repeat has the same <code>id</code>.</p>
+
+      <h3 class="docs-label">Checking the signature</h3>
+      <p class="docs-p">Signing follows <a href="https://www.standardwebhooks.com" rel="noreferrer">Standard Webhooks</a>, which has libraries for most languages: give yours the <code>whsec_</code> secret shown when the webhook was added. To do it by hand, take the HMAC-SHA256 of <code>id.timestamp.body</code> with the base64-decoded part of the secret after <code>whsec_</code>, and compare it in base64 with what follows <code>v1,</code>. Refuse old timestamps, so that nobody can replay an event.</p>
     </div>
 
     {{/* ── Tool calling ───────────────────────────────────────── */}}

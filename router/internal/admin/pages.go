@@ -537,6 +537,14 @@ type SettingsPage struct {
 	PortalTokens     []PortalToken
 	TokenPermissions []PermissionGroup
 	NewPortalToken   string
+
+	// The Webhooks tab. OpenWebhook is the one to show unfolded.
+	Webhooks         []WebhookRow
+	NewWebhook       WebhookRow
+	NewWebhookSecret string
+	OpenWebhook      int64
+	KeepsRequestLog  bool
+
 	// ModelRules are the model-access policies, for the Model access tab.
 	ModelRules []ModelRuleRow
 
@@ -1375,8 +1383,9 @@ func (a *Admin) handleHelp(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	a.render(w, "help", struct {
 		basePage
-		TokenRoutes []tokenRoute
-	}{a.newBasePage("help", u, r), tokenRoutes})
+		TokenRoutes   []tokenRoute
+		WebhookEvents []WebhookEvent
+	}{a.newBasePage("help", u, r), tokenRoutes, webhookEvents})
 }
 
 // --- Settings ---
@@ -1451,6 +1460,13 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 		PolicyTemplate: policyTemplate,
 		Actions:        actions,
 		Denials:        a.state.RecentDenials(),
+	}
+	if a.canDo(r, "settings.manage") {
+		page.NewWebhook, page.KeepsRequestLog = newWebhookForm(), a.RequestLogDays > 0
+		if page.Webhooks, err = a.webhookRows(); err != nil {
+			a.log.Error("admin: read webhooks", "error", err)
+			page.Error = "The webhooks could not be read."
+		}
 	}
 	if adjust != nil {
 		adjust(&page)

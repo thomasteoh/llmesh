@@ -133,6 +133,12 @@ func main() {
 	// portal (off unless configured).
 	go adminHandler.RunOIDCRevalidation(ctx)
 
+	webhooksDone := make(chan struct{})
+	go func() {
+		defer close(webhooksDone)
+		adminHandler.RunWebhooks(ctx)
+	}()
+
 	// Persistent time-series usage tracking, flushed to the state DB.
 	usageRec := admin.NewUsageRecorder(adminHandler.State(), logring.NewLogger(sink, "admin", slog.LevelInfo))
 
@@ -271,6 +277,8 @@ func main() {
 		usageRec.Close()
 		perfRec.Close()
 		requestLog.Close()
+		cancel()
+		<-webhooksDone
 		log.Info("shutdown complete")
 	}()
 

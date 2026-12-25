@@ -295,6 +295,12 @@ func TestTemplatesRender(t *testing.T) {
 			SMTPSecurity: "starttls", SMTPConfigured: true,
 			Email: "alice@example.com", EmailVerified: true,
 		}
+		hook := newWebhookForm()
+		hook.ID, hook.Name = 1, "ops"
+		hook.Deliveries = []WebhookDelivery{{Type: EventAudit, State: deliveryPending, Attempts: 1, Result: "answered 500"}, {State: deliveryPending}, {State: deliveryDone}}
+		paused := hook
+		paused.ID, paused.Enabled, paused.Format = 2, false, FormatSlack
+		d["NewWebhook"], d["KeepsRequestLog"], d["Webhooks"] = newWebhookForm(), true, []WebhookRow{hook, paused}
 		// Covers each pricing state: charged and live, estimated and live,
 		// and a configured rate whose model no longer has a worker.
 		d["Pricing"] = []any{
