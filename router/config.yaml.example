@@ -22,3 +22,6 @@ server:
 #   lease_minutes: 20       # when a job's slot is reclaimed; keep >= ttft_minutes + activity_minutes
 #   keep_alive_seconds: 15  # SSE keep-alive comments to streaming callers
 #   queue_max_depth: 0      # requests queued before new ones get a 429; 0 = no limit
+
+# request_log:              # optional - timings of each request, for the Performance page
+#   keep_days: 30           # 0 keeps none. Never holds prompts or answers.

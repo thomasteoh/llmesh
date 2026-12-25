@@ -177,6 +177,7 @@ server:
 | `timeouts.lease_minutes` | No | `20` | When a dispatched job's slot is reclaimed. Keep it at or above `ttft_minutes` + `activity_minutes`. |
 | `timeouts.keep_alive_seconds` | No | `15` | Interval of keep-alive comments to streaming callers. |
 | `timeouts.queue_max_depth` | No | `0` | Queued requests allowed before new ones get a 429. `0` is no limit. |
+| `request_log.keep_days` | No | `30` | How long the timings of each request are kept for the **Performance** page. `0` keeps none and deletes what is there. Prompts and answers are never kept. |
 
 **Start**
 
@@ -341,6 +342,8 @@ Tokens work on these endpoints only. **Help → Portal tokens** also lists their
 |---|---|
 | `GET /portal/api/usage` | `usage.view` |
 | `GET /portal/api/perf` | `usage.view` |
+| `GET /portal/api/performance` | `usage.view` |
+| `GET /portal/api/requests` | `usage.view` |
 | `GET /portal/api/jobs` | `job.view` or `client.manage` |
 | `GET /portal/api/connections` | `client.view` |
 | `GET /portal/api/logs` | `settings.view` |
@@ -514,7 +517,15 @@ Where the numbers come from, in order of preference:
 
 The portal marks a figure as approximate when some of its samples came from the second path.
 
-**In the portal.** The **Dashboard** carries a summary row (generation speed, prompt eval speed, average TTFT, average queue wait) and adds *Generation speed*, *Prompt speed*, and *First token* to the chart's metric selector, grouped by model, user, or key over 24h/7d/30d/90d. The **Clients** page breaks the last 24 hours down per machine and per model on that machine, which is how you spot a box that has thermally throttled or loaded the wrong quantisation. Members see only their own requests; admins see everything.
+**On the Performance page.** This is the detailed view: the last hour by the minute, up to 30 days in 8-hour steps.
+
+- Charts of generation speed, first token, queue wait, prompt speed, response time, and attempts by how they ended. Each shows the median and the slowest 5%, or one median line per model or client.
+- Tables by model, by client, by prompt size, and by how many jobs the client was running at once. The last one shows what sharing a machine costs in speed.
+- The requests behind the figures, slowest or latest first. Click a point on a chart to list only that period, or export up to 100,000 rows as CSV.
+
+It reads the **request log**, which has one row for every attempt, so a request that was retried has several. A row holds the request ID, model, client, user, key name, timings, token counts and outcome, but no prompt or answer. Rows are kept for `request_log.keep_days`, and never more than 500,000. The same line goes to the router's own log as `hub: attempt finished`. Members see their own requests without client names.
+
+**On the other pages.** The **Dashboard** carries a summary row (generation speed, prompt eval speed, average TTFT, average queue wait) and adds *Generation speed*, *Prompt speed*, and *First token* to the chart's metric selector, grouped by model, user, or key over 24h/7d/30d/90d. The **Clients** page breaks the last 24 hours down per machine and per model on that machine, which is how you spot a box that has thermally throttled or loaded the wrong quantisation. Members see only their own requests; admins see everything.
 
 Speeds are aggregated as total tokens ÷ total time rather than as a mean of per-request rates, so a three-token reply cannot weigh as heavily as a 4k-token one.
 
@@ -528,7 +539,7 @@ llmrouter_queue_wait_seconds{quantile="0.5",model="..."}
 llmrouter_job_duration_seconds{quantile="0.5",model="..."}
 ```
 
-Hourly aggregates are kept in the state database for 90 days, matching token usage. They hold sums, counts, and maxima rather than individual samples, so the table stays a few rows per hour no matter the request volume — which is why exact percentiles live on `/metrics` and the portal reports averages alongside worst-case figures.
+Hourly aggregates are kept in the state database for 90 days, matching token usage. They hold sums, counts, and maxima rather than individual samples, so the table stays a few rows per hour no matter the request volume — which is why the Dashboard and Clients pages report averages alongside worst-case figures. Percentiles come from the request log and `/metrics`.
 
 ---
 

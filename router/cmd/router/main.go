@@ -139,6 +139,9 @@ func main() {
 	// Persistent inference-performance tracking, likewise flushed to the state DB.
 	perfRec := admin.NewPerfRecorder(adminHandler.State(), logring.NewLogger(sink, "admin", slog.LevelInfo))
 	h.Perf = perfBridge{perfRec}
+	requestLog := admin.NewRequestLog(adminHandler.State(), cfg.RequestLogDays(admin.DefaultRequestLogDays), logring.NewLogger(sink, "admin", slog.LevelInfo))
+	h.Attempts = requestLog
+	adminHandler.RequestLogDays = cfg.RequestLogDays(admin.DefaultRequestLogDays)
 
 	apiHandler = &api.Handler{
 		Keys:              adminHandler.State(),
@@ -267,6 +270,7 @@ func main() {
 		// Flush buffered counters after in-flight requests have settled.
 		usageRec.Close()
 		perfRec.Close()
+		requestLog.Close()
 		log.Info("shutdown complete")
 	}()
 

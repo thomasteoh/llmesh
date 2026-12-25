@@ -50,6 +50,19 @@ type Config struct {
 		// requests are rejected with HTTP 429. 0 means unlimited. Default: 0.
 		QueueMaxDepth int `yaml:"queue_max_depth"`
 	} `yaml:"timeouts"`
+	RequestLog struct {
+		// KeepDays is how long the timings of each request are kept, for the
+		// Performance page. 0 keeps none. Default: 30.
+		KeepDays *int `yaml:"keep_days"`
+	} `yaml:"request_log"`
+}
+
+// RequestLogDays returns how long to keep request timings, or def if not set.
+func (c *Config) RequestLogDays(def int) int {
+	if c.RequestLog.KeepDays == nil {
+		return def
+	}
+	return max(*c.RequestLog.KeepDays, 0)
 }
 
 // Timeouts returns resolved time.Duration values, applying defaults for any zero fields.
