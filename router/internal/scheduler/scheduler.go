@@ -411,10 +411,7 @@ func (s *Scheduler) drainQueue() {
 				if !ok || held(r, client.ID, m, tier) {
 					return 0, false
 				}
-				if warmOn(r, client.ID, m) > 0 {
-					return warmHeadStart, true
-				}
-				return 0, true
+				return headStart(warmOn(r, client.ID, m), r.PrefixChain), true
 			})
 			if req == nil {
 				continue
@@ -428,9 +425,7 @@ func (s *Scheduler) drainQueue() {
 			cc := c
 			cc.InFlight = inFlight[c.ID]
 			cand := &candidate{client: cc, req: *req, warm: warmOn(req, c.ID, resolved), resolved: resolved, tier: tier}
-			if cand.warm > 0 {
-				cand.req.EnqueuedAt = cand.req.EnqueuedAt.Add(-warmHeadStart)
-			}
+			cand.req.EnqueuedAt = cand.req.EnqueuedAt.Add(-headStart(cand.warm, req.PrefixChain))
 			if best == nil || betterCandidate(cand, best) {
 				best = cand
 			}

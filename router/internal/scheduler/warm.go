@@ -31,7 +31,9 @@ const (
 	// still returns a long conversation to its own.
 	jobCostBlocks = 8
 	// warmHeadStart is how much earlier a request counts as having arrived on
-	// a client that holds its prompt. Being bounded, it cannot starve others.
+	// a client that holds its whole prompt, and in proportion for a part. So a
+	// system prompt all requests share gives none of them an edge over the one
+	// whose conversation is there. Being bounded, it cannot starve others.
 	warmHeadStart = 30 * time.Second
 
 	// A request is held for a busy client only for a match this much longer
@@ -42,6 +44,14 @@ const (
 	// tokensPerBlock is for turning blocks into time, at 4 bytes a token.
 	tokensPerBlock = reqopt.PrefixBlockBytes / 4
 )
+
+// headStart is what a request gets on a client holding warm blocks of its chain.
+func headStart(warm int, chain []uint64) time.Duration {
+	if warm == 0 {
+		return 0
+	}
+	return warmHeadStart * time.Duration(warm) / time.Duration(len(chain))
+}
 
 // servedKey is one model on one client connection.
 type servedKey struct{ client, model string }
