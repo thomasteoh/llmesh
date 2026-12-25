@@ -34,6 +34,8 @@ type fakeCanceller struct {
 	cancelled []string
 }
 
+func (f *fakeCanceller) TimeoutRequest(id string) { f.CancelRequest(id) }
+
 func (f *fakeCanceller) CancelRequest(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

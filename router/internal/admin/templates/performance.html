@@ -1,0 +1,74 @@
+{{define "content"}}
+<div class="page-head"><h1 class="page-title">Performance</h1></div>
+<div id="perf-page">
+  <div class="perf-filters">
+    <div class="seg" role="group" aria-label="Period">
+      {{range .Ranges}}<button type="button" class="seg-btn" data-range="{{.Name}}" aria-label="Last {{.Label}}">{{.Name}}</button>{{end}}
+    </div>
+    <label for="pf-model" class="visually-hidden">Model</label>
+    <select id="pf-model"><option value="">All models</option></select>
+    {{if .SeesClients}}
+    <label for="pf-client" class="visually-hidden">Client</label>
+    <select id="pf-client"><option value="">All clients</option></select>
+    {{end}}
+    <div class="seg" role="group" aria-label="Lines">
+      <button type="button" class="seg-btn" data-split="">Together</button>
+      <button type="button" class="seg-btn" data-split="model">By model</button>
+      {{if .SeesClients}}<button type="button" class="seg-btn" data-split="client">By client</button>{{end}}
+    </div>
+  </div>
+  <p class="flash error" id="pf-error" role="alert" hidden></p>
+  <p class="empty-note" id="pf-empty" hidden></p>
+  <div id="pf-body">
+    <p class="table-hint" id="pf-note"></p>
+    <div class="usage-legend" id="pf-legend"></div>
+    <div class="perf-charts">
+      <section class="panel" data-chart="generation"><h2 class="section-title">Generation speed</h2><p class="table-hint">Tokens a second while answering. Higher is better.</p></section>
+      <section class="panel" data-chart="ttft"><h2 class="section-title">First token</h2><p class="table-hint">From reaching a client to its first token, for streamed answers.</p></section>
+      <section class="panel" data-chart="queue"><h2 class="section-title">Queue wait</h2><p class="table-hint">Time waiting for a free slot.</p></section>
+      <section class="panel" data-chart="prompt"><h2 class="section-title">Prompt speed</h2><p class="table-hint">Tokens a second while reading the prompt, cached tokens left out. Higher is better.</p></section>
+      <section class="panel" data-chart="run"><h2 class="section-title">Response time</h2><p class="table-hint">From reaching a client to the end of the answer. Long answers take longer.</p></section>
+      <section class="panel" data-chart="attempts"><h2 class="section-title">Attempts</h2><p class="table-hint" id="pf-attempts-hint"></p></section>
+    </div>
+
+    {{range (list "model" "client" "size" "load")}}
+    {{if or (ne . "client") $.SeesClients}}
+    <section>
+      <div class="section-header"><h2 class="section-title">
+        {{- if eq . "model"}}Models{{else if eq . "client"}}Clients{{else if eq . "size"}}By prompt size{{else}}By jobs running at once{{end}}</h2></div>
+      {{if eq . "size"}}<p class="table-hint">Finished requests, by the prompt tokens the model had to read. Cached ones are left out.</p>
+      {{else if eq . "load"}}<p class="table-hint">Jobs the client had when each one started, including that one. If speed falls as this rises, a lower job limit may help.</p>{{end}}
+      <div class="table-scroll"><table class="data-table">
+        <thead><tr><th>{{if eq . "model"}}Model{{else if eq . "client"}}Client{{else if eq . "size"}}Tokens{{else}}Jobs{{end}}</th>
+          <th>Attempts</th><th>Failed</th><th>Generation<br>median</th><th>Generation<br>slowest 5%</th><th>First token<br>median</th><th>First token<br>slowest 5%</th><th>Queue<br>slowest 5%</th><th>Prompt speed<br>median</th><th>Cached</th></tr></thead>
+        <tbody data-table="{{.}}"></tbody>
+      </table></div>
+    </section>
+    {{end}}
+    {{end}}
+
+    <section id="pf-requests">
+      <div class="section-header"><h2 class="section-title">Requests</h2>
+        <a class="btn-secondary btn-xs" id="pf-export" href="#">Export CSV</a></div>
+      <div class="perf-filters">
+        <label for="pf-sort" class="visually-hidden">Order</label>
+        <select id="pf-sort">
+          <option value="recent">Latest first</option>
+          <option value="generation">Slowest generation</option>
+          <option value="ttft">Slowest first token</option>
+          <option value="queue">Longest queue wait</option>
+          <option value="run">Longest response</option>
+        </select>
+        <label><input type="checkbox" id="pf-failed"> Failed only</label>
+        <button type="button" class="btn-secondary btn-xs" id="pf-bucket" hidden></button>
+      </div>
+      <p class="table-hint">One row for each attempt; export for the full list. A request that was retried has several. Prompts and answers are not kept. Click a chart to see one period.</p>
+      <div class="table-scroll"><table class="data-table">
+        <thead><tr><th>Ended</th><th>Model</th>{{if .SeesClients}}<th>Client</th>{{end}}<th>User</th><th>Outcome</th><th>Queue</th><th>First token</th><th>Response</th><th>Prompt</th><th>Answer</th><th>Generation</th><th>Jobs</th></tr></thead>
+        <tbody data-table="requests"></tbody>
+      </table></div>
+    </section>
+  </div>
+</div>
+<div class="usage-tip" id="pf-tip"></div>
+{{end}}

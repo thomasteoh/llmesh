@@ -611,7 +611,7 @@ flowchart LR
     <div class="docs-section" id="performance">
       <h2 class="docs-title">Performance metrics</h2>
       <p class="docs-subtitle">How fast the mesh is, and which machine is pulling its weight</p>
-      <p class="docs-p">Every completed request is timed. The <strong>Dashboard</strong> shows the summary and lets you chart speed over time; the <strong>Clients</strong> page breaks the last 24 hours down per machine and per model on that machine. You see your own requests; admins see everyone&rsquo;s.</p>
+      <p class="docs-p">Every completed request is timed. <a href="/portal/performance">Performance</a> charts it down to the minute; the <strong>Dashboard</strong> shows a summary for up to 90 days; the <strong>Clients</strong> page breaks the last 24 hours down per machine and per model on that machine. You see your own requests; admins see everyone&rsquo;s.</p>
 
       <h3 class="docs-label">What is measured</h3>
       <div class="table-scroll mb-4">
@@ -627,6 +627,10 @@ flowchart LR
         </table>
       </div>
 
+      <h3 class="docs-label">Finding the cause of a slow spell</h3>
+      <p class="docs-p">On <strong>Performance</strong>, compare the charts for the same time. A longer queue wait means there were too few slots. Slower generation with more jobs at once means a machine is sharing itself too thinly. A slow first token with long prompts means the prompts were not in the cache. Click the chart there to list the requests of that period.</p>
+      <p class="docs-p">&ldquo;Slowest 5%&rdquo; is the value the worst twentieth of requests reach or pass. A request that was retried counts once for each attempt. Prompts and answers are not kept, and the router&rsquo;s <code>request_log.keep_days</code> sets how long the timings are.</p>
+
       <h3 class="docs-label">Where the numbers come from</h3>
       <p class="docs-p">When the backend reports its own timings, those are used: they exclude queueing and network transit, so they measure the model rather than the mesh. llama.cpp does this, and it is the only source that works for non-streaming requests &mdash; a batch response arrives as one chunk at the end, so there is no first-token moment to observe from outside.</p>
       <p class="docs-p">Otherwise the router falls back to what it saw: dispatch to first token as prompt evaluation, first token to done as generation. That works for any backend that does not report its own timings &mdash; every shim, and any llama.cpp too old to report them &mdash; but only while streaming. Where some samples came from this path, the portal says the speeds are approximate.</p>
@@ -636,7 +640,7 @@ flowchart LR
       <p class="docs-p">A machine whose generation speed has dropped against its own history has usually thermally throttled, loaded a different quantisation, or picked up competing local load. Comparing the per-model rows on the <strong>Clients</strong> page separates a slow machine from a heavy model.</p>
 
       <h3 class="docs-label">Prometheus</h3>
-      <p class="docs-p">For exact percentiles, scrape <code>/metrics</code> &mdash; it reports p50/p95/p99 per model over a rolling 10-minute window. The portal's stored history keeps hourly sums and maxima for 90 days instead of individual samples, which is why it charts averages rather than percentiles.</p>
+      <p class="docs-p"><code>/metrics</code> reports p50/p95/p99 per model over a rolling 10-minute window. The Dashboard&rsquo;s 90-day history keeps hourly sums and maxima, which is why it shows averages; Performance reads single requests and shows percentiles.</p>
       <div class="docs-code">llmrouter_generated_tokens_per_second{quantile="0.5",model="..."}
 llmrouter_prompt_tokens_per_second{quantile="0.5",model="..."}
 llmrouter_ttft_seconds{quantile="0.5",model="..."}

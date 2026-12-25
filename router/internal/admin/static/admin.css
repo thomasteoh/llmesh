@@ -608,3 +608,21 @@ html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ─── Performance page ──────────────────────────────────────── */
+
+.perf-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-3); }
+.perf-filters select { width: auto; max-width: 260px; }
+.perf-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--sp-4); margin: var(--sp-3) 0 var(--sp-6); }
+.perf-charts .section-title { margin: 0; }
+#perf-page.loading .perf-plot { opacity: .5; }
+.perf-plot { position: relative; margin-top: var(--sp-2); cursor: pointer; }
+.perf-svg { display: block; height: 170px; }
+.perf-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.perf-cross { stroke: var(--muted); stroke-width: 1; }
+.perf-selected { fill: var(--accent-soft); }
+.btn-link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.btn-link:hover { text-decoration: underline; }
+#pf-body > section { margin-bottom: var(--sp-6); }
+#pf-body > section > .table-hint { margin-bottom: var(--sp-2); }
+.perf-charts > .panel { margin: 0; }

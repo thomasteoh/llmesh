@@ -55,6 +55,11 @@ type Admin struct {
 	// authTokens holds outstanding email sign-in and address-verification links.
 	authTokens *authTokenStore
 
+	// RequestLogDays is how long the request log keeps attempts, so that the
+	// Performance page can tell an idle router from one that keeps no log. Set
+	// before serving.
+	RequestLogDays int
+
 	// failRequest ends a request that is still waiting, telling its caller why.
 	failRequest func(requestID, reason string)
 
@@ -184,7 +189,7 @@ func (a *Admin) State() *State {
 // versioned URL and any cached copy keyed by it.
 func assetVersion() string {
 	h := sha256.New()
-	for _, name := range []string{"static/admin.css", "static/admin.js"} {
+	for _, name := range []string{"static/admin.css", "static/admin.js", "static/performance.js"} {
 		b, err := adminFS.ReadFile(name)
 		if err != nil {
 			continue
@@ -229,7 +234,7 @@ func (a *Admin) parseTemplates() error {
 		},
 	}
 
-	layoutPages := []string{"dashboard", "api-keys", "clients", "teams", "settings", "help", "alias"}
+	layoutPages := []string{"dashboard", "api-keys", "clients", "teams", "settings", "help", "alias", "performance"}
 	a.tmpls = make(map[string]*template.Template)
 	for _, name := range layoutPages {
 		t, err := template.New("layout.html").Funcs(funcMap).ParseFS(
@@ -427,6 +432,11 @@ func (a *Admin) registerRoutes() {
 
 	// Performance JSON API — time-series inference speed (members see their own only)
 	mux.HandleFunc("/portal/api/perf", a.requireAuth(a.handlePerfJSON))
+
+	// The request log behind the Performance page, scoped the same way.
+	mux.HandleFunc("/portal/performance", a.requireAuth(a.handlePerformancePage))
+	mux.HandleFunc("/portal/api/performance", a.requireAuth(a.handlePerformanceJSON))
+	mux.HandleFunc("/portal/api/requests", a.requireAuth(a.handleRequestsJSON))
 
 	// Logs JSON API (admin-only)
 	mux.HandleFunc("/portal/api/logs", a.requirePerm("settings.view", a.handleLogsJSON))

@@ -60,7 +60,7 @@ func TestRecordPerf_AttributesOwnerModelAndClient(t *testing.T) {
 	h.Perf = cap
 
 	rec, doneAt := finishedJob(true, true)
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, "stop", doneAt)
 
 	if len(cap.got) != 1 {
 		t.Fatalf("want 1 sample, got %d", len(cap.got))
@@ -84,7 +84,7 @@ func TestRecordPerf_StreamingFallbackSplitsPrefillAndDecode(t *testing.T) {
 
 	rec, doneAt := finishedJob(true, true)
 	// No backend timings, so the router falls back to its own observations.
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, "stop", doneAt)
 
 	s := cap.got[0]
 	if s.FromBackend {
@@ -114,7 +114,7 @@ func TestRecordPerf_FallbackExcludesCachedPromptTokens(t *testing.T) {
 	// of the ~125 tok/s actually achieved.
 	h.recordPerf(rec, &types.UsageInfo{
 		PromptTokens: 800, CacheReadTokens: 750, CompletionTokens: 100,
-	}, doneAt)
+	}, "stop", doneAt)
 
 	s := cap.got[0]
 	if s.PrefillTokens != 50 {
@@ -131,7 +131,7 @@ func TestRecordPerf_FullCacheHitRecordsNoPrefillRate(t *testing.T) {
 	// Every prompt token was cached, so there is no prefill throughput to report.
 	h.recordPerf(rec, &types.UsageInfo{
 		PromptTokens: 800, CacheReadTokens: 800, CompletionTokens: 100,
-	}, doneAt)
+	}, "stop", doneAt)
 
 	s := cap.got[0]
 	if s.PrefillTokens != 0 || s.PrefillMS != 0 {
@@ -157,7 +157,7 @@ func TestRecordPerf_BackendTimingsPreferredOverObservation(t *testing.T) {
 		Timings: &types.Timings{
 			PromptN: 780, PromptMS: 250, PredictedN: 100, PredictedMS: 1800,
 		},
-	}, doneAt)
+	}, "stop", doneAt)
 
 	s := cap.got[0]
 	if !s.FromBackend {
@@ -184,7 +184,7 @@ func TestRecordPerf_BatchRequestRecordsNoTTFT(t *testing.T) {
 	// which sets firstChunkAt at what is really the completion moment. Treating
 	// that as a first token would report a TTFT equal to the total duration.
 	rec, doneAt := finishedJob(false, true)
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, "stop", doneAt)
 
 	s := cap.got[0]
 	if s.TTFTMS != 0 {
@@ -208,7 +208,7 @@ func TestRecordPerf_BatchRequestUsesBackendTimings(t *testing.T) {
 	h.recordPerf(rec, &types.UsageInfo{
 		PromptTokens: 800, CompletionTokens: 100,
 		Timings: &types.Timings{PromptN: 800, PromptMS: 300, PredictedN: 100, PredictedMS: 1900},
-	}, doneAt)
+	}, "stop", doneAt)
 
 	s := cap.got[0]
 	// Backend timings are the only way a batch request contributes throughput.
@@ -226,7 +226,7 @@ func TestRecordPerf_NoUsageStillRecordsDurations(t *testing.T) {
 
 	rec, doneAt := finishedJob(true, true)
 	// A backend that reports no usage at all still yields timing data.
-	h.recordPerf(rec, nil, doneAt)
+	h.recordPerf(rec, nil, "stop", doneAt)
 
 	if len(cap.got) != 1 {
 		t.Fatalf("want 1 sample, got %d", len(cap.got))
@@ -251,7 +251,7 @@ func TestRecordPerf_UnusableBackendTimingsFallBack(t *testing.T) {
 	h.recordPerf(rec, &types.UsageInfo{
 		PromptTokens: 800, CompletionTokens: 100,
 		Timings: &types.Timings{},
-	}, doneAt)
+	}, "stop", doneAt)
 
 	s := cap.got[0]
 	if s.FromBackend {
@@ -268,7 +268,7 @@ func TestRecordPerf_NoFirstTokenRecordsOnlyDurations(t *testing.T) {
 	// A streaming request that completed without ever emitting a content token
 	// (e.g. a pure tool call, or an immediate stop).
 	rec, doneAt := finishedJob(true, false)
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 0}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 0}, "stop", doneAt)
 
 	s := cap.got[0]
 	if s.TTFTMS != 0 || s.PrefillMS != 0 || s.DecodeMS != 0 {
@@ -281,7 +281,7 @@ func TestRecordPerf_NoRecorderIsNoOp(t *testing.T) {
 	h := New(slog.Default())
 	rec, doneAt := finishedJob(true, true)
 	// Must not panic when performance tracking is disabled.
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 10, CompletionTokens: 5}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 10, CompletionTokens: 5}, "stop", doneAt)
 }
 
 func TestRecordPerf_FeedsLatencyHistograms(t *testing.T) {
@@ -292,7 +292,7 @@ func TestRecordPerf_FeedsLatencyHistograms(t *testing.T) {
 	h.recordPerf(rec, &types.UsageInfo{
 		PromptTokens: 800, CompletionTokens: 100,
 		Timings: &types.Timings{PromptN: 800, PromptMS: 1000, PredictedN: 100, PredictedMS: 1000},
-	}, doneAt)
+	}, "stop", doneAt)
 
 	var b strings.Builder
 	h.Latency.WritePrometheus(&b)
@@ -316,7 +316,7 @@ func TestRecordPerf_UnmeasuredThroughputIsNotScraped(t *testing.T) {
 	// A batch request with no backend timings yields no throughput measurement, so
 	// nothing should be observed — a zero would drag the reported percentiles down.
 	rec, doneAt := finishedJob(false, true)
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, "stop", doneAt)
 
 	var b strings.Builder
 	h.Latency.WritePrometheus(&b)
@@ -409,7 +409,7 @@ func TestRecordPerf_TTFTExcludesQueueWaitSoTheyCompose(t *testing.T) {
 	h.Perf = cap
 
 	rec, doneAt := finishedJob(true, true)
-	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, doneAt)
+	h.recordPerf(rec, &types.UsageInfo{PromptTokens: 800, CompletionTokens: 100}, "stop", doneAt)
 
 	s := cap.got[0]
 	// The portal shows queue wait and TTFT side by side, and /metrics reports TTFT

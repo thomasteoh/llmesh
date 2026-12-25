@@ -71,6 +71,7 @@ type testStack struct {
 	Stats       *stats.Stats
 	Store       *correlation.Store
 	State       *admin.State
+	Hub         *hub.Hub
 	Perf        *admin.PerfRecorder
 	Cleanup     func()
 }
@@ -152,6 +153,9 @@ func setupTestStack(t *testing.T) *testStack {
 
 	perfRec := admin.NewPerfRecorder(st, slog.Default())
 	h.Perf = perfBridge{perfRec}
+	requestLog := admin.NewRequestLog(adminHandler.State(), admin.DefaultRequestLogDays, slog.Default())
+	t.Cleanup(requestLog.Close)
+	h.Attempts = requestLog
 	t.Cleanup(perfRec.Close)
 
 	sched := scheduler.New(q, h, adminHandler.State(), slog.Default())
@@ -220,6 +224,7 @@ func setupTestStack(t *testing.T) *testStack {
 		Stats:       reqStats,
 		Store:       store,
 		State:       st,
+		Hub:         h,
 		Perf:        perfRec,
 		Cleanup:     func() { sched.Stop() },
 	}

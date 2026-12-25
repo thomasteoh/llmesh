@@ -72,6 +72,8 @@ type UsageRecorder interface {
 // CancelRequest broadcasts a cancel to the client holding the given requestID.
 type Canceller interface {
 	CancelRequest(requestID string)
+	// TimeoutRequest does the same for one given up on, not one given up.
+	TimeoutRequest(requestID string)
 }
 
 // ModelAuthorizer decides which models an API key may use. Satisfied by
@@ -236,6 +238,14 @@ func (h *Handler) cancelRequest(reqID string) {
 	h.Queue.PopByID(reqID) // no-op if already dispatched
 	if h.Canceller != nil {
 		h.Canceller.CancelRequest(reqID)
+	}
+}
+
+// timeoutRequest is cancelRequest for a request whose worker ran out of time.
+func (h *Handler) timeoutRequest(reqID string) {
+	h.Queue.PopByID(reqID)
+	if h.Canceller != nil {
+		h.Canceller.TimeoutRequest(reqID)
 	}
 }
 
@@ -767,7 +777,7 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-
 			}
 		case <-idle.C:
 			apiLogger().Warn("api: coalesced worker silent, cancelling", "request_id", req.ID, "timeout", activity.String())
-			h.cancelRequest(req.ID)
+			h.timeoutRequest(req.ID)
 			return
 		}
 	}
@@ -987,12 +997,12 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			flusher.Flush()
 		case <-queueTimer.C:
 			apiLogger().Error("api: stream timeout", "request_id", req.ID, "timeout", ttft.String())
-			h.cancelRequest(req.ID)
+			h.timeoutRequest(req.ID)
 			streamError("request timed out waiting for a worker")
 			return
 		case <-activityTimer.C:
 			apiLogger().Warn("api: stream worker silent", "request_id", req.ID, "timeout", activity.String())
-			h.cancelRequest(req.ID)
+			h.timeoutRequest(req.ID)
 			streamError("worker stopped responding")
 			return
 		case <-r.Context().Done():
@@ -1111,13 +1121,13 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			}
 		case <-overall.C:
 			apiLogger().Error("api: batch timeout", "request_id", req.ID, "timeout", batch.String())
-			h.cancelRequest(req.ID)
+			h.timeoutRequest(req.ID)
 			serviceUnavailable(w, "request timed out: the answer took longer than "+batch.String()+"; stream it, or raise timeouts.batch_minutes")
 			return
 		case <-idle.C:
 			if !started {
 				apiLogger().Error("api: batch request never started", "request_id", req.ID, "timeout", h.ttftTimeout().String())
-				h.cancelRequest(req.ID)
+				h.timeoutRequest(req.ID)
 				serviceUnavailable(w, "request timed out waiting for a worker")
 				return
 			}
@@ -1125,7 +1135,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			if req.Attempts < types.MaxAttempts {
 				apiLogger().Warn("api: batch worker silent, requeuing",
 					"request_id", req.ID, "attempt", req.Attempts, "max_attempts", types.MaxAttempts)
-				h.cancelRequest(req.ID)
+				h.timeoutRequest(req.ID)
 				// Drain any stale chunks from the cancelled dispatch.
 			drainStale:
 				for {
@@ -1156,7 +1166,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				continue
 			}
 			apiLogger().Error("api: batch worker silent", "request_id", req.ID, "timeout", activity.String(), "attempts", req.Attempts)
-			h.cancelRequest(req.ID)
+			h.timeoutRequest(req.ID)
 			serviceUnavailable(w, "worker stopped responding")
 			return
 		case <-r.Context().Done():

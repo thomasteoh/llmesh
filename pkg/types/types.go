@@ -542,6 +542,50 @@ type DrainingMsg struct {
 // Defined here so the api package can use it without importing hub.
 const MaxAttempts = 3
 
+// How an attempt at a request ended, in Attempt.Outcome.
+const (
+	OutcomeOK      = "ok"
+	OutcomeError   = "error"   // the worker or its backend reported a failure
+	OutcomeLimited = "limited" // the backend is limiting requests
+	OutcomeLost    = "lost"    // the client disconnected or gave the job back
+	OutcomeTimeout = "timeout" // the worker went silent or took too long
+	OutcomeStopped = "stopped" // the caller left, or someone cancelled it
+)
+
+// Attempt is one run of a request on one client, as the request log keeps it. A
+// request that is retried has several. It holds no text from the request or
+// its answer. Durations are in milliseconds, and 0 is "not measured".
+type Attempt struct {
+	At        time.Time // when it ended
+	RequestID string
+	Number    int    // from 1
+	Model     string // the one that ran
+	Requested string // the name the caller used, if it was another
+	Client    string // "owner/name"
+	Owner     string
+	KeyLabel  string
+	Stream    bool
+	Outcome   string
+	Status    int // the error status the worker reported, if any
+	Finish    string
+	Running   int // jobs on the client when this one started, itself included
+
+	QueueMS float64 // enqueue to dispatch; for a retry, earlier attempts too
+	TTFTMS  float64 // dispatch to first token, streaming only
+	RunMS   float64 // dispatch to end
+
+	// Speeds are over these pairs, which are known together or not at all.
+	PrefillMS     float64
+	PrefillTokens int
+	DecodeMS      float64
+	DecodeTokens  int
+
+	PromptTokens     int
+	CachedTokens     int
+	CompletionTokens int
+	FromBackend      bool // the backend timed itself
+}
+
 // AliasTarget is one model an alias can resolve to, together with its preference
 // tier. Lower Priority is preferred: the scheduler dispatches to the lowest tier
 // that has a free slot right now, and spills to the next tier when it does not.

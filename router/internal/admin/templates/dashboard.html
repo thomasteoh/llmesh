@@ -5,7 +5,7 @@
 {{define "active-models-list"}}
       {{range .Models}}
       <tr>
-        <td data-label="Model" class="cell-name"><span class="text-mono">{{.Name}}</span>{{template "copy-name" .Name}}</td>
+        <td data-label="Model" class="cell-name"><a class="text-mono" href="/portal/performance?model={{.Name}}" title="How {{.Name}} has performed">{{.Name}}</a>{{template "copy-name" .Name}}</td>
         <td data-label="Context">{{template "context-window" .Context}}</td>
         <td data-label="Input">{{range $i, $m := .Modalities}}{{if $i}}, {{end}}{{$m}}{{else}}<span class="muted" title="The machines serving this model did not say what it accepts.">unknown</span>{{end}}</td>
         <td data-label="Aliases" class="cell-wrap">{{range $i, $a := .Aliases}}{{if $i}}, {{end}}<span class="text-mono">{{$a}}</span>{{else}}<span class="muted">&ndash;</span>{{end}}</td>
@@ -117,6 +117,7 @@
 <section id="usage-card">
   <div class="section-header">
     <h2 class="section-title">Usage and speed</h2>
+    <a href="/portal/performance">Performance in detail</a>
     <div class="seg" id="usage-range" role="group" aria-label="Period">
       <button class="seg-btn" data-usage-range="24h">24h</button>
       <button class="seg-btn active" data-usage-range="7d">7d</button>

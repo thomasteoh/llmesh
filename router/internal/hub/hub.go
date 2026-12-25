@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -191,6 +192,7 @@ type InFlightRecord struct {
 	ClientName   string // name of the client connection that holds this job
 	Req          types.InferenceRequest
 	DispatchedAt time.Time // when the job was dispatched to this client
+	Running      int       // jobs on the client once this one joined them
 	LeaseExpiry  time.Time // DispatchedAt + LeaseDuration; the floor for LeaseDeadline
 	live         *jobLiveStats
 }
@@ -313,6 +315,8 @@ type Hub struct {
 	// Perf persists per-request inference performance for the portal's charts.
 	// Optional; nil disables performance tracking.
 	Perf PerfRecorder
+	// Attempts keeps a record of every attempt; nil keeps none.
+	Attempts AttemptLog
 	// OnServed, if set, is told how each completed request's prompt was
 	// handled: the tokens evaluated and the time that took, when known, and
 	// the tokens the backend reported reusing. Must be set before use.
@@ -323,6 +327,12 @@ type Hub struct {
 // Satisfied by *admin.PerfRecorder (duck typing — no import needed).
 type PerfRecorder interface {
 	RecordPerf(PerfSample)
+}
+
+// AttemptLog is told of every attempt that ends, however it ends. Called on the
+// message path, so it must not block.
+type AttemptLog interface {
+	RecordAttempt(types.Attempt)
 }
 
 // PerfSample is one completed request's timing and throughput measurements.
@@ -423,6 +433,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, name, owner, token
 			continue // lease reaper or a stale message already handled this job
 		}
 		client.DecrInFlight()
+		h.attemptFailed(rec, types.OutcomeLost, 0)
 		req := retryRequest(rec.Req)
 		// Only retry when no output was delivered; retrying a partially-streamed
 		// request would concatenate the retry onto the partial response.
@@ -676,7 +687,7 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		}
 		if msg.Done {
 			if rec, ok := h.untrackJob(msg.RequestID, client.ID); ok {
-				h.recordPerf(rec, msg.Usage, time.Now())
+				h.recordPerf(rec, msg.Usage, msg.FinishReason, time.Now())
 				client.DecrInFlight()
 				if h.OnAvailable != nil {
 					h.OnAvailable()
@@ -706,6 +717,11 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		}
 		client.DecrInFlight()
 		limited := h.noteLimit(client, rec.Req.Model, msg)
+		if limited {
+			h.attemptFailed(rec, types.OutcomeLimited, msg.Status)
+		} else {
+			h.attemptFailed(rec, types.OutcomeError, msg.Status)
+		}
 		if h.OnAvailable != nil {
 			h.OnAvailable()
 		}
@@ -765,6 +781,7 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			}
 			return
 		}
+		h.attemptFailed(rec, types.OutcomeLost, 0)
 		req := retryRequest(rec.Req)
 		// Re-dispatch on release (e.g. graceful shutdown), but only while
 		// attempts remain and no output was delivered — otherwise a client that
@@ -1189,6 +1206,9 @@ func (h *Hub) TrackJob(clientID string, req types.InferenceRequest) bool {
 		h.jobsByClient[clientID] = make(map[string]struct{})
 	}
 	h.jobsByClient[clientID][req.ID] = struct{}{}
+	rec := h.jobs[req.ID]
+	rec.Running = len(h.jobsByClient[clientID])
+	h.jobs[req.ID] = rec
 	return true
 }
 
@@ -1244,10 +1264,82 @@ func millis(d time.Duration) float64 {
 // falls back to what it observed from the outside — dispatch to first token as
 // prefill, first token to done as decode — which is meaningful only while
 // streaming, since a batch response arrives as a single chunk at the end.
-func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, doneAt time.Time) {
-	if h.Perf == nil && h.Latency == nil && h.OnServed == nil {
-		return
+func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, finish string, doneAt time.Time) {
+	s := measure(rec, usage, doneAt)
+	h.logAttempt(rec, s, types.OutcomeOK, 0, finish, usage, doneAt)
+
+	if h.OnServed != nil {
+		h.OnServed(rec.ClientID, rec.Req, s.PrefillTokens, s.PrefillMS, s.CachedTokens)
 	}
+
+	// The same two throughput figures also feed the /metrics histograms, which
+	// give percentiles over a short window that the hourly buckets cannot.
+	if h.Latency != nil {
+		if s.PrefillMS > 0 && s.PrefillTokens > 0 {
+			h.Latency.RecordPromptThroughput(rec.Req.Model, float64(s.PrefillTokens)/(s.PrefillMS/1000))
+		}
+		if s.DecodeMS > 0 && s.DecodeTokens > 0 {
+			h.Latency.RecordGenThroughput(rec.Req.Model, float64(s.DecodeTokens)/(s.DecodeMS/1000))
+		}
+		// Tokens are recorded from the reported usage rather than the derived
+		// prefill/decode figures above, which exclude cached prompt tokens and
+		// drop out entirely when a backend reports no timings. What the window
+		// should show is what the request actually consumed.
+		if usage != nil {
+			h.Latency.RecordTokens(rec.Req.Model, usage.PromptTokens, usage.CompletionTokens)
+		}
+	}
+	if h.Perf != nil {
+		h.Perf.RecordPerf(s)
+	}
+}
+
+// attemptFailed records an attempt that ended without a whole answer.
+func (h *Hub) attemptFailed(rec InFlightRecord, outcome string, status int) {
+	now := time.Now()
+	h.logAttempt(rec, measure(rec, nil, now), outcome, status, "", nil, now)
+}
+
+func (h *Hub) logAttempt(rec InFlightRecord, s PerfSample, outcome string, status int, finish string, usage *types.UsageInfo, doneAt time.Time) {
+	a := types.Attempt{
+		At: doneAt, RequestID: rec.Req.ID, Number: rec.Req.Attempts + 1,
+		Model: s.Model, Client: s.Client, Owner: s.Owner, KeyLabel: s.KeyLabel,
+		Stream: rec.Req.Stream, Outcome: outcome, Status: status, Finish: finish, Running: rec.Running,
+		QueueMS: s.QueueMS, TTFTMS: s.TTFTMS, RunMS: millis(doneAt.Sub(rec.DispatchedAt)),
+		PrefillMS: s.PrefillMS, PrefillTokens: s.PrefillTokens, DecodeMS: s.DecodeMS, DecodeTokens: s.DecodeTokens,
+		PromptTokens: s.PromptTokens, CachedTokens: s.CachedTokens, FromBackend: s.FromBackend,
+	}
+	if rec.Req.RequestedModel != s.Model {
+		a.Requested = rec.Req.RequestedModel
+	}
+	if usage != nil {
+		a.CompletionTokens = usage.CompletionTokens
+	}
+	args := []any{"request_id", a.RequestID, "attempt", a.Number, "outcome", outcome, "model", a.Model, "client", a.Client,
+		"running", a.Running, "queue_ms", int(a.QueueMS), "run_ms", int(a.RunMS)}
+	if a.TTFTMS > 0 {
+		args = append(args, "ttft_ms", int(a.TTFTMS))
+	}
+	if a.PrefillMS > 0 {
+		args = append(args, "prompt_tok_per_sec", int(float64(a.PrefillTokens)/a.PrefillMS*1000))
+	}
+	if a.DecodeMS > 0 {
+		args = append(args, "gen_tok_per_sec", math.Round(float64(a.DecodeTokens)/a.DecodeMS*10000)/10)
+	}
+	if usage != nil {
+		args = append(args, "prompt_tokens", a.PromptTokens, "cached_tokens", a.CachedTokens, "completion_tokens", a.CompletionTokens)
+	}
+	if status != 0 {
+		args = append(args, "status", status)
+	}
+	h.log.Info("hub: attempt finished", args...)
+	if h.Attempts != nil {
+		h.Attempts.RecordAttempt(a)
+	}
+}
+
+// measure works out an attempt's timings; usage is nil if it was not reported.
+func measure(rec InFlightRecord, usage *types.UsageInfo, doneAt time.Time) PerfSample {
 	s := PerfSample{
 		Owner:    rec.Req.Owner,
 		KeyLabel: rec.Req.APIKeyLabel,
@@ -1300,30 +1392,7 @@ func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, doneAt time
 		}
 	}
 
-	if h.OnServed != nil {
-		h.OnServed(rec.ClientID, rec.Req, s.PrefillTokens, s.PrefillMS, s.CachedTokens)
-	}
-
-	// The same two throughput figures also feed the /metrics histograms, which
-	// give percentiles over a short window that the hourly buckets cannot.
-	if h.Latency != nil {
-		if s.PrefillMS > 0 && s.PrefillTokens > 0 {
-			h.Latency.RecordPromptThroughput(rec.Req.Model, float64(s.PrefillTokens)/(s.PrefillMS/1000))
-		}
-		if s.DecodeMS > 0 && s.DecodeTokens > 0 {
-			h.Latency.RecordGenThroughput(rec.Req.Model, float64(s.DecodeTokens)/(s.DecodeMS/1000))
-		}
-		// Tokens are recorded from the reported usage rather than the derived
-		// prefill/decode figures above, which exclude cached prompt tokens and
-		// drop out entirely when a backend reports no timings. What the window
-		// should show is what the request actually consumed.
-		if usage != nil {
-			h.Latency.RecordTokens(rec.Req.Model, usage.PromptTokens, usage.CompletionTokens)
-		}
-	}
-	if h.Perf != nil {
-		h.Perf.RecordPerf(s)
-	}
+	return s
 }
 
 // LookupInFlightJob returns the in-flight record for requestID, if any.
@@ -1367,7 +1436,13 @@ func (h *Hub) AllInFlightJobs() []InFlightRecord {
 // If the request is not currently in-flight (already completed, expired, or
 // never dispatched) the cancel message is still broadcast so any stale
 // processing is stopped, but there is nothing to untrack.
-func (h *Hub) CancelRequest(requestID string) {
+func (h *Hub) CancelRequest(requestID string) { h.cancel(requestID, types.OutcomeStopped) }
+
+// TimeoutRequest is CancelRequest for a request whose worker went silent or took
+// too long, which counts against the worker.
+func (h *Hub) TimeoutRequest(requestID string) { h.cancel(requestID, types.OutcomeTimeout) }
+
+func (h *Hub) cancel(requestID, outcome string) {
 	// Atomically remove the job record so we get the clientID for the decrement.
 	h.mu.Lock()
 	rec, existed := h.jobs[requestID]
@@ -1385,6 +1460,7 @@ func (h *Hub) CancelRequest(requestID string) {
 		if ok {
 			client.DecrInFlight()
 		}
+		h.attemptFailed(rec, outcome, 0)
 		h.log.Info("hub: cancel freed slot", "request_id", requestID, "client_id", rec.ClientID)
 		if h.OnAvailable != nil {
 			h.OnAvailable()
@@ -1592,6 +1668,7 @@ func (h *Hub) handleExpiredLeases() {
 			"silent_for", now.Sub(rec.LeaseDeadline().Add(-LeaseDuration)).String(),
 		)
 		h.DecrInFlight(rec.ClientID)
+		h.attemptFailed(rec, types.OutcomeTimeout, 0)
 		// Cancel the job on the client (it may still be processing).
 		h.SendToClient(rec.ClientID, types.CancelMsg{
 			Type:      "cancel",
