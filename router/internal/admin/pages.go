@@ -1616,6 +1616,7 @@ var optFormKeys = []string{
 	"reqopt.coalesce_normalize",
 	"reqopt.prefix_affinity",
 	"reqopt.prefix_wait",
+	"reqopt.response_cache",
 	"reqopt.clean_requests",
 	"reqopt.clean_aggressive",
 	"reqopt.clamp_params",
@@ -1626,6 +1627,18 @@ func (a *Admin) handleOptimizationUpdate(w http.ResponseWriter, r *http.Request)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
+	}
+	if v := strings.TrimSpace(r.FormValue("response_cache_minutes")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			err = fmt.Errorf("%q is not a number of minutes", v)
+		} else {
+			err = a.state.SetResponseCacheMinutes(n)
+		}
+		if err != nil {
+			a.renderSettings(w, r, u, "", err.Error())
+			return
+		}
 	}
 	if err := a.state.SetDropSystemLines(r.FormValue("drop_system_lines")); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())

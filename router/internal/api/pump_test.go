@@ -110,7 +110,7 @@ func TestPumpForFollowers_FinishesAfterOriginalDisconnects(t *testing.T) {
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
 		close(done)
 	}()
 
@@ -149,7 +149,7 @@ func TestPumpForFollowers_CancelsWhenAllFollowersLeave(t *testing.T) {
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
 		close(done)
 	}()
 
@@ -180,7 +180,7 @@ func TestPumpForFollowers_CancelsOnSilentWorker(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", make(chan types.ChunkMsg), partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan types.ChunkMsg), partialAnswer{})
 		close(done)
 	}()
 
@@ -204,7 +204,7 @@ func TestPumpForFollowers_TruncatedStreamFailsFollowers(t *testing.T) {
 	ch <- types.ChunkMsg{Delta: "half an ans"}
 	close(ch)
 
-	h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+	h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
 
 	text, sawDone := collect(t, sub)
 	if text != "half an ans" {
@@ -225,7 +225,7 @@ func TestPumpForFollowers_NoticesAFollowerLeaving(t *testing.T) {
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch, partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
 		close(done)
 	}()
 	reg.Unsubscribe("h", live)

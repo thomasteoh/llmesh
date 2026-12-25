@@ -734,6 +734,13 @@
           </div>
 
           <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.response_cache" {{if .Opt.ResponseCache}}checked{{end}}> Repeat stored answers</label>
+            <p class="hint">When a user sends exactly the same request again, return the earlier answer without running it. Applies to requests with temperature 0, and to any that send <code>Cache-Control: max-age=</code> with a number of seconds. <code>no-cache</code> and <code>no-store</code> opt out. Answers are held in memory only and never shared between users.</p>
+            <label for="response-cache-minutes">Keep answers for (minutes)</label>
+            <input id="response-cache-minutes" type="number" min="1" max="1440" name="response_cache_minutes" value="{{printf "%.0f" .Opt.ResponseCacheTTL.Minutes}}" class="input-num">
+          </div>
+
+          <div class="form-group mb-3">
             <label for="drop-system-lines">Drop system prompt lines starting with</label>
             <textarea id="drop-system-lines" name="drop_system_lines" rows="3" class="code-input" spellcheck="false">{{range $i, $l := .Opt.DropSystemLines}}{{if $i}}&#10;{{end}}{{$l}}{{end}}</textarea>
             <p class="hint">One beginning per line. Some tools open the system prompt with an ID or a time that changes between requests, which stops backends reusing anything after it. Requests passed on in the caller's own API format are not changed.</p>

@@ -16,6 +16,13 @@ func TestRequestOpts_DefaultsAndChoices(t *testing.T) {
 	if o := s.RequestOpts(); o.PrefixAffinity || !slices.Equal(o.DropSystemLines, []string{"x-id:", "Date now"}) {
 		t.Errorf("after choosing: %+v", o)
 	}
+	if o := s.RequestOpts(); o.ResponseCache || o.ResponseCacheTTL != 10*time.Minute {
+		t.Errorf("response cache defaults: %+v", o)
+	}
+	must(t, s.SetResponseCacheMinutes(5))
+	if s.SetResponseCacheMinutes(0) == nil || s.RequestOpts().ResponseCacheTTL != 5*time.Minute {
+		t.Error("response cache time not kept, or 0 accepted")
+	}
 	// A beginning short enough to match most lines is a mistake.
 	if s.SetDropSystemLines("a") == nil {
 		t.Error("accepted a one-letter beginning")

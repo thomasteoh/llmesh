@@ -257,12 +257,20 @@ type RequestOptimization struct {
 	// ClampParams clamps out-of-range sampling parameters (temperature, top_p)
 	// into their valid ranges rather than forwarding invalid values.
 	ClampParams bool `json:"clamp_params"`
+	// ResponseCache repeats a stored answer to a user who sends exactly the
+	// same request again within ResponseCacheTTL, if it has temperature 0 or
+	// the caller accepts it.
+	ResponseCache    bool          `json:"response_cache"`
+	ResponseCacheTTL time.Duration `json:"response_cache_ttl"`
 }
+
+// DefaultResponseCacheTTL applies until an admin sets another.
+const DefaultResponseCacheTTL = 10 * time.Minute
 
 // DefaultRequestOptimization is what applies until an admin chooses: the
 // options that only affect where and when a request runs.
 func DefaultRequestOptimization() RequestOptimization {
-	return RequestOptimization{PrefixAffinity: true, PrefixWait: true}
+	return RequestOptimization{PrefixAffinity: true, PrefixWait: true, ResponseCacheTTL: DefaultResponseCacheTTL}
 }
 
 // --- WebSocket message types ---

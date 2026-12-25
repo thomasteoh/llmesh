@@ -431,6 +431,15 @@ Prompt caching is handled at the backend, not the router, and it already works w
 
 Anthropic-style `cache_control` markers on message blocks pass through to the backend untouched, but the router does not interpret them; caching is driven by the backend's own prefix matching.
 
+### Response cache
+
+Off by default, under **Settings → Optimization**. When a user sends exactly the same request again within the time set there (10 minutes at first), the router returns the earlier answer without running it. It suits scripts and tests that repeat themselves. Leave it off while comparing models or measuring speed.
+
+- **Which requests:** those with `temperature: 0`. Any other can ask for it with `Cache-Control: max-age=<seconds>`.
+- **Opting out:** `Cache-Control: no-cache` answers afresh and stores that answer. `no-store` leaves the cache out of it.
+- **Seeing it work:** responses carry `X-Cache: HIT` or `MISS`, and a hit has its `Age` in seconds.
+- **What is kept:** complete answers only, up to 64 MB in memory, never on disk and never shared between users. A repeat uses no tokens and counts towards no budget.
+
 ---
 
 ### 3. Shim (optional)

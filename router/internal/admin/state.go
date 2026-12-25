@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1687,6 +1688,7 @@ var optKeys = map[string]func(*types.RequestOptimization) *bool{
 	"reqopt.coalesce_normalize": func(o *types.RequestOptimization) *bool { return &o.CoalesceNormalize },
 	"reqopt.prefix_affinity":    func(o *types.RequestOptimization) *bool { return &o.PrefixAffinity },
 	"reqopt.prefix_wait":        func(o *types.RequestOptimization) *bool { return &o.PrefixWait },
+	"reqopt.response_cache":     func(o *types.RequestOptimization) *bool { return &o.ResponseCache },
 	"reqopt.clean_requests":     func(o *types.RequestOptimization) *bool { return &o.CleanRequests },
 	"reqopt.clean_aggressive":   func(o *types.RequestOptimization) *bool { return &o.CleanAggressive },
 	"reqopt.clamp_params":       func(o *types.RequestOptimization) *bool { return &o.ClampParams },
@@ -1712,6 +1714,9 @@ func (s *State) RequestOpts() types.RequestOptimization {
 		}
 		if accessor, ok := optKeys[key]; ok {
 			*accessor(&o) = value == "1"
+		}
+		if n, err := strconv.Atoi(value); key == responseCacheMinutesKey && err == nil {
+			o.ResponseCacheTTL = time.Duration(n) * time.Minute
 		}
 		if key == dropSystemLinesKey {
 			o.DropSystemLines = strings.Split(value, "\n")
@@ -1741,6 +1746,20 @@ func (s *State) SetRequestOpt(key string, enabled bool) error {
 		return err
 	}
 	return nil
+}
+
+const responseCacheMinutesKey = "reqopt.response_cache_minutes"
+
+// SetResponseCacheMinutes stores how long the response cache keeps an answer.
+func (s *State) SetResponseCacheMinutes(n int) error {
+	if n < 1 || n > 1440 {
+		return fmt.Errorf("the response cache can keep answers for 1 to 1440 minutes")
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		responseCacheMinutesKey, strconv.Itoa(n))
+	return err
 }
 
 const dropSystemLinesKey = "reqopt.drop_system_lines"

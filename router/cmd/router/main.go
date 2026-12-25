@@ -22,6 +22,7 @@ import (
 	"llmesh/router/internal/latency"
 	"llmesh/router/internal/logring"
 	"llmesh/router/internal/queue"
+	"llmesh/router/internal/respcache"
 	"llmesh/router/internal/scheduler"
 	"llmesh/router/internal/stats"
 )
@@ -157,12 +158,15 @@ func main() {
 		ModelAttrs:        []api.ModelAttrSource{h, adminHandler.State()},
 		ProxyHops:         cfg.ProxyHops(),
 		Dedup:             dedup.New(logring.NewLogger(sink, "dedup", slog.LevelInfo)),
+		Cache:             respcache.New(),
 		MaxRequestBytes:   cfg.MaxRequestBytes(),
 		TTFTTimeout:       timeouts.TTFT,
 		ActivityTimeout:   timeouts.Activity,
 		BatchTimeout:      timeouts.Batch,
 		KeepAliveInterval: timeouts.KeepAlive,
 	}
+
+	go expireAnswers(ctx, apiHandler.Cache, adminHandler.State())
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", rootToPortal)
@@ -273,6 +277,25 @@ func main() {
 
 // shutdownReason is what callers still waiting at shutdown are told.
 const shutdownReason = "the router is shutting down, try again shortly"
+
+// expireAnswers drops stored answers once they are too old to be used, and all
+// of them soon after the response cache is switched off.
+func expireAnswers(ctx context.Context, c *respcache.Cache, state *admin.State) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			opts := state.RequestOpts()
+			if !opts.ResponseCache {
+				opts.ResponseCacheTTL = 0
+			}
+			c.Expire(opts.ResponseCacheTTL)
+		}
+	}
+}
 
 // perfBridge lets the hub hand performance samples to the admin recorder without
 // either package importing the other, following the same decoupling the api
