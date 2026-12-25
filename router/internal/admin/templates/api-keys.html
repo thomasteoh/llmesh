@@ -73,9 +73,16 @@
     {{if .FormError}}<p class="form-error" role="alert">{{.FormError}}</p>{{end}}
   </form>
 </section>
+{{if .OwnBudget.Meters}}
+<section class="panel">
+  <h2 class="section-title">Your budget</h2>
+  <p class="field-desc mb-2">Set by an admin, for everything your own keys use together.</p>
+  {{template "budget" .OwnBudget}}
+</section>
+{{end}}
 <div class="table-scroll">
   <table class="data-table">
-    <thead><tr><th>Name</th><th>Key</th><th>Priority</th><th>Restricted to</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Key</th><th>Priority</th><th>Budget</th><th>Restricted to</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
     <tbody>
       {{range .Keys}}
       <tr>
@@ -97,6 +104,7 @@
           {{.Priority}}
           {{end}}
         </td>
+        <td data-label="Budget">{{template "budget" index $.Budgets .KeyHash}}</td>
         <td data-label="Restricted to" class="cell-wrap">{{if .Scope.Empty}}<span class="muted">&ndash;</span>{{else}}{{range $i, $m := .Scope.Models}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}}{{if and .Scope.Models .Scope.Endpoints}}; {{end}}{{range $i, $e := .Scope.Endpoints}}{{if $i}}, {{end}}{{$e}}{{end}}{{end}}</td>
         <td data-label="Created" class="muted">{{.CreatedAt.Format "2006-01-02"}}</td>
         <td data-label="Expires" class="muted">{{if .ExpiresAt.IsZero}}never{{else}}{{.ExpiresAt.Format "2006-01-02"}}{{end}}</td>
@@ -106,10 +114,11 @@
         </td>
       </tr>
       {{else}}
-      <tr class="empty-row"><td colspan="8">No keys yet. Create one above to start sending requests.</td></tr>
+      <tr class="empty-row"><td colspan="9">No keys yet. Create one above to start sending requests.</td></tr>
       {{end}}
     </tbody>
   </table>
 </div>
+{{if .Keys}}{{template "budget-note"}}{{end}}
 <p class="table-hint">Only the start of each key is kept on show. If you lose one, create another and revoke the old one.</p>
 {{end}}

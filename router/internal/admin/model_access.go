@@ -224,7 +224,7 @@ func (a *Admin) handleModelRuleSave(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "policy.save", p.ID, a.clientIP(r))
+	a.audit(r, "policy.save", p.ID)
 	a.renderSettings(w, r, u, "Model access rule saved.", "")
 }
 
@@ -249,7 +249,7 @@ func (a *Admin) handleModelRuleToggle(w http.ResponseWriter, r *http.Request) {
 			a.renderSettings(w, r, u, "", err.Error())
 			return
 		}
-		a.state.RecordAudit(u.Username, "policy.toggle", fmt.Sprintf("%s enabled=%t", id, p.Enabled), a.clientIP(r))
+		a.audit(r, "policy.toggle", fmt.Sprintf("%s enabled=%t", id, p.Enabled))
 		a.renderSettings(w, r, u, "Rule "+map[bool]string{true: "enabled", false: "disabled"}[p.Enabled]+".", "")
 		return
 	}
@@ -267,7 +267,7 @@ func (a *Admin) handleModelRuleDelete(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "policy.delete", id, a.clientIP(r))
+	a.audit(r, "policy.delete", id)
 	a.renderSettings(w, r, u, "Rule deleted.", "")
 }
 
@@ -280,7 +280,7 @@ func (s *State) ModelAttrs(model string) map[string]any {
 	if m := c.modelAttrs.Load(); m != nil {
 		return (*m)[model]
 	}
-	pricing, err := s.ModelPricingAll()
+	pricing, err := s.cachedPricing()
 	if err != nil {
 		return nil
 	}

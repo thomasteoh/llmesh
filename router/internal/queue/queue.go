@@ -3,6 +3,7 @@ package queue
 import (
 	"llmesh/pkg/types"
 	"sync"
+	"time"
 )
 
 // Queue is a thread-safe priority queue.
@@ -158,31 +159,34 @@ func (q *Queue) popBestLocked(models map[string]bool, aliases map[string][]strin
 // supporting the given models and aliases, preferring requests from preferOwner.
 // Comparison order: affinity match > priority tier > FIFO.
 //
-// eligible, when non-nil, is an extra hard filter: a request it rejects is
+// rank, when non-nil, is an extra hard filter: a request it rejects is
 // skipped as if the client could not serve it. Everything that can rule out
 // this client for a request belongs here rather than after selection, so that
 // a request the client cannot take never shadows one it can. It is called with
-// the queue locked and must not call back into the queue.
+// the queue locked and must not call back into the queue. For a request it
+// accepts, it also gives a head start: how much earlier than it did the request
+// counts as having arrived.
 //
 // Returns nil if no matching, eligible request exists.
-func (q *Queue) PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, eligible func(req *types.InferenceRequest) bool) *types.InferenceRequest {
+func (q *Queue) PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, rank func(req *types.InferenceRequest) (headStart time.Duration, ok bool)) *types.InferenceRequest {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	bestIdx := -1
+	var best types.InferenceRequest
 	for i := range q.items {
 		req := q.items[i]
 		if !canHandle(req, models, aliases) {
 			continue
 		}
-		if eligible != nil && !eligible(&q.items[i]) {
-			continue
+		if rank != nil {
+			headStart, ok := rank(&q.items[i])
+			if !ok {
+				continue
+			}
+			req.EnqueuedAt = req.EnqueuedAt.Add(-headStart)
 		}
-		if bestIdx == -1 {
-			bestIdx = i
-			continue
-		}
-		if betterForClient(req, q.items[bestIdx], preferOwner) {
-			bestIdx = i
+		if bestIdx == -1 || betterForClient(req, best, preferOwner) {
+			bestIdx, best = i, req
 		}
 	}
 	if bestIdx == -1 {

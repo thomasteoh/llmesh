@@ -6,8 +6,6 @@
 package reqopt
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"strings"
 
@@ -22,6 +20,7 @@ func Clean(req *types.InferenceRequest, opts types.RequestOptimization) {
 	if opts.ClampParams {
 		clampParams(req)
 	}
+	dropSystemLines(req, opts.DropSystemLines)
 	if !opts.CleanRequests {
 		return
 	}
@@ -68,32 +67,6 @@ func clampParams(req *types.InferenceRequest) {
 			*req.TopP = 1
 		}
 	}
-}
-
-// PrefixKey returns a stable key identifying a request's shared leading prefix:
-// the model plus the system message and first user turn. Requests belonging to
-// the same conversation share these opening turns and therefore the same key,
-// letting the scheduler route them to one client and keep its prompt KV cache
-// warm. Returns "" when there is nothing stable to key on.
-func PrefixKey(req *types.InferenceRequest) string {
-	if len(req.Messages) == 0 {
-		return ""
-	}
-	h := sha256.New()
-	h.Write([]byte(req.Model))
-	h.Write([]byte{0})
-	// Include the system message (if first) and the first user message. These
-	// form the stable head of a multi-turn conversation.
-	for _, m := range req.Messages {
-		h.Write([]byte(m.Role))
-		h.Write([]byte{0})
-		h.Write(m.Content)
-		h.Write([]byte{0})
-		if m.Role == "user" {
-			break
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 // plainString reports whether raw is a JSON string literal and returns its value.

@@ -121,6 +121,9 @@ func TestTemplatesRender(t *testing.T) {
 			"Priority": "normal", "CreatedAt": now, "ExpiresAt": now.Add(24 * time.Hour), "LastUsedAt": time.Time{},
 			"Scope": KeyScope{Models: []string{"qwen3-*"}, Endpoints: []string{"/v1/messages"}},
 		}}
+		d["OwnBudget"] = BudgetView{Name: "alice", Meters: []BudgetMeter{{Kind: "tokens", Period: "today", Used: "5", Limit: "10", Percent: 50}}}
+		d["Budgets"] = map[string]BudgetView{"deadbeef": {CanEdit: true, DayTokens: "10",
+			Meters: []BudgetMeter{{Kind: "tokens", Period: "today", Used: "10", Limit: "10", Percent: 100, Reached: true}}}}
 		renderPage(t, "api-keys", d)
 	})
 
@@ -238,10 +241,10 @@ func TestTemplatesRender(t *testing.T) {
 	t.Run("settings", func(t *testing.T) {
 		d := base("settings")
 		d["Users"] = []any{
-			map[string]any{"Username": "alice", "IsSelf": true, "Role": "admin", "Disabled": false, "ManagedBy": "", "Roles": []string{"owner"}},
-			map[string]any{"Username": "bob", "IsSelf": false, "Role": "member", "Disabled": false, "ManagedBy": "", "Roles": []string{"member", "billing"}},
-			map[string]any{"Username": "carol", "IsSelf": false, "Role": "admin", "Disabled": true, "ManagedBy": "", "Roles": []string{"admin"}},
-			map[string]any{"Username": "dave", "IsSelf": false, "Role": "member", "Disabled": false, "ManagedBy": "oidc", "Roles": []string{}},
+			map[string]any{"Budget": BudgetView{CanEdit: true}, "Username": "alice", "IsSelf": true, "Role": "admin", "Disabled": false, "ManagedBy": "", "Roles": []string{"owner"}},
+			map[string]any{"Budget": BudgetView{CanEdit: true}, "Username": "bob", "IsSelf": false, "Role": "member", "Disabled": false, "ManagedBy": "", "Roles": []string{"member", "billing"}},
+			map[string]any{"Budget": BudgetView{CanEdit: true}, "Username": "carol", "IsSelf": false, "Role": "admin", "Disabled": true, "ManagedBy": "", "Roles": []string{"admin"}},
+			map[string]any{"Budget": BudgetView{CanEdit: true}, "Username": "dave", "IsSelf": false, "Role": "member", "Disabled": false, "ManagedBy": "oidc", "Roles": []string{}},
 		}
 		d["Roles"] = []any{
 			map[string]any{"ID": "owner", "Name": "Owner", "Description": "Everything", "Builtin": true, "TeamRole": false, "Permissions": []string{"audit.view"}},

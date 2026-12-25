@@ -53,6 +53,7 @@ var catalogue = map[string]actionInfo{
 	"role.manage":     {},
 	"alias.manage":    {},
 	"pricing.manage":  {},
+	"budget.manage":   {}, // the budget of a user or team; a key's takes key.manage
 	"settings.view":   {},
 	"settings.manage": {},
 	"queue.cancel":    {},
@@ -124,6 +125,10 @@ func (p Permission) String() string {
 // NeedsGrant reports whether an action is allowed only with a resource grant
 // on top of a role (model.use, client.use).
 func NeedsGrant(action string) bool { return catalogue[action].needsGrant }
+
+// Scoped reports whether an action's role permissions take an own/team/any
+// scope.
+func Scoped(action string) bool { return catalogue[action].scoped }
 
 // ExpandActions returns the catalogued actions a set of names or globs
 // covers.

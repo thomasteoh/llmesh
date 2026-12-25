@@ -180,12 +180,29 @@ func TestPeekBestForClient_EligibleFilter(t *testing.T) {
 	// An eligibility predicate that rejects alice returns bob, even though
 	// alice's request would otherwise rank higher — the ineligible request must
 	// not shadow the eligible one.
-	eligible := func(r *types.InferenceRequest) bool { return r.Owner != "alice" }
+	eligible := func(r *types.InferenceRequest) (time.Duration, bool) { return 0, r.Owner != "alice" }
 	if got := q.PeekBestForClient(models, nil, "", eligible); got == nil || got.ID != "b" {
 		t.Fatalf("filtered: expected b, got %v", got)
 	}
 	// Rejecting everyone yields nil.
-	if got := q.PeekBestForClient(models, nil, "", func(*types.InferenceRequest) bool { return false }); got != nil {
+	if got := q.PeekBestForClient(models, nil, "", func(*types.InferenceRequest) (time.Duration, bool) { return 0, false }); got != nil {
 		t.Fatalf("all-rejected: expected nil, got %v", got)
+	}
+	// A head start counts as having arrived earlier, and only that much.
+	for _, c := range []struct {
+		by   time.Duration
+		want string
+	}{{30 * time.Second, "a"}, {2 * time.Minute, "b"}} {
+		got := q.PeekBestForClient(models, nil, "", func(r *types.InferenceRequest) (time.Duration, bool) {
+			if r.ID == "b" {
+				return c.by, true
+			}
+			return 0, true
+		})
+		if got == nil || got.ID != c.want {
+			t.Errorf("head start of %v: got %v, want %s", c.by, got, c.want)
+		} else if time.Since(got.EnqueuedAt) > 90*time.Second {
+			t.Errorf("the head start leaked into the request returned")
+		}
 	}
 }

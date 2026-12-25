@@ -117,6 +117,7 @@ Permissions are `resource.action[.scope]`, where scope is `own`, `team`, or
 | `team.create`, `team.manage.own`, `team.manage.any` | teams and membership |
 | `user.manage` | create, disable, reset, bind roles |
 | `alias.manage`, `pricing.manage`, `settings.manage`, `upstream.manage` | router config |
+| `budget.manage` | set the budget of a user or team (a key's takes `key.manage`) |
 | `policy.manage`, `policy.simulate` | §6 |
 | `audit.view` | audit log |
 

@@ -8,22 +8,6 @@ import (
 	"time"
 
 	"llmesh/pkg/types"
-	"llmesh/router/internal/reqopt"
-)
-
-// prefixAffinityTTL bounds how long a prefix→client mapping is honoured. After
-// this, a conversation's prior client is assumed cold and normal load-spreading
-// resumes. prefixAffinityMax caps the map so a flood of unique prefixes cannot
-// grow it without bound.
-const (
-	// prefixAffinityTTL is measured from dispatch, not from completion, so it
-	// has to outlast the longest single turn as well as the user's thinking
-	// time between turns. At 10 minutes a large-context turn on slow hardware
-	// outlived its own affinity entry: the follow-up turn then load-spread to a
-	// client without the warm KV cache, and that cold prefill of the whole
-	// conversation had to fit inside the TTFT budget or the request failed.
-	prefixAffinityTTL = 45 * time.Minute
-	prefixAffinityMax = 4096
 )
 
 // AliasProvider supplies the current alias maps. Satisfied by *admin.State.
@@ -40,17 +24,14 @@ type OptProvider interface {
 	RequestOpts() types.RequestOptimization
 }
 
-// prefixEntry records which client last served a given request prefix and when.
-type prefixEntry struct {
-	clientID string
-	at       time.Time
-}
-
 // candidate is a (client, request) dispatch pairing under consideration.
 type candidate struct {
-	client   types.ClientSummary
-	req      types.InferenceRequest
-	affinity bool
+	client types.ClientSummary
+	// req is a copy, whose EnqueuedAt has had any head start applied.
+	req types.InferenceRequest
+	// warm is how many leading blocks of the prompt this client is thought to
+	// hold for the resolved model; 0 when too few to matter.
+	warm int
 	// resolved is the concrete model name this client would serve for req.Model,
 	// chosen by placeOn from those the client can take the request on.
 	resolved string
@@ -65,7 +46,7 @@ type candidate struct {
 // selection and removal disagree, which is what the drain loop's termination
 // guard exists to survive.
 type JobQueue interface {
-	PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, eligible func(req *types.InferenceRequest) bool) *types.InferenceRequest
+	PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, rank func(req *types.InferenceRequest) (headStart time.Duration, ok bool)) *types.InferenceRequest
 	PopByID(id string) *types.InferenceRequest
 	Push(req types.InferenceRequest)
 }
@@ -95,23 +76,26 @@ type Scheduler struct {
 	once     sync.Once
 	stopOnce sync.Once
 
-	// prefixAff maps a request prefix key to the client that last served it.
-	// Accessed only from the single dispatch-loop goroutine (and synchronous
-	// drainQueue calls in tests), so it needs no lock.
-	prefixAff map[string]prefixEntry
+	// warm is accessed only from the single dispatch-loop goroutine (and
+	// synchronous drainQueue calls in tests), so it needs no lock.
+	warm   warmIndex
+	served servedStats
+	// holdTimer wakes the loop when a held request's time is up.
+	holdTimer *time.Timer
 }
 
 // New creates a Scheduler wired to the given queue, hub, and alias provider.
 func New(q JobQueue, h Dispatcher, aliases AliasProvider, logger *slog.Logger) *Scheduler {
 	s := &Scheduler{
-		queue:     q,
-		hub:       h,
-		aliases:   aliases,
-		log:       logger,
-		signal:    make(chan struct{}, 1),
-		stopCh:    make(chan struct{}),
-		prefixAff: make(map[string]prefixEntry),
-		pairing:   ownerPairing{},
+		queue:   q,
+		hub:     h,
+		aliases: aliases,
+		log:     logger,
+		signal:  make(chan struct{}, 1),
+		stopCh:  make(chan struct{}),
+		warm:    warmIndex{},
+		served:  servedStats{m: map[servedKey]served{}},
+		pairing: ownerPairing{},
 	}
 	return s
 }
@@ -194,8 +178,8 @@ func (s *Scheduler) loop() {
 }
 
 // drainQueue dispatches all currently dispatchable requests using client-centric
-// affinity scheduling: for each available client, find the best request for that
-// client (affinity > priority > FIFO), then pick the globally best (client, request)
+// scheduling: for each available client, find the best request for that client
+// (owner > priority > FIFO, with a head start for a warm prompt), then pick the globally best (client, request)
 // pair and dispatch.
 // req.Model may be an alias; it is rewritten to the canonical model name before
 // the job is sent to the client.
@@ -208,26 +192,9 @@ func (s *Scheduler) drainQueue() {
 		opts = s.opts.RequestOpts()
 	}
 
-	// prefixKeyFor memoises the prefix key per request within this drain so we
-	// don't re-hash a request that is the best candidate for several clients.
-	// Computed from the request as queued (original model name) so lookups and
-	// the post-dispatch record use the same key despite the later model rewrite.
-	var pkCache map[string]string
-	prefixKeyFor := func(req *types.InferenceRequest) string {
-		if !opts.PrefixAffinity {
-			return ""
-		}
-		if pk, ok := pkCache[req.ID]; ok {
-			return pk
-		}
-		pk := reqopt.PrefixKey(req)
-		pkCache[req.ID] = pk
-		return pk
-	}
-	if opts.PrefixAffinity {
-		pkCache = make(map[string]string)
-		s.prunePrefixAffinity()
-	}
+	now := time.Now()
+	s.warm.expire(now)
+	s.served.expire(now)
 
 	// Snapshot the available clients once per drain. Copying each client's
 	// Models/OwnerSlots/context maps is the expensive part, and none of those
@@ -295,6 +262,68 @@ func (s *Scheduler) drainQueue() {
 		}
 		return v
 	}
+
+	// warmOn is how much of req's prompt a client is thought to hold.
+	warmOn := func(req *types.InferenceRequest, clientID, model string) int {
+		if !opts.PrefixAffinity {
+			return 0
+		}
+		if n := s.warm.matched(servedKey{clientID, model}, req.PrefixChain); n >= minWarmBlocks {
+			return n
+		}
+		return 0
+	}
+
+	// homes lists, once per request per drain, the clients that have proved to
+	// keep prompts and hold enough of this one to be worth a wait, busy or not.
+	homesOf := map[string][]warmHome{}
+	var fleet []types.ClientSummary
+	homes := func(req *types.InferenceRequest) []warmHome {
+		if !opts.PrefixAffinity || !opts.PrefixWait || len(req.PrefixChain) < minHoldBlocks {
+			return nil
+		}
+		hs, ok := homesOf[req.ID]
+		if ok {
+			return hs
+		}
+		if fleet == nil {
+			fleet = s.fleet()
+		}
+		for _, c := range fleet {
+			if m, tier, ok := s.couldRun(req, c, aliasTargets); ok {
+				k := servedKey{c.ID, m}
+				if n := s.warm.matched(k, req.PrefixChain); n >= minHoldBlocks && s.served.get(k).hits >= 0.5 {
+					hs = append(hs, warmHome{client: c.ID, blocks: n, tier: tier})
+				}
+			}
+		}
+		homesOf[req.ID] = hs
+		return hs
+	}
+	// held reports whether req should be kept from a client for now, because
+	// a busy one would answer it sooner.
+	var release time.Time
+	held := func(req *types.InferenceRequest, clientID, model string, tier int) bool {
+		for _, h := range homes(req) {
+			if h.client == clientID || h.tier > tier {
+				continue
+			}
+			k := servedKey{clientID, model}
+			until := req.EnqueuedAt.Add(holdFor(h.blocks-s.warm.matched(k, req.PrefixChain), s.served.get(k).rate))
+			if now.Before(until) {
+				if release.IsZero() || until.Before(release) {
+					release = until
+				}
+				return true
+			}
+		}
+		return false
+	}
+	defer func() {
+		if !release.IsZero() {
+			s.wakeAt(release)
+		}
+	}()
 
 	// IDs selected for dispatch that the queue then refused to hand over. See
 	// the PopByID failure below for why one repeat is fatal to the drain.
@@ -377,9 +406,12 @@ func (s *Scheduler) drainQueue() {
 				}
 				return m, tier, true
 			}
-			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, func(r *types.InferenceRequest) bool {
-				_, _, ok := place(r)
-				return ok
+			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, func(r *types.InferenceRequest) (time.Duration, bool) {
+				m, tier, ok := place(r)
+				if !ok || held(r, client.ID, m, tier) {
+					return 0, false
+				}
+				return headStart(warmOn(r, client.ID, m), r.PrefixChain), true
 			})
 			if req == nil {
 				continue
@@ -392,17 +424,8 @@ func (s *Scheduler) drainQueue() {
 			// snapshot's stale value, so load-spreading stays accurate.
 			cc := c
 			cc.InFlight = inFlight[c.ID]
-			// A candidate is affinity-preferred when this client last served the
-			// request's conversation prefix (and that mapping is still warm).
-			affinity := false
-			if opts.PrefixAffinity {
-				if pk := prefixKeyFor(req); pk != "" {
-					if e, ok := s.prefixAff[pk]; ok && e.clientID == c.ID {
-						affinity = true
-					}
-				}
-			}
-			cand := &candidate{client: cc, req: *req, affinity: affinity, resolved: resolved, tier: tier}
+			cand := &candidate{client: cc, req: *req, warm: warmOn(req, c.ID, resolved), resolved: resolved, tier: tier}
+			cand.req.EnqueuedAt = cand.req.EnqueuedAt.Add(-headStart(cand.warm, req.PrefixChain))
 			if best == nil || betterCandidate(cand, best) {
 				best = cand
 			}
@@ -444,6 +467,7 @@ func (s *Scheduler) drainQueue() {
 			req.RequestedModel = req.Model
 		}
 		req.Model = best.resolved
+		req.WarmBlocks = best.warm
 
 		// Count the slot first, then track, then send. A client can answer faster
 		// than this goroutine reaches the next line — a cache hit, or a shim fronting
@@ -480,23 +504,15 @@ func (s *Scheduler) drainQueue() {
 			return
 		}
 
-		// Record the prefix→client mapping so the next turn of this conversation
-		// prefers the same client (warm KV cache). Guarded by the cap so a flood
-		// of unique prefixes cannot grow the map without bound; an already-tracked
-		// prefix is always refreshed to the new client/time.
 		if opts.PrefixAffinity {
-			if pk := pkCache[best.req.ID]; pk != "" {
-				if _, exists := s.prefixAff[pk]; exists || len(s.prefixAff) < prefixAffinityMax {
-					s.prefixAff[pk] = prefixEntry{clientID: best.client.ID, at: time.Now()}
-				}
-			}
+			s.warm.record(servedKey{best.client.ID, best.resolved}, req.PrefixChain, now)
 		}
 
 		// Update local accounting so subsequent iterations see this dispatch.
 		inFlight[best.client.ID]++
 		running[best.client.ID] = append(runningOn(best.client.ID), types.JobRef{Owner: req.Owner, Model: req.Model})
 
-		s.log.Info("scheduler: dispatched", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "client_id", best.client.ID, "client_owner", best.client.Owner)
+		s.log.Info("scheduler: dispatched", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "client_id", best.client.ID, "client_owner", best.client.Owner, "warm_blocks", best.warm, "prompt_blocks", len(req.PrefixChain))
 	}
 }
 
@@ -505,67 +521,78 @@ type fleetLister interface {
 	Clients() []types.ClientSummary
 }
 
+// fleet lists every connected client, busy ones included where the hub can.
+func (s *Scheduler) fleet() []types.ClientSummary {
+	if l, ok := s.hub.(fleetLister); ok {
+		return l.Clients()
+	}
+	return s.hub.AvailableClientList()
+}
+
 // CanRun reports whether some connected client could take req, now or once it
 // has room, on a model whose backend is not limiting requests. Safe to call
 // from any goroutine.
 func (s *Scheduler) CanRun(req types.InferenceRequest) bool {
-	var clients []types.ClientSummary
-	if l, ok := s.hub.(fleetLister); ok {
-		clients = l.Clients()
-	} else {
-		clients = s.hub.AvailableClientList()
-	}
 	aliases := s.aliases.AliasTargets()
-	for _, c := range clients {
-		if c.Draining || (req.TargetClient != "" && req.TargetClient != c.Token) {
-			continue
-		}
-		p := s.pairing.Pair(req.Owner, c)
-		if !p.Allowed {
-			continue
-		}
-		if _, _, ok := placeOn(&req, c, aliases, func(model string) bool {
-			return !c.Limited(model) && (p.OwnerSide || p.ReservedFor(model) < c.SlotsFor(model))
-		}); ok {
+	for _, c := range s.fleet() {
+		if _, _, ok := s.couldRun(&req, c, aliases); ok {
 			return true
 		}
 	}
 	return false
 }
 
+// couldRun is where client would place req if it had room.
+func (s *Scheduler) couldRun(req *types.InferenceRequest, c types.ClientSummary, aliases map[string][]types.AliasTarget) (string, int, bool) {
+	if c.Draining || (req.TargetClient != "" && req.TargetClient != c.Token) {
+		return "", 0, false
+	}
+	p := s.pairing.Pair(req.Owner, c)
+	if !p.Allowed {
+		return "", 0, false
+	}
+	return placeOn(req, c, aliases, func(model string) bool {
+		return !c.Limited(model) && (p.OwnerSide || p.ReservedFor(model) < c.SlotsFor(model))
+	})
+}
+
+// wakeAt makes the loop run again at t, replacing any earlier such request.
+// Only the dispatch loop calls it.
+func (s *Scheduler) wakeAt(t time.Time) {
+	if s.holdTimer != nil {
+		s.holdTimer.Stop()
+	}
+	s.holdTimer = time.AfterFunc(time.Until(t), s.Wake)
+}
+
 // betterCandidate reports whether candidate a should beat b. Ordering:
-// alias preference tier > affinity > priority > FIFO > load.
+// for one request, alias preference tier > warmth against load; between
+// requests, owner > priority > FIFO, counting a warm one's head start.
 //
 // Tier leads because it is an explicit operator statement about which model
-// should serve the request, whereas affinity is only a cache-warmth
+// should serve the request, whereas warmth is only an
 // optimisation — a conversation that spilled to a fallback tier should return to
 // the preferred model as soon as it has capacity, even at the cost of a cold
 // prefix. Tier is compared only between candidates holding the same request:
 // applying it across requests would let a fallback-tier request jump the queue
 // ahead of a higher-priority or older one.
 func betterCandidate(a, b *candidate) bool {
-	if a.req.ID == b.req.ID && a.tier != b.tier {
-		return a.tier < b.tier
-	}
-	if a.affinity != b.affinity {
-		return a.affinity
+	if a.req.ID == b.req.ID {
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		if a.warm != b.warm {
+			wa, wb := a.warm-jobCostBlocks*a.client.InFlight, b.warm-jobCostBlocks*b.client.InFlight
+			if wa != wb {
+				return wa > wb
+			}
+		}
 	}
 	return betterPair(a.client, a.req, b.client, b.req)
 }
 
-// prunePrefixAffinity drops prefix→client mappings older than prefixAffinityTTL.
-// Called once at the top of each drain so stale entries don't pin cold clients.
-func (s *Scheduler) prunePrefixAffinity() {
-	cutoff := time.Now().Add(-prefixAffinityTTL)
-	for k, e := range s.prefixAff {
-		if e.at.Before(cutoff) {
-			delete(s.prefixAff, k)
-		}
-	}
-}
-
 // betterPair reports whether (cA, reqA) is a better dispatch pair than (cB, reqB).
-// Ordering: affinity > priority tier > FIFO > client load (betterClient).
+// Ordering: owner match > priority tier > FIFO > client load (betterClient).
 // When both candidates hold the same request, client load decides immediately.
 func betterPair(cA types.ClientSummary, reqA types.InferenceRequest, cB types.ClientSummary, reqB types.InferenceRequest) bool {
 	// Same request competing across multiple clients: pure client quality comparison.

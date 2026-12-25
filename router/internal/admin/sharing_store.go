@@ -291,6 +291,6 @@ func (a *Admin) handleClientSharing(w http.ResponseWriter, r *http.Request) {
 	if reserved {
 		a.hub.SetClientOwnerSlots(tokenHash, "*", n)
 	}
-	a.state.RecordAudit(u.Username, "client_token.sharing", t.Owner+"/"+t.Name+" mode="+string(sh.Mode), a.clientIP(r))
+	a.audit(r, "client_token.sharing", t.Owner+"/"+t.Name+" mode="+string(sh.Mode))
 	redirectOrRefresh(w, r, "/portal/clients")
 }

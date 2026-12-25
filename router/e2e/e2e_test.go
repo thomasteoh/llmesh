@@ -155,9 +155,11 @@ func setupTestStack(t *testing.T) *testStack {
 
 	sched := scheduler.New(q, h, adminHandler.State(), slog.Default())
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
+	sched.SetOptProvider(adminHandler.State())
 	sched.Start()
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
+	h.OnServed = sched.Observe
 	h.OnRelease = func(req types.InferenceRequest) {
 		store.Send(api.RequeuedChunk(req.ID))
 		q.Push(req)
@@ -229,7 +231,9 @@ func (b perfBridge) RecordPerf(s hub.PerfSample) {
 		QueueMS: s.QueueMS, TotalMS: s.TotalMS, TTFTMS: s.TTFTMS,
 		PrefillMS: s.PrefillMS, PrefillTokens: s.PrefillTokens,
 		DecodeMS: s.DecodeMS, DecodeTokens: s.DecodeTokens,
-		FromBackend: s.FromBackend,
+		PromptTokens: s.PromptTokens,
+		CachedTokens: s.CachedTokens,
+		FromBackend:  s.FromBackend,
 	})
 }
 

@@ -45,7 +45,7 @@ func (a *Admin) handleOAuthSettingsUpdate(providerKey string) http.HandlerFunc {
 				a.renderSettings(w, r, u, "", err.Error())
 				return
 			}
-			a.state.RecordAudit(u.Username, "settings.auth."+providerKey+".clear_secret", "", a.clientIP(r))
+			a.audit(r, "settings.auth."+providerKey+".clear_secret", "")
 			a.renderSettings(w, r, u,
 				p.name+" client secret cleared and "+p.name+" sign-in switched off.", "")
 			return
@@ -93,7 +93,7 @@ func (a *Admin) handleOAuthSettingsUpdate(providerKey string) http.HandlerFunc {
 			}
 		}
 		// The secret is deliberately absent from the audit target.
-		a.state.RecordAudit(u.Username, "settings.auth."+providerKey, auditTarget, a.clientIP(r))
+		a.audit(r, "settings.auth."+providerKey, auditTarget)
 		a.log.Info("admin: oauth sign-in settings updated",
 			"actor", u.Username, "provider", providerKey, "enabled", cfg.Enabled)
 		if cfg.Enabled {
@@ -211,7 +211,7 @@ func (a *Admin) handleSMTPUpdate(w http.ResponseWriter, r *http.Request) {
 			a.renderSettings(w, r, u, "", err.Error())
 			return
 		}
-		a.state.RecordAudit(u.Username, "settings.auth.smtp.clear_password", "", a.clientIP(r))
+		a.audit(r, "settings.auth.smtp.clear_password", "")
 		a.renderSettings(w, r, u, "SMTP password cleared.", "")
 		return
 	}
@@ -232,8 +232,8 @@ func (a *Admin) handleSMTPUpdate(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "settings.auth.smtp",
-		"enabled="+strconv.FormatBool(cfg.Enabled), a.clientIP(r))
+	a.audit(r, "settings.auth.smtp",
+		"enabled="+strconv.FormatBool(cfg.Enabled))
 	a.log.Info("admin: smtp settings updated", "actor", u.Username, "enabled", cfg.Enabled, "host", cfg.Host)
 	if cfg.Enabled && a.configuredHost() == "" {
 		a.renderSettings(w, r, u, "", "SMTP settings saved, but no sign-in links will be sent yet. "+noMailHost)
@@ -283,7 +283,7 @@ func (a *Admin) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", "Test message failed: "+err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "settings.auth.smtp.test", to, a.clientIP(r))
+	a.audit(r, "settings.auth.smtp.test", to)
 	a.renderSettings(w, r, u, "Test message sent to "+to+".", "")
 }
 

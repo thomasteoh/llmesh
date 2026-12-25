@@ -119,6 +119,9 @@ type APIKeysPage struct {
 	Users     []string // all usernames, for admin "create on behalf of" datalist
 	// CanSetPriority offers the priority choice when creating a key.
 	CanSetPriority bool
+	Budgets        map[string]BudgetView // by key hash
+	// OwnBudget is the limit on everything the viewer's keys use together.
+	OwnBudget BudgetView
 }
 
 // ClientUserGroup groups a user's client tokens for the admin view.
@@ -407,6 +410,7 @@ type ClientPerfRow struct {
 	Requests   int64
 	GenTPS     string // token generation speed, e.g. "38.4 tok/s"
 	PromptTPS  string // prompt evaluation speed
+	Cached     string // share of prompt tokens reused from the backend's cache
 	AvgTTFT    string // mean time to first token
 	MaxTTFT    string // worst time to first token
 	AvgTotal   string // mean end-to-end duration
@@ -441,6 +445,18 @@ func formatTPS(v float64) string {
 	}
 }
 
+// formatPct renders a share, or "" for none, which backends that do not report
+// it cannot be told apart from.
+func formatPct(v float64) string {
+	switch {
+	case v <= 0:
+		return ""
+	case v < 1:
+		return "<1%"
+	}
+	return fmt.Sprintf("%.0f%%", v)
+}
+
 // formatMS renders a millisecond duration at a sensible precision, or "" when
 // unmeasured. Sub-second values stay in ms; longer ones read better as seconds.
 func formatMS(v float64) string {
@@ -466,6 +482,7 @@ func newClientPerfRow(p PerfStats, byModel map[string]PerfStats) *ClientPerfRow 
 		Requests:   p.Samples,
 		GenTPS:     formatTPS(p.GenTokensPerSec()),
 		PromptTPS:  formatTPS(p.PromptTokensPerSec()),
+		Cached:     formatPct(p.CachedPct()),
 		AvgTTFT:    formatMS(p.AvgTTFTMS()),
 		MaxTTFT:    formatMS(p.TTFTMSMax),
 		AvgTotal:   formatMS(p.AvgTotalMS()),
@@ -513,6 +530,11 @@ type SettingsPage struct {
 	MySessions       []SessionInfo
 	CurrentSession   string // id hash of the session viewing the page
 	MyTeams          []string
+	// The viewer's portal tokens, what they can give a new one, and the secret
+	// of one just made, shown this once.
+	PortalTokens     []PortalToken
+	TokenPermissions []PermissionGroup
+	NewPortalToken   string
 	// ModelRules are the model-access policies, for the Model access tab.
 	ModelRules []ModelRuleRow
 
@@ -673,7 +695,8 @@ type UserRow struct {
 	// Roles are the user's router-wide role ids.
 	Roles []string
 	// Attrs is the user's attributes as "key=value" lines, for the editor.
-	Attrs string
+	Attrs  string
+	Budget BudgetView
 }
 
 // aliasChainRows builds the preference-ordered view of every alias. liveModels is
@@ -882,15 +905,21 @@ func (a *Admin) handleAPIKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Admin) renderAPIKeys(w http.ResponseWriter, r *http.Request, u User, newKey, formErr string) {
+	a.renderAPIKeysWith(w, r, u, func(p *APIKeysPage) { p.NewKey, p.FormError = newKey, formErr })
+}
+
+func (a *Admin) renderAPIKeysWith(w http.ResponseWriter, r *http.Request, u User, adjust func(*APIKeysPage)) {
 	page := APIKeysPage{
-		basePage:  a.newBasePage("api-keys", u, r),
-		Keys:      a.visibleAPIKeys(r),
-		NewKey:    newKey,
-		FormError: formErr,
-		Users:     a.ownerChoices(r, "key.create"),
+		basePage: a.newBasePage("api-keys", u, r),
+		Keys:     a.visibleAPIKeys(r),
+		Users:    a.ownerChoices(r, "key.create"),
 
 		CanSetPriority: a.canSetKeyPriority(r),
 	}
+	page.Budgets = a.keyBudgetViews(r, page.CSRFToken, page.Keys)
+	page.OwnBudget = a.budgetViewer(r, "")(ownerBudgetView(u.Username, "", "", false),
+		ownerSubject(u.Username), ownerSubject(u.Username), u.Username)
+	adjust(&page)
 	a.render(w, "api-keys", page)
 }
 
@@ -965,7 +994,7 @@ func (a *Admin) handleAPIKeyCreate(w http.ResponseWriter, r *http.Request) {
 		a.renderAPIKeys(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "api_key.create", owner+"/"+label, a.clientIP(r))
+	a.audit(r, "api_key.create", owner+"/"+label)
 	a.renderAPIKeys(w, r, u, keyVal, "")
 }
 
@@ -985,9 +1014,10 @@ func (a *Admin) handleAPIKeyRevoke(w http.ResponseWriter, r *http.Request) {
 	target := k.Owner + "/" + k.Label
 	if err := a.state.RevokeAPIKey(u.Username, keyHash, true); err != nil {
 		a.log.Warn("admin: api key revoke failed", "actor", u.Username, "error", err)
-	} else {
-		a.state.RecordAudit(u.Username, "api_key.revoke", target, a.clientIP(r))
+		http.Error(w, "could not revoke the key: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
+	a.audit(r, "api_key.revoke", target)
 	redirectOrRefresh(w, r, "/portal/api-keys")
 }
 
@@ -1103,7 +1133,7 @@ func (a *Admin) handleClientTokenCreate(w http.ResponseWriter, r *http.Request) 
 		a.renderClientTokens(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "client_token.create", owner+"/"+name, a.clientIP(r))
+	a.audit(r, "client_token.create", owner+"/"+name)
 	a.renderClientTokens(w, r, u, tokVal, "")
 }
 
@@ -1122,10 +1152,11 @@ func (a *Admin) handleClientTokenRevoke(w http.ResponseWriter, r *http.Request) 
 	target := t.Owner + "/" + t.Name
 	if err := a.state.RevokeClientToken(u.Username, tokenHash, true); err != nil {
 		a.log.Warn("admin: client token revoke failed", "actor", u.Username, "error", err)
-	} else {
-		a.hub.CloseByToken(tokenHash)
-		a.state.RecordAudit(u.Username, "client_token.revoke", target, a.clientIP(r))
+		http.Error(w, "could not revoke the client: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
+	a.hub.CloseByToken(tokenHash)
+	a.audit(r, "client_token.revoke", target)
 	redirectOrRefresh(w, r, "/portal/clients")
 }
 
@@ -1161,12 +1192,12 @@ func (a *Admin) handleClientTokenOwnerSlots(w http.ResponseWriter, r *http.Reque
 	}
 	if err := a.state.SetClientReservedSlots(tokenHash, model, slots); err != nil {
 		a.log.Warn("admin: owner slots update rejected", "actor", u.Username, "error", err)
-		redirectOrRefresh(w, r, "/portal/clients")
+		http.Error(w, "could not reserve slots: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	a.hub.SetClientOwnerSlots(tokenHash, model, slots)
-	a.state.RecordAudit(u.Username, "client_token.reserved_slots",
-		fmt.Sprintf("%s/%s %s=%d", t.Owner, t.Name, model, slots), a.clientIP(r))
+	a.audit(r, "client_token.reserved_slots",
+		fmt.Sprintf("%s/%s %s=%d", t.Owner, t.Name, model, slots))
 	redirectOrRefresh(w, r, "/portal/clients")
 }
 
@@ -1247,7 +1278,6 @@ models:
 // --- Model Aliases ---
 
 func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
-	u := ctxGetUser(r)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -1270,8 +1300,8 @@ func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not add alias: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		a.state.RecordAudit(u.Username, "alias.create",
-			fmt.Sprintf("%s=%s@%d", alias, model, tier), a.clientIP(r))
+		a.audit(r, "alias.create",
+			fmt.Sprintf("%s=%s@%d", alias, model, tier))
 	}
 	redirectOrRefresh(w, r, "/portal/")
 }
@@ -1279,7 +1309,6 @@ func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
 // handleModelAliasReorder promotes or demotes one target within its alias's
 // preference chain.
 func (a *Admin) handleModelAliasReorder(w http.ResponseWriter, r *http.Request) {
-	u := ctxGetUser(r)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -1305,12 +1334,11 @@ func (a *Admin) handleModelAliasReorder(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "could not reorder alias: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	a.state.RecordAudit(u.Username, "alias.reorder", alias+"="+model+" "+dir, a.clientIP(r))
+	a.audit(r, "alias.reorder", alias+"="+model+" "+dir)
 	redirectOrRefresh(w, r, "/portal/")
 }
 
 func (a *Admin) handleModelAliasDelete(w http.ResponseWriter, r *http.Request) {
-	u := ctxGetUser(r)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
@@ -1322,13 +1350,13 @@ func (a *Admin) handleModelAliasDelete(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not delete alias: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		a.state.RecordAudit(u.Username, "alias.delete", alias+"="+model, a.clientIP(r))
+		a.audit(r, "alias.delete", alias+"="+model)
 	} else {
 		if err := a.state.DeleteAliasGroup(alias); err != nil {
 			http.Error(w, "could not delete alias group: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		a.state.RecordAudit(u.Username, "alias.delete_group", alias, a.clientIP(r))
+		a.audit(r, "alias.delete_group", alias)
 	}
 	// Redirect back to the originating page (dashboard or clients)
 	ref := r.FormValue("ref")
@@ -1343,7 +1371,10 @@ func (a *Admin) handleModelAliasDelete(w http.ResponseWriter, r *http.Request) {
 
 func (a *Admin) handleHelp(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
-	a.render(w, "help", a.newBasePage("help", u, r))
+	a.render(w, "help", struct {
+		basePage
+		TokenRoutes []tokenRoute
+	}{a.newBasePage("help", u, r), tokenRoutes})
 }
 
 // --- Settings ---
@@ -1360,15 +1391,18 @@ func (a *Admin) renderSettings(w http.ResponseWriter, r *http.Request, u User, f
 // renderSettingsWith renders the settings page, letting the caller adjust the
 // page data (the simulator adds its result) before it is drawn.
 func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u User, flash, errMsg string, adjust func(*SettingsPage)) {
-	users := a.state.Users()
-	rows := make([]UserRow, 0, len(users))
-	for _, usr := range users {
-		rows = append(rows, UserRow{User: usr, IsSelf: usr.Username == u.Username, Roles: a.globalRoles(usr.Username),
-			Attrs: attrLines(a.state.UserAttrs(usr.Username))})
-	}
 	bp := a.newBasePage("settings", u, r)
 	bp.Flash = flash
 	bp.Error = errMsg
+	users := a.state.Users()
+	rows := make([]UserRow, 0, len(users))
+	budget, canBudget := a.budgetViewer(r, bp.CSRFToken), a.canDo(r, "budget.manage")
+	for _, usr := range users {
+		rows = append(rows, UserRow{User: usr, IsSelf: usr.Username == u.Username, Roles: a.globalRoles(usr.Username),
+			Attrs: attrLines(a.state.UserAttrs(usr.Username)),
+			Budget: budget(ownerBudgetView(usr.Username, usr.Username, "/portal/budgets/owner#tab-users", canBudget),
+				ownerSubject(usr.Username), ownerSubject(usr.Username), usr.Username)})
+	}
 	pricing, err := a.state.ModelPricingAll()
 	if err != nil {
 		a.log.Error("admin: model pricing query", "error", err)
@@ -1386,6 +1420,10 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 		current = hashToken(c.Value)
 	}
 	myTeams, _ := a.state.TeamsOf(u.Username)
+	myTokens, err := a.state.PortalTokens(u.Username)
+	if err != nil {
+		a.log.Error("admin: portal tokens query", "error", err)
+	}
 	actions := authz.Actions()
 	sort.Strings(actions)
 	page := SettingsPage{
@@ -1402,6 +1440,8 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 		MySessions:       mySessions,
 		CurrentSession:   current,
 		MyTeams:          myTeams,
+		PortalTokens:     myTokens,
+		TokenPermissions: a.tokenPermissionChoices(r),
 		ModelRules:       a.modelRules(),
 
 		Policies:       a.policyRows(),
@@ -1532,8 +1572,8 @@ func (a *Admin) handleModelPricingUpdate(w http.ResponseWriter, r *http.Request)
 	if cachedPPM != nil {
 		cachedNote = fmt.Sprintf(" cached=%d", *cachedPPM)
 	}
-	a.state.RecordAudit(u.Username, "pricing.set",
-		fmt.Sprintf("%s in=%d out=%d%s %s", model, inPPM, outPPM, cachedNote, basis), a.clientIP(r))
+	a.audit(r, "pricing.set",
+		fmt.Sprintf("%s in=%d out=%d%s %s", model, inPPM, outPPM, cachedNote, basis))
 	a.renderSettings(w, r, u, "Pricing saved for "+model+".", "")
 }
 
@@ -1549,7 +1589,7 @@ func (a *Admin) handleModelPricingDelete(w http.ResponseWriter, r *http.Request)
 		a.renderSettings(w, r, u, "", "could not clear pricing: "+err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "pricing.delete", model, a.clientIP(r))
+	a.audit(r, "pricing.delete", model)
 	a.renderSettings(w, r, u, "Pricing cleared for "+model+".", "")
 }
 
@@ -1565,7 +1605,7 @@ func (a *Admin) handleCostCurrencyUpdate(w http.ResponseWriter, r *http.Request)
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "pricing.currency", code, a.clientIP(r))
+	a.audit(r, "pricing.currency", code)
 	a.renderSettings(w, r, u, "Currency updated.", "")
 }
 
@@ -1575,6 +1615,7 @@ var optFormKeys = []string{
 	"reqopt.coalesce",
 	"reqopt.coalesce_normalize",
 	"reqopt.prefix_affinity",
+	"reqopt.prefix_wait",
 	"reqopt.clean_requests",
 	"reqopt.clean_aggressive",
 	"reqopt.clamp_params",
@@ -1586,6 +1627,10 @@ func (a *Admin) handleOptimizationUpdate(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	if err := a.state.SetDropSystemLines(r.FormValue("drop_system_lines")); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
+		return
+	}
 	for _, key := range optFormKeys {
 		enabled := r.FormValue(key) != ""
 		if err := a.state.SetRequestOpt(key, enabled); err != nil {
@@ -1593,7 +1638,7 @@ func (a *Admin) handleOptimizationUpdate(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	a.state.RecordAudit(u.Username, "settings.optimization", "", a.clientIP(r))
+	a.audit(r, "settings.optimization", "")
 	a.log.Info("admin: request-optimization settings updated", "actor", u.Username)
 	redirectOrRefresh(w, r, "/portal/settings#tab-optimization")
 }
@@ -1640,7 +1685,7 @@ func (a *Admin) handleHostUpdate(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "settings.host", host, a.clientIP(r))
+	a.audit(r, "settings.host", host)
 	if host == "" {
 		a.renderSettings(w, r, u, "Public host cleared; it will be detected automatically.", "")
 		return
@@ -1690,7 +1735,7 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		keep = c.Value
 	}
 	_ = a.state.RevokeSessions(u.Username, keep)
-	a.state.RecordAudit(u.Username, "user.password_change", u.Username, a.clientIP(r))
+	a.audit(r, "user.password_change", u.Username)
 	a.renderSettings(w, r, u, "Password updated. Your other sessions have been signed out.", "")
 }
 
@@ -1723,7 +1768,7 @@ func (a *Admin) handleAddUser(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "user.add", username, a.clientIP(r))
+	a.audit(r, "user.add", username)
 	a.renderSettings(w, r, u, fmt.Sprintf("User %q created.", username), "")
 }
 
@@ -1757,7 +1802,7 @@ func (a *Admin) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 	for _, t := range a.state.ClientTokensFor(target, false) {
 		a.hub.CloseByToken(t.TokenHash)
 	}
-	a.state.RecordAudit(u.Username, "user.disable", target, a.clientIP(r))
+	a.audit(r, "user.disable", target)
 	redirectOrRefresh(w, r, "/portal/settings")
 }
 
@@ -1776,7 +1821,7 @@ func (a *Admin) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "user.enable", target, a.clientIP(r))
+	a.audit(r, "user.enable", target)
 	redirectOrRefresh(w, r, "/portal/settings")
 }
 
@@ -1823,10 +1868,10 @@ func (a *Admin) handleUserResetPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = a.state.RevokeSessions(target, "")
-	a.state.RecordAudit(u.Username, "user.password_reset", target, a.clientIP(r))
+	a.audit(r, "user.password_reset", target)
 	msg := fmt.Sprintf("Temporary password for %q: %s — copy it now, it will not be shown again. The user should change it after signing in.", target, temp)
 	if released {
-		a.state.RecordAudit(u.Username, "user.release_managed", target, a.clientIP(r))
+		a.audit(r, "user.release_managed", target)
 		msg += " The account is no longer managed by single sign-on."
 	}
 	a.renderSettings(w, r, u, msg, "")
@@ -1858,7 +1903,7 @@ func (a *Admin) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
-	a.state.RecordAudit(u.Username, "user.delete", target, a.clientIP(r))
+	a.audit(r, "user.delete", target)
 	a.renderSettings(w, r, u, fmt.Sprintf("User %q deleted.", target), "")
 }
 
@@ -1938,7 +1983,7 @@ func (a *Admin) handleAPIKeyMaxConcurrent(w http.ResponseWriter, r *http.Request
 
 func (a *Admin) auditKeyChange(r *http.Request, action, keyHash, value string) {
 	k, _ := a.state.LookupAPIKeyByHash(keyHash)
-	a.state.RecordAudit(ctxGetUser(r).Username, action, k.Owner+"/"+k.Label+"="+value, a.clientIP(r))
+	a.audit(r, action, k.Owner+"/"+k.Label+"="+value)
 }
 
 // buildClientGroups groups ClientTokenRows by owner, sorted: live users first, then alpha.
@@ -1981,8 +2026,8 @@ func (a *Admin) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.hub.CancelRequest(reqID)
-		a.state.RecordAudit(ctxGetUser(r).Username, "job.cancel",
-			"owner="+rec.Req.Owner+" model="+rec.Req.Model+" request="+reqID, a.clientIP(r))
+		a.audit(r, "job.cancel",
+			"owner="+rec.Req.Owner+" model="+rec.Req.Model+" request="+reqID)
 	}
 	redirectOrRefresh(w, r, "/portal/clients")
 }
@@ -1997,8 +2042,8 @@ func (a *Admin) handleQueueCancel(w http.ResponseWriter, r *http.Request) {
 			if a.failRequest != nil {
 				a.failRequest(req.ID, "request cancelled by an administrator")
 			}
-			a.state.RecordAudit(ctxGetUser(r).Username, "queue.cancel",
-				"owner="+req.Owner+" model="+req.Model+" request="+req.ID, a.clientIP(r))
+			a.audit(r, "queue.cancel",
+				"owner="+req.Owner+" model="+req.Model+" request="+req.ID)
 		}
 	}
 	redirectOrRefresh(w, r, "/portal/")

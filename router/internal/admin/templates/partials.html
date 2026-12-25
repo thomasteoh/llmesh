@@ -56,6 +56,35 @@ helper to pass named arguments, e.g.:
        client. Arg: the text to copy. */ -}}
 {{define "copy-name"}}<button type="button" class="btn-copy" data-copy="{{.}}" title="Copy {{.}}" aria-label="Copy {{.}}">{{template "icon" "copy"}}</button>{{end}}
 
+{{- /* budget: what has been used of a budget, and its editor. Arg: a BudgetView. */ -}}
+{{define "budget"}}
+{{range .Meters}}
+<div class="budget-line{{if .Reached}} reached{{end}}">
+  <span class="num">{{if .Used}}{{.Used}} of {{end}}{{.Limit}}</span> {{.Kind}} {{.Period}}{{if .Reached}}, <strong>used up</strong>{{end}}
+  {{if .Used}}<div class="budget-bar" aria-hidden="true"><div style="width:{{.Percent}}%"></div></div>{{end}}
+</div>
+{{else}}{{if not .CanEdit}}<span class="muted">&ndash;</span>{{end}}{{end}}
+{{if .CanEdit}}
+<details class="budget-edit" id="budget-{{.ID}}">
+  <summary>{{if .Meters}}Change budget{{else}}Set a budget{{end}}<span class="visually-hidden"> for {{.Name}}</span></summary>
+  <form method="POST" action="{{.Action}}">
+    <input type="hidden" name="_csrf" value="{{.CSRF}}">
+    <input type="hidden" name="{{.Field}}" value="{{.Value}}">
+    <div class="budget-fields">
+      <div><label for="bdt-{{.ID}}">Tokens a day</label><input id="bdt-{{.ID}}" name="day_tokens" value="{{.DayTokens}}" inputmode="numeric" autocomplete="off" placeholder="no limit"></div>
+      <div><label for="bmt-{{.ID}}">Tokens a month</label><input id="bmt-{{.ID}}" name="month_tokens" value="{{.MonthTokens}}" inputmode="numeric" autocomplete="off" placeholder="no limit"></div>
+      <div><label for="bdc-{{.ID}}">{{.Currency}} a day</label><input id="bdc-{{.ID}}" name="day_cost" value="{{.DayCost}}" inputmode="decimal" autocomplete="off" placeholder="no limit"></div>
+      <div><label for="bmc-{{.ID}}">{{.Currency}} a month</label><input id="bmc-{{.ID}}" name="month_cost" value="{{.MonthCost}}" inputmode="decimal" autocomplete="off" placeholder="no limit"></div>
+    </div>
+    <button type="submit" class="btn-secondary btn-xs">Save budget</button>
+  </form>
+</details>
+{{end}}
+{{end}}
+
+{{- /* budget-note: what every budget means, said once per page. */ -}}
+{{define "budget-note"}}<p class="table-hint">Budgets count from midnight and from the 1st of the month, in UTC. A cost budget counts only models with a rate under Pricing, charged and estimated together; other models count towards tokens only. Requests already accepted run to their end, so a budget can be overrun by what is in flight. <a href="/portal/help#budgets">More about budgets</a></p>{{end}}
+
 {{- /* context-window: a model's context limits. Arg: a contextWindow. The
        training limit appears only when it leaves room above what is configured. */ -}}
 {{define "context-window"}}

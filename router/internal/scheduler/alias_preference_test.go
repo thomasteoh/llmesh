@@ -221,16 +221,16 @@ func TestBetterCandidate_TierDoesNotOutrankQueueOrder(t *testing.T) {
 func TestBetterCandidate_TierOutranksPrefixAffinity(t *testing.T) {
 	req := types.InferenceRequest{ID: "same", EnqueuedAt: time.Now()}
 	preferredCold := &candidate{
-		client:   types.ClientSummary{ID: "local", MaxConcurrent: 2},
-		req:      req,
-		tier:     0,
-		affinity: false,
+		client: types.ClientSummary{ID: "local", MaxConcurrent: 2},
+		req:    req,
+		tier:   0,
+		warm:   0,
 	}
 	fallbackWarm := &candidate{
-		client:   types.ClientSummary{ID: "cloud", MaxConcurrent: 2},
-		req:      req,
-		tier:     1,
-		affinity: true,
+		client: types.ClientSummary{ID: "cloud", MaxConcurrent: 2},
+		req:    req,
+		tier:   1,
+		warm:   40,
 	}
 	if !betterCandidate(preferredCold, fallbackWarm) {
 		t.Error("preferred tier should win over an affinity match on a fallback tier")
@@ -244,8 +244,8 @@ func TestBetterCandidate_TierOutranksPrefixAffinity(t *testing.T) {
 // meaningful for.
 func TestBetterCandidate_AffinityStillDecidesWithinATier(t *testing.T) {
 	req := types.InferenceRequest{ID: "same", EnqueuedAt: time.Now()}
-	warm := &candidate{client: types.ClientSummary{ID: "warm", MaxConcurrent: 2}, req: req, tier: 0, affinity: true}
-	cold := &candidate{client: types.ClientSummary{ID: "cold", MaxConcurrent: 2}, req: req, tier: 0, affinity: false}
+	warm := &candidate{client: types.ClientSummary{ID: "warm", MaxConcurrent: 2}, req: req, tier: 0, warm: 40}
+	cold := &candidate{client: types.ClientSummary{ID: "cold", MaxConcurrent: 2}, req: req, tier: 0, warm: 0}
 	if !betterCandidate(warm, cold) {
 		t.Error("affinity should win between candidates in the same tier")
 	}

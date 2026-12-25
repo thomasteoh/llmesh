@@ -313,6 +313,10 @@ type Hub struct {
 	// Perf persists per-request inference performance for the portal's charts.
 	// Optional; nil disables performance tracking.
 	Perf PerfRecorder
+	// OnServed, if set, is told how each completed request's prompt was
+	// handled: the tokens evaluated and the time that took, when known, and
+	// the tokens the backend reported reusing. Must be set before use.
+	OnServed func(clientID string, req types.InferenceRequest, prefillTokens int, prefillMS float64, cached int)
 }
 
 // PerfRecorder persists one completed request's inference performance.
@@ -338,6 +342,9 @@ type PerfSample struct {
 	PrefillTokens int
 	DecodeMS      float64
 	DecodeTokens  int
+
+	PromptTokens int // the whole prompt; 0 when no usage was reported
+	CachedTokens int // the part of it the backend reused
 
 	FromBackend bool
 }
@@ -1238,7 +1245,7 @@ func millis(d time.Duration) float64 {
 // prefill, first token to done as decode — which is meaningful only while
 // streaming, since a batch response arrives as a single chunk at the end.
 func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, doneAt time.Time) {
-	if h.Perf == nil && h.Latency == nil {
+	if h.Perf == nil && h.Latency == nil && h.OnServed == nil {
 		return
 	}
 	s := PerfSample{
@@ -1263,6 +1270,14 @@ func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, doneAt time
 		s.TTFTMS = millis(firstToken.Sub(rec.DispatchedAt))
 	}
 
+	if usage != nil {
+		s.PromptTokens = usage.PromptTokens
+		s.CachedTokens = min(usage.CacheReadTokens, usage.PromptTokens)
+		// A backend may say only how much it evaluated.
+		if t := usage.Timings; s.CachedTokens == 0 && t != nil && t.PromptN > 0 {
+			s.CachedTokens = max(0, usage.PromptTokens-t.PromptN)
+		}
+	}
 	if usage != nil && usage.Timings.Usable() {
 		t := usage.Timings
 		s.FromBackend = true
@@ -1283,6 +1298,10 @@ func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, doneAt time
 		if usage.CompletionTokens > 0 {
 			s.DecodeMS, s.DecodeTokens = millis(doneAt.Sub(*firstToken)), usage.CompletionTokens
 		}
+	}
+
+	if h.OnServed != nil {
+		h.OnServed(rec.ClientID, rec.Req, s.PrefillTokens, s.PrefillMS, s.CachedTokens)
 	}
 
 	// The same two throughput figures also feed the /metrics histograms, which
