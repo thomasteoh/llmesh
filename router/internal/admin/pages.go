@@ -410,6 +410,7 @@ type ClientPerfRow struct {
 	Requests   int64
 	GenTPS     string // token generation speed, e.g. "38.4 tok/s"
 	PromptTPS  string // prompt evaluation speed
+	Cached     string // share of prompt tokens reused from the backend's cache
 	AvgTTFT    string // mean time to first token
 	MaxTTFT    string // worst time to first token
 	AvgTotal   string // mean end-to-end duration
@@ -444,6 +445,18 @@ func formatTPS(v float64) string {
 	}
 }
 
+// formatPct renders a share, or "" for none, which backends that do not report
+// it cannot be told apart from.
+func formatPct(v float64) string {
+	switch {
+	case v <= 0:
+		return ""
+	case v < 1:
+		return "<1%"
+	}
+	return fmt.Sprintf("%.0f%%", v)
+}
+
 // formatMS renders a millisecond duration at a sensible precision, or "" when
 // unmeasured. Sub-second values stay in ms; longer ones read better as seconds.
 func formatMS(v float64) string {
@@ -469,6 +482,7 @@ func newClientPerfRow(p PerfStats, byModel map[string]PerfStats) *ClientPerfRow 
 		Requests:   p.Samples,
 		GenTPS:     formatTPS(p.GenTokensPerSec()),
 		PromptTPS:  formatTPS(p.PromptTokensPerSec()),
+		Cached:     formatPct(p.CachedPct()),
 		AvgTTFT:    formatMS(p.AvgTTFTMS()),
 		MaxTTFT:    formatMS(p.TTFTMSMax),
 		AvgTotal:   formatMS(p.AvgTotalMS()),
@@ -1601,6 +1615,7 @@ var optFormKeys = []string{
 	"reqopt.coalesce",
 	"reqopt.coalesce_normalize",
 	"reqopt.prefix_affinity",
+	"reqopt.prefix_wait",
 	"reqopt.clean_requests",
 	"reqopt.clean_aggressive",
 	"reqopt.clamp_params",
@@ -1610,6 +1625,10 @@ func (a *Admin) handleOptimizationUpdate(w http.ResponseWriter, r *http.Request)
 	u := ctxGetUser(r)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := a.state.SetDropSystemLines(r.FormValue("drop_system_lines")); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
 	for _, key := range optFormKeys {

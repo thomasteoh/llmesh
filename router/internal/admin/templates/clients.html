@@ -131,6 +131,7 @@
   <div><dt>Last {{$p.WindowDesc}}</dt><dd>{{$p.Requests}} request{{if ne $p.Requests 1}}s{{end}}</dd></div>
   <div title="Tokens generated divided by time spent generating them."><dt>generation</dt><dd>{{if $p.GenTPS}}{{$p.GenTPS}}{{else}}&ndash;{{end}}</dd></div>
   <div title="Prompt tokens evaluated divided by time spent evaluating them. Excludes tokens served from cache."><dt>prompt eval</dt><dd>{{if $p.PromptTPS}}{{$p.PromptTPS}}{{else}}&ndash;{{end}}</dd></div>
+  <div title="Share of prompt tokens the backend reused instead of evaluating again. A dash means none, or that the backend does not report it."><dt>from cache</dt><dd>{{if $p.Cached}}{{$p.Cached}}{{else}}&ndash;{{end}}</dd></div>
   <div title="Mean time from dispatch to this machine until its first token. Excludes time queued. Streaming requests only."><dt>first token</dt><dd>{{if $p.AvgTTFT}}{{$p.AvgTTFT}}{{else}}&ndash;{{end}}{{if $p.MaxTTFT}} <span class="muted">max {{$p.MaxTTFT}}</span>{{end}}</dd></div>
   <div title="Mean time from accepting a request to its last token, including time queued."><dt>whole request</dt><dd>{{if $p.AvgTotal}}{{$p.AvgTotal}}{{else}}&ndash;{{end}}{{if $p.MaxTotal}} <span class="muted">max {{$p.MaxTotal}}</span>{{end}}</dd></div>
   <div title="Mean time requests waited for a free slot on this machine."><dt>queued</dt><dd>{{if $p.AvgQueue}}{{$p.AvgQueue}}{{else}}&ndash;{{end}}</dd></div>

@@ -473,6 +473,10 @@ func createSchema(db *sql.DB) error {
 	// upgrading moves no figure.
 	_, _ = db.Exec(`ALTER TABLE usage_hourly ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE model_pricing ADD COLUMN cached_ppm INTEGER`)
+	// Prompt tokens reused per client. Rows from before count neither, so they
+	// do not dilute the share.
+	_, _ = db.Exec(`ALTER TABLE perf_hourly ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE perf_hourly ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0`)
 	// Per-user request-isolation flags, read once by migrateSharing, which
 	// turns them into policies; nothing reads them after that.
 	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN send_isolation INTEGER NOT NULL DEFAULT 0`)
@@ -1682,6 +1686,7 @@ var optKeys = map[string]func(*types.RequestOptimization) *bool{
 	"reqopt.coalesce":           func(o *types.RequestOptimization) *bool { return &o.Coalesce },
 	"reqopt.coalesce_normalize": func(o *types.RequestOptimization) *bool { return &o.CoalesceNormalize },
 	"reqopt.prefix_affinity":    func(o *types.RequestOptimization) *bool { return &o.PrefixAffinity },
+	"reqopt.prefix_wait":        func(o *types.RequestOptimization) *bool { return &o.PrefixWait },
 	"reqopt.clean_requests":     func(o *types.RequestOptimization) *bool { return &o.CleanRequests },
 	"reqopt.clean_aggressive":   func(o *types.RequestOptimization) *bool { return &o.CleanAggressive },
 	"reqopt.clamp_params":       func(o *types.RequestOptimization) *bool { return &o.ClampParams },
@@ -1694,7 +1699,7 @@ func (s *State) RequestOpts() types.RequestOptimization {
 	if cached := c.opts.Load(); cached != nil {
 		return *cached
 	}
-	var o types.RequestOptimization
+	o := types.DefaultRequestOptimization()
 	rows, err := s.db.Query(`SELECT key, value FROM settings WHERE key LIKE 'reqopt.%'`)
 	if err != nil {
 		return o
@@ -1707,6 +1712,9 @@ func (s *State) RequestOpts() types.RequestOptimization {
 		}
 		if accessor, ok := optKeys[key]; ok {
 			*accessor(&o) = value == "1"
+		}
+		if key == dropSystemLinesKey {
+			o.DropSystemLines = strings.Split(value, "\n")
 		}
 	}
 	if rows.Err() == nil {
@@ -1733,6 +1741,35 @@ func (s *State) SetRequestOpt(key string, enabled bool) error {
 		return err
 	}
 	return nil
+}
+
+const dropSystemLinesKey = "reqopt.drop_system_lines"
+
+// SetDropSystemLines stores the beginnings of system prompt lines to remove,
+// one to a line of text. Blank ones are skipped; none at all removes nothing.
+func (s *State) SetDropSystemLines(text string) error {
+	var keep []string
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(l); l == "" {
+			continue
+		}
+		if len(l) < 4 || len(l) > 200 {
+			return fmt.Errorf("%q: a line beginning must be 4 to 200 characters", l)
+		}
+		keep = append(keep, l)
+	}
+	if len(keep) > 20 {
+		return fmt.Errorf("at most 20 line beginnings can be listed")
+	}
+	if len(keep) == 0 {
+		_, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, dropSystemLinesKey)
+		return err
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO settings (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		dropSystemLinesKey, strings.Join(keep, "\n"))
+	return err
 }
 
 // portalHostKey is the settings-table key holding the admin-set public host that

@@ -709,7 +709,7 @@
     <div class="settings-narrow">
       <div class="panel">
         <h2 class="section-title">Request optimization</h2>
-        <p class="hint mb-3">Transformations applied to inbound requests. All default off; each is independent. None change what the model sees beyond the stated effect.</p>
+        <p class="hint mb-3">How the router places and shapes requests. The two prompt cache options are on by default, because they only affect where and when a request runs. The rest are off.</p>
         <form method="POST" action="/portal/settings/optimization#tab-optimization">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
@@ -724,8 +724,19 @@
           </div>
 
           <div class="form-group mb-3">
-            <label class="check"><input type="checkbox" name="reqopt.prefix_affinity" {{if .Opt.PrefixAffinity}}checked{{end}}> Prefix affinity routing</label>
-            <p class="hint">Route follow-up turns of a conversation to the client that served the prefix, keeping the upstream KV cache warm. Falls back to normal load-spreading when the prior client is busy or cold.</p>
+            <label class="check"><input type="checkbox" name="reqopt.prefix_affinity" {{if .Opt.PrefixAffinity}}checked{{end}}> Prefer the client that has seen the prompt</label>
+            <p class="hint">Send a request to the client that was last sent the longest part of its beginning, so the backend can reuse that work. Covers follow-up turns, and different conversations that open with the same system prompt. Running jobs count against a client, so work still spreads out.</p>
+          </div>
+
+          <div class="form-group mb-3 check-sub">
+            <label class="check"><input type="checkbox" name="reqopt.prefix_wait" {{if .Opt.PrefixWait}}checked{{end}}> Wait briefly for a busy client</label>
+            <p class="hint">Hold a request for a busy client that has seen much more of its prompt than a free one, for no longer than the free one would need to catch up, and at most 20 seconds. Only applies to clients whose backend has reported reusing prompts.</p>
+          </div>
+
+          <div class="form-group mb-3">
+            <label for="drop-system-lines">Drop system prompt lines starting with</label>
+            <textarea id="drop-system-lines" name="drop_system_lines" rows="3" class="code-input" spellcheck="false">{{range $i, $l := .Opt.DropSystemLines}}{{if $i}}&#10;{{end}}{{$l}}{{end}}</textarea>
+            <p class="hint">One beginning per line. Some tools open the system prompt with an ID or a time that changes between requests, which stops backends reusing anything after it. Requests passed on in the caller's own API format are not changed.</p>
           </div>
 
           <div class="form-group mb-3">

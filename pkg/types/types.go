@@ -125,6 +125,12 @@ type InferenceRequest struct {
 	// TargetClient is the client token hash the caller pinned this request to
 	// ("model@client"); empty means any client. Router-internal.
 	TargetClient string `json:"-"`
+	// PrefixChain identifies the prompt's beginnings (reqopt.PrefixChain), for
+	// finding a client that has evaluated one of them. Router-internal.
+	PrefixChain []uint64 `json:"-"`
+	// WarmBlocks is how much of PrefixChain the client was expected to hold
+	// when the request was dispatched. Router-internal.
+	WarmBlocks int `json:"-"`
 	// Coalesced marks a request answered from another's run, whose tokens
 	// are counted there. Router-internal.
 	Coalesced bool `json:"-"`
@@ -217,8 +223,8 @@ func (r InferenceRequest) ForWorker() InferenceRequest {
 }
 
 // RequestOptimization holds the router-wide toggles that shape inbound requests
-// before dispatch. All default to false (no transformation), preserving the
-// request exactly as received. Configured via the admin portal and read on the
+// before dispatch. Those that change what is sent, or could change an answer,
+// default to off; DefaultRequestOptimization has the rest. Configured via the admin portal and read on the
 // per-request hot path, so callers should cache the value rather than refetch.
 type RequestOptimization struct {
 	// Coalesce answers identical requests that are in flight together, from
@@ -230,10 +236,16 @@ type RequestOptimization struct {
 	// requests coalesce even if their JSON byte layout differs. Hash-only;
 	// never changes what is sent to the model. Needs Coalesce.
 	CoalesceNormalize bool `json:"coalesce_normalize"`
-	// PrefixAffinity routes requests sharing a leading prefix (system + first
-	// user turn) to the client that last served that prefix, so the backend's
-	// prompt KV cache stays warm across conversation turns.
+	// PrefixAffinity prefers the client that has been sent the longest part of
+	// a prompt's beginning before, whose backend may still have it evaluated.
 	PrefixAffinity bool `json:"prefix_affinity"`
+	// PrefixWait briefly keeps a request from a free client when a busy one
+	// is known to hold much more of its prompt. Needs PrefixAffinity.
+	PrefixWait bool `json:"prefix_wait"`
+	// DropSystemLines removes lines beginning with any of these from the
+	// system prompt, for text that changes between requests and so spoils
+	// prompt caching. Requests passed on in the caller's own format keep them.
+	DropSystemLines []string `json:"drop_system_lines,omitempty"`
 	// CleanRequests drops empty/null messages and trims leading/trailing
 	// whitespace on plain-string content. Conservative; structured content
 	// (tool/multimodal blocks) is left untouched.
@@ -245,6 +257,12 @@ type RequestOptimization struct {
 	// ClampParams clamps out-of-range sampling parameters (temperature, top_p)
 	// into their valid ranges rather than forwarding invalid values.
 	ClampParams bool `json:"clamp_params"`
+}
+
+// DefaultRequestOptimization is what applies until an admin chooses: the
+// options that only affect where and when a request runs.
+func DefaultRequestOptimization() RequestOptimization {
+	return RequestOptimization{PrefixAffinity: true, PrefixWait: true}
 }
 
 // --- WebSocket message types ---

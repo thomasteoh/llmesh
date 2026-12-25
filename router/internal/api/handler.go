@@ -519,6 +519,9 @@ func (h *Handler) enqueue(
 	// caller used, which the answer repeats.
 	queued := *req
 	queued.Model = model
+	if opts.PrefixAffinity {
+		queued.PrefixChain = reqopt.PrefixChain(req)
+	}
 	if !h.Queue.TryPush(queued) {
 		apiLogger().Warn("api: queue full, rejecting request", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "queue_depth", h.Queue.Len())
 		writeError(w, http.StatusTooManyRequests, "server_error", "", "server busy, queue is full — try again shortly")

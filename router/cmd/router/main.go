@@ -117,6 +117,7 @@ func main() {
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
+	h.OnServed = sched.Observe
 	h.OnRelease = func(req types.InferenceRequest) {
 		store.Send(api.RequeuedChunk(req.ID))
 		q.Push(req)
@@ -292,6 +293,8 @@ func (b perfBridge) RecordPerf(s hub.PerfSample) {
 		PrefillTokens: s.PrefillTokens,
 		DecodeMS:      s.DecodeMS,
 		DecodeTokens:  s.DecodeTokens,
+		PromptTokens:  s.PromptTokens,
+		CachedTokens:  s.CachedTokens,
 		FromBackend:   s.FromBackend,
 	})
 }

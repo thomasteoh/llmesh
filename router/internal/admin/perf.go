@@ -54,6 +54,9 @@ type PerfSample struct {
 	DecodeMS      float64
 	DecodeTokens  int
 
+	PromptTokens int // the whole prompt; 0 when no usage was reported
+	CachedTokens int // the part of it the backend reused
+
 	// FromBackend marks samples whose prefill/decode split came from the
 	// backend's own timings rather than the router's outside observation. Tracked
 	// so the portal can say how much of a figure is measured versus inferred.
@@ -87,6 +90,9 @@ type PerfDelta struct {
 	DecodeMSSum   float64
 	DecodeTokens  int64
 
+	PromptTokens int64
+	CachedTokens int64
+
 	BackendSamples int64
 }
 
@@ -119,6 +125,8 @@ func (d *PerfDelta) add(s PerfSample) {
 		d.DecodeMSSum += s.DecodeMS
 		d.DecodeTokens += int64(s.DecodeTokens)
 	}
+	d.PromptTokens += int64(s.PromptTokens)
+	d.CachedTokens += int64(s.CachedTokens)
 	if s.FromBackend {
 		d.BackendSamples++
 	}
@@ -146,6 +154,8 @@ func (d *PerfDelta) merge(o PerfDelta) {
 	d.DecodeSamples += o.DecodeSamples
 	d.DecodeMSSum += o.DecodeMSSum
 	d.DecodeTokens += o.DecodeTokens
+	d.PromptTokens += o.PromptTokens
+	d.CachedTokens += o.CachedTokens
 	d.BackendSamples += o.BackendSamples
 }
 
@@ -164,7 +174,7 @@ func (s *State) addPerfDeltas(ds []PerfDelta) error {
 			d.TTFTSamples, d.TTFTMSSum, d.TTFTMSMax,
 			d.PrefillSamples, d.PrefillMSSum, d.PrefillTokens,
 			d.DecodeSamples, d.DecodeMSSum, d.DecodeTokens,
-			d.BackendSamples,
+			d.BackendSamples, d.PromptTokens, d.CachedTokens,
 		}
 	}
 	return s.db.batchStat(`
@@ -174,9 +184,9 @@ func (s *State) addPerfDeltas(ds []PerfDelta) error {
 			ttft_samples, ttft_ms_sum, ttft_ms_max,
 			prefill_samples, prefill_ms_sum, prefill_tokens,
 			decode_samples, decode_ms_sum, decode_tokens,
-			backend_samples
+			backend_samples, prompt_tokens, cached_tokens
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(bucket, owner, key_label, model, client) DO UPDATE SET
 			samples         = samples + excluded.samples,
 			queue_ms_sum    = queue_ms_sum + excluded.queue_ms_sum,
@@ -192,7 +202,9 @@ func (s *State) addPerfDeltas(ds []PerfDelta) error {
 			decode_samples  = decode_samples + excluded.decode_samples,
 			decode_ms_sum   = decode_ms_sum + excluded.decode_ms_sum,
 			decode_tokens   = decode_tokens + excluded.decode_tokens,
-			backend_samples = backend_samples + excluded.backend_samples`, rows)
+			backend_samples = backend_samples + excluded.backend_samples,
+			prompt_tokens   = prompt_tokens + excluded.prompt_tokens,
+			cached_tokens   = cached_tokens + excluded.cached_tokens`, rows)
 }
 
 // PrunePerfBefore deletes performance buckets older than cutoff.
@@ -229,6 +241,8 @@ type PerfStats struct {
 	DecodeMSSum    float64 `json:"decode_ms_sum"`
 	DecodeTokens   int64   `json:"decode_tokens"`
 	BackendSamples int64   `json:"backend_samples"`
+	PromptTokens   int64   `json:"prompt_tokens"`
+	CachedTokens   int64   `json:"cached_tokens"`
 }
 
 // Add folds another set of counters into p.
@@ -254,6 +268,8 @@ func (p *PerfStats) Add(o PerfStats) {
 	p.DecodeMSSum += o.DecodeMSSum
 	p.DecodeTokens += o.DecodeTokens
 	p.BackendSamples += o.BackendSamples
+	p.PromptTokens += o.PromptTokens
+	p.CachedTokens += o.CachedTokens
 }
 
 // AvgTTFTMS is the mean time from dispatch to first token, over the streaming
@@ -301,6 +317,15 @@ func (p PerfStats) GenTokensPerSec() float64 {
 	return float64(p.DecodeTokens) / (p.DecodeMSSum / 1000)
 }
 
+// CachedPct is the share of prompt tokens backends reused rather than evaluated,
+// from 0 to 100. 0 also when they do not report it.
+func (p PerfStats) CachedPct() float64 {
+	if p.PromptTokens == 0 {
+		return 0
+	}
+	return 100 * float64(p.CachedTokens) / float64(p.PromptTokens)
+}
+
 // BackendMeasuredFrac is the fraction of samples whose prefill/decode split came
 // from the backend's own timings rather than router-side observation, in [0,1].
 func (p PerfStats) BackendMeasuredFrac() float64 {
@@ -335,7 +360,7 @@ const perfSumColumns = `COALESCE(SUM(samples),0), COALESCE(SUM(queue_ms_sum),0),
 	COALESCE(SUM(ttft_samples),0), COALESCE(SUM(ttft_ms_sum),0), COALESCE(MAX(ttft_ms_max),0),
 	COALESCE(SUM(prefill_samples),0), COALESCE(SUM(prefill_ms_sum),0), COALESCE(SUM(prefill_tokens),0),
 	COALESCE(SUM(decode_samples),0), COALESCE(SUM(decode_ms_sum),0), COALESCE(SUM(decode_tokens),0),
-	COALESCE(SUM(backend_samples),0)`
+	COALESCE(SUM(backend_samples),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(cached_tokens),0)`
 
 // perfStatsTargets returns scan destinations for perfSumColumns.
 func perfStatsTargets(p *PerfStats) []any {
@@ -345,7 +370,7 @@ func perfStatsTargets(p *PerfStats) []any {
 		&p.TTFTSamples, &p.TTFTMSSum, &p.TTFTMSMax,
 		&p.PrefillSamples, &p.PrefillMSSum, &p.PrefillTokens,
 		&p.DecodeSamples, &p.DecodeMSSum, &p.DecodeTokens,
-		&p.BackendSamples,
+		&p.BackendSamples, &p.PromptTokens, &p.CachedTokens,
 	}
 }
 
