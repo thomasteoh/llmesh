@@ -94,7 +94,8 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 			basePage: sb,
 			Users:    users,
 			Currency: "AUD",
-			Pricing:  []ModelPricingRow{{Model: "llama3", InputRate: "1", OutputRate: "2", Basis: "estimated", Live: true, Configured: true}},
+			Webhooks: []WebhookRow{{ID: 1, Name: "ops", Failed: true}}, NewWebhook: newWebhookForm(), NewWebhookSecret: "whsec_x", OpenWebhook: 1,
+			Pricing: []ModelPricingRow{{Model: "llama3", InputRate: "1", OutputRate: "2", Basis: "estimated", Live: true, Configured: true}},
 		}
 
 		// One provider card per real provider, so adding a provider puts it

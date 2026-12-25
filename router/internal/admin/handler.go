@@ -60,6 +60,8 @@ type Admin struct {
 	// before serving.
 	RequestLogDays int
 
+	webhooks *Webhooks
+
 	// failRequest ends a request that is still waiting, telling its caller why.
 	failRequest func(requestID, reason string)
 
@@ -165,6 +167,8 @@ func New(statePath string, h *hub.Hub, q *queue.Queue, reqCount func() int64, s 
 		sink:          sink,
 		rateLimiter:   newRateLimiter(1*time.Minute, 5*time.Minute),
 	}
+	a.webhooks = newWebhooks(state, name, a.log)
+	state.onAudit = a.webhooks.audited
 	a.assetVersion = assetVersion()
 	if err := a.parseTemplates(); err != nil {
 		return nil, err
@@ -408,6 +412,8 @@ func (a *Admin) registerRoutes() {
 	mux.HandleFunc("/portal/teams/members/remove", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleTeamMemberRemove)), 20))
 	mux.HandleFunc("/portal/teams/state", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleTeamState)), 20))
 	mux.HandleFunc("/portal/settings/optimization", a.requireRateLimit(a.requirePerm("settings.manage", a.postWithCSRF(a.handleOptimizationUpdate)), 20))
+	mux.HandleFunc("/portal/settings/webhooks", a.requireRateLimit(a.requirePerm("settings.manage", a.postWithCSRF(a.handleWebhookSave)), 20))
+	mux.HandleFunc("/portal/settings/webhooks/action", a.requireRateLimit(a.requirePerm("settings.manage", a.postWithCSRF(a.handleWebhookAction)), 20))
 	mux.HandleFunc("/portal/settings/host", a.requireRateLimit(a.requirePerm("settings.manage", a.postWithCSRF(a.handleHostUpdate)), 20))
 	mux.HandleFunc("/portal/settings/pricing", a.requireRateLimit(a.requirePerm("pricing.manage", a.postWithCSRF(a.handleModelPricingUpdate)), 30))
 	mux.HandleFunc("/portal/settings/pricing/delete", a.requireRateLimit(a.requirePerm("pricing.manage", a.postWithCSRF(a.handleModelPricingDelete)), 30))

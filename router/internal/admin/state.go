@@ -244,6 +244,8 @@ type State struct {
 	authzEngine atomic.Pointer[authz.Engine]
 	// denials keeps recent refused accesses for the Policies tab.
 	denials denialLog
+	// onAudit, if set, is told of each audit entry. Set before serving.
+	onAudit func(AuditEntry)
 
 	// lastTouch throttles last_used_at writes for keys and tokens to one per
 	// credential per minute, so recording use does not turn every inference
@@ -665,10 +667,14 @@ type AuditEntry struct {
 // RecordAudit appends an entry to the audit log. Errors are silently dropped
 // since audit logging must never break the action that triggered it.
 func (s *State) RecordAudit(actor, action, target, ip string) {
+	now := time.Now().UTC()
 	_, _ = s.db.execStat(
 		`INSERT INTO audit_log (at, actor, action, target, ip) VALUES (?, ?, ?, ?, ?)`,
-		time.Now().UTC().Format(time.RFC3339), actor, action, target, ip,
+		now.Format(time.RFC3339), actor, action, target, ip,
 	)
+	if s.onAudit != nil {
+		s.onAudit(AuditEntry{At: now, Actor: actor, Action: action, Target: target, IP: ip})
+	}
 }
 
 // auditRetention is how long audit entries are kept.

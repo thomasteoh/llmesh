@@ -626,3 +626,4 @@ html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
 #pf-body > section { margin-bottom: var(--sp-6); }
 #pf-body > section > .table-hint { margin-bottom: var(--sp-2); }
 .perf-charts > .panel { margin: 0; }
+.webhook-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: var(--sp-3); }

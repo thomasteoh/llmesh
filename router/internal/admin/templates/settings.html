@@ -20,7 +20,8 @@
     <h2>Router</h2>
     {{if .Can.settings_manage}}<a class="tab-btn" href="#tab-general" data-tab-target="tab-general" data-tab-hash>General</a>
     <a class="tab-btn" href="#tab-signin" data-tab-target="tab-signin" data-tab-hash>Sign-in</a>
-    <a class="tab-btn" href="#tab-optimization" data-tab-target="tab-optimization" data-tab-hash>Optimization</a>{{end}}
+    <a class="tab-btn" href="#tab-optimization" data-tab-target="tab-optimization" data-tab-hash>Optimization</a>
+    <a class="tab-btn" href="#tab-webhooks" data-tab-target="tab-webhooks" data-tab-hash>Webhooks</a>{{end}}
     {{if .Can.pricing_manage}}<a class="tab-btn" href="#tab-pricing" data-tab-target="tab-pricing" data-tab-hash>Pricing</a>{{end}}
     {{if .Can.settings_view}}<a class="tab-btn" href="#tab-logs" data-tab-target="tab-logs" data-tab-hash data-tab-onactivate="logs">Logs</a>{{end}}
     {{end}}
@@ -803,6 +804,59 @@
     </div>
   </div>
 
+  {{/* ── Webhooks tab ── */}}
+  <div id="tab-webhooks" class="tab-panel">
+    <div class="settings-narrow">
+      <div class="panel">
+        <h2 class="section-title">Webhooks</h2>
+        <p class="hint">The router posts events to these addresses as they happen: to a chat channel, an alerting service or your own program. A failed delivery is tried again for about 2&frac12; hours. <a href="/portal/help#webhooks">What is sent, and how to check it</a></p>
+        {{if .KeepsRequestLog}}{{else}}<p class="hint">The request log is off, so <code>model.failing</code> and <code>model.recovered</code> are never sent.</p>{{end}}
+        {{if .NewWebhookSecret}}
+        <div class="new-key-banner mt-3" role="alert">
+          <p><strong>Signing secret.</strong> Your receiver uses it to check that events come from this router. Copy it now. It cannot be shown again.</p>
+          <code id="new-webhook-secret-val">{{.NewWebhookSecret}}</code>
+          <div class="new-key-actions"><button type="button" class="btn-secondary" data-copy-from="new-webhook-secret-val">Copy secret</button></div>
+        </div>
+        {{end}}
+      </div>
+      {{range .Webhooks}}
+      <details class="disclosure panel" id="webhook-{{.ID}}"{{if eq .ID $.OpenWebhook}} open{{end}}>
+        <summary><span class="section-title">{{.Name}}</span> <span class="muted">{{.Destination}}</span>
+          {{if not .Enabled}}<span class="badge muted-badge">paused</span>{{else if .Failed}}<span class="badge bad">not getting through</span>{{else if .Waiting}}<span class="badge offline">delivering</span>{{end}}</summary>
+        {{template "webhook-form" dict "Row" . "CSRF" $.CSRFToken}}
+        <div class="actions webhook-actions">
+          {{template "action-button" dict "Action" "/portal/settings/webhooks/action#tab-webhooks" "CSRF" $.CSRFToken "Fields" (dict "id" .ID "action" "test") "Class" "btn-secondary btn-xs" "Label" "Send a test"}}
+          {{if .Enabled}}{{template "action-button" dict "Action" "/portal/settings/webhooks/action#tab-webhooks" "CSRF" $.CSRFToken "Fields" (dict "id" .ID "action" "pause") "Class" "btn-secondary btn-xs" "Label" "Pause"}}
+          {{else}}{{template "action-button" dict "Action" "/portal/settings/webhooks/action#tab-webhooks" "CSRF" $.CSRFToken "Fields" (dict "id" .ID "action" "resume") "Class" "btn-secondary btn-xs" "Label" "Resume"}}{{end}}
+          {{if eq .Format "json"}}{{template "action-button" dict "Action" "/portal/settings/webhooks/action#tab-webhooks" "CSRF" $.CSRFToken "Fields" (dict "id" .ID "action" "secret") "Confirm" (printf "Make a new signing secret for %s? The old one stops working at once." .Name) "Class" "btn-secondary btn-xs" "Label" "New signing secret"}}{{end}}
+          {{template "action-button" dict "Action" "/portal/settings/webhooks/action#tab-webhooks" "CSRF" $.CSRFToken "Fields" (dict "id" .ID "action" "delete") "Confirm" (printf "Delete the webhook %s?" .Name) "Class" "btn-danger btn-xs" "Label" "Delete"}}
+        </div>
+        {{if .Deliveries}}
+        <div class="table-scroll mt-3">
+          <table class="data-table">
+            <thead><tr><th>Event</th><th>At</th><th>State</th><th>Tries</th><th>Last answer</th></tr></thead>
+            <tbody>
+              {{range .Deliveries}}<tr>
+                <td data-label="Event" class="cell-name text-mono">{{.Type}}</td>
+                <td data-label="At" class="muted num">{{.CreatedAt.UTC.Format "2006-01-02 15:04:05"}}</td>
+                <td data-label="State"{{if eq .State "failed"}} class="bad"{{end}}>{{if eq .State "pending"}}{{if .Attempts}}next try {{.NextAt.UTC.Format "15:04:05"}}{{else}}waiting{{end}}{{else}}{{.State}}{{end}}</td>
+                <td data-label="Tries" class="num">{{.Attempts}}</td>
+                <td data-label="Last answer" class="cell-wrap muted">{{or .Result "–"}}</td>
+              </tr>{{end}}
+            </tbody>
+          </table>
+        </div>
+        <p class="table-hint">The latest {{len .Deliveries}}. Times are UTC.</p>
+        {{end}}
+      </details>
+      {{end}}
+      <details class="disclosure panel" id="webhook-new"{{if .Webhooks}}{{else}} open{{end}}>
+        <summary><span class="section-title">Add a webhook</span></summary>
+        {{template "webhook-form" dict "Row" .NewWebhook "CSRF" .CSRFToken}}
+      </details>
+    </div>
+  </div>
+
   {{end}}
   {{if .Can.pricing_manage}}
   {{/* ── Pricing tab ── */}}
@@ -894,4 +948,29 @@
   {{end}}
   </div>
 </div>
+{{end}}
+
+{{- /* webhook-form: adds a webhook, or changes Row if it has an ID. Args: Row, CSRF. */ -}}
+{{define "webhook-form"}}{{$id := .Row.ID}}
+<form method="POST" action="/portal/settings/webhooks#tab-webhooks">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  {{if $id}}<input type="hidden" name="id" value="{{$id}}">{{end}}
+  <div class="form-row mb-3">
+    <div class="form-group"><label for="wh-name-{{$id}}">Name</label><input id="wh-name-{{$id}}" name="name" value="{{.Row.Name}}" maxlength="48" placeholder="ops-channel" autocomplete="off"></div>
+    <div class="form-group flex-2"><label for="wh-url-{{$id}}">Address</label><input id="wh-url-{{$id}}" name="url" type="url" autocomplete="off" spellcheck="false" placeholder="{{if $id}}{{.Row.Destination}}/… (stored; leave blank to keep){{else}}https://example.com/hooks/llmesh{{end}}"></div>
+  </div>
+  <div class="form-group mb-3"><label for="wh-format-{{$id}}">Format</label>
+    <select id="wh-format-{{$id}}" name="format">
+      <option value="json"{{if eq .Row.Format "json"}} selected{{end}}>JSON, signed: for your own program</option>
+      <option value="slack"{{if eq .Row.Format "slack"}} selected{{end}}>Chat message: Slack, Mattermost, Google Chat</option>
+      <option value="discord"{{if eq .Row.Format "discord"}} selected{{end}}>Chat message: Discord</option>
+    </select>
+  </div>
+  <fieldset class="perm-group mb-3">
+    <legend>Events</legend>
+    {{range .Row.Events}}<label class="check"><input type="checkbox" name="event" value="{{.Name}}"{{if .On}} checked{{end}}> <span><code>{{.Name}}</code> <span class="muted">{{.Does}}</span></span></label>
+    {{end}}
+  </fieldset>
+  <button type="submit" class="btn">{{if $id}}Save{{else}}Add webhook{{end}}</button>
+</form>
 {{end}}

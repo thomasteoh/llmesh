@@ -278,6 +278,18 @@ OAuth client secrets and the SMTP password are stored in the state database in p
 
 ---
 
+## Webhooks
+
+Under **Settings → Webhooks**, the router can post events to a chat channel, an alerting service or your own program: a client going offline, a model nobody serves any more, a model that keeps failing, a budget running out, and, if you ask for it, every audit log entry.
+
+- **Formats:** signed JSON, or a one-sentence message for Slack, Mattermost, Google Chat or Discord.
+- **Delivery:** events are stored until delivered, so a restart loses none. A failed one is tried 6 times over about 2½ hours. A receiver may see an event twice, with the same `id`.
+- **Signing:** JSON events follow [Standard Webhooks](https://www.standardwebhooks.com), so its libraries can check them.
+- **Addresses:** they are kept as secrets, and the portal shows only the host. Private addresses work, so a receiver can be on your own network; link-local ones (`169.254.0.0/16`, `fe80::/10`) are refused, because cloud machines serve credentials there. Prefer `https`: an `http` address sends events in the clear.
+- **Who:** the `settings.manage` permission is needed to see or change them.
+
+The portal's **Help → Webhooks** page lists each event with its fields.
+
 ## Cost tracking
 
 llmesh records prompt and completion tokens per hour, keyed by user, API key, and model. Set a token rate for a model under **Settings → Pricing** and the Dashboard's usage chart gains a **Cost** view, broken down by model, user, or key like every other metric.
