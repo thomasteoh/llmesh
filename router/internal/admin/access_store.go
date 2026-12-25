@@ -3,6 +3,7 @@ package admin
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -275,7 +276,6 @@ func (s *State) ReloadAuthz() error {
 		return fmt.Errorf("compile access policies: %w", err)
 	}
 	s.authzEngine.Store(e)
-	s.invalidateAccess()
 	return nil
 }
 
@@ -290,19 +290,15 @@ func (s *State) bumpAuthz() error {
 	return s.ReloadAuthz()
 }
 
-// AuthzVersion is the counter bumped on every access-model change.
-func (s *State) AuthzVersion() string { return s.setting(authzVersionKey) }
-
 // --- Subjects and liveness ---
 
 // SubjectFor builds the authz subject for a user.
 func (s *State) SubjectFor(username string) (authz.Subject, error) {
-	u, ok := s.LookupUser(username)
-	if !ok {
-		return authz.Subject{}, fmt.Errorf("user not found: %s", username)
+	u, err := lookupUser(s.db, username)
+	if err != nil {
+		return authz.Subject{}, err
 	}
 	subj := authz.Subject{ID: userPrincipal(username), Kind: authz.KindUser, ManagedBy: u.ManagedBy}
-	var err error
 	if subj.Bindings, err = s.bindingsFor(subj.ID); err != nil {
 		return authz.Subject{}, err
 	}
@@ -310,7 +306,9 @@ func (s *State) SubjectFor(username string) (authz.Subject, error) {
 		return authz.Subject{}, err
 	}
 	var attrs string
-	_ = s.db.QueryRow(`SELECT attrs FROM users WHERE username = ?`, username).Scan(&attrs)
+	if err := s.db.QueryRow(`SELECT attrs FROM users WHERE username = ?`, username).Scan(&attrs); err != nil {
+		return authz.Subject{}, err
+	}
 	if attrs != "" && attrs != "{}" {
 		_ = json.Unmarshal([]byte(attrs), &subj.Attrs)
 	}
@@ -319,12 +317,11 @@ func (s *State) SubjectFor(username string) (authz.Subject, error) {
 
 // SubjectForTeam builds the authz subject a team-owned credential acts as.
 func (s *State) SubjectForTeam(teamID string) (authz.Subject, error) {
-	t, ok := s.LookupTeam(teamID)
-	if !ok {
-		return authz.Subject{}, fmt.Errorf("team not found: %s", teamID)
+	t, err := s.lookupTeam(teamID)
+	if err != nil {
+		return authz.Subject{}, err
 	}
 	subj := authz.Subject{ID: teamPrincipal(t.ID), Kind: authz.KindTeam, Teams: []string{t.ID}, ManagedBy: t.ManagedBy}
-	var err error
 	subj.Bindings, err = s.bindingsFor(subj.ID)
 	return subj, err
 }
@@ -334,12 +331,18 @@ func (s *State) SubjectForTeam(teamID string) (authz.Subject, error) {
 // principal is a legacy credential with no owner, which has always been
 // accepted and still is.
 func (s *State) PrincipalActive(principal string) bool {
+	active, _ := s.principalActive(principal)
+	return active
+}
+
+// principalActive is PrincipalActive with the error that made the answer no.
+func (s *State) principalActive(principal string) (bool, error) {
 	kind, name, ok := strings.Cut(principal, ":")
 	if principal == "" {
-		return true
+		return true, nil
 	}
 	if !ok {
-		return false
+		return false, nil
 	}
 	var disabled int
 	var err error
@@ -349,15 +352,15 @@ func (s *State) PrincipalActive(principal string) bool {
 	case "team":
 		err = s.db.QueryRow(`SELECT disabled FROM teams WHERE id = ?`, name).Scan(&disabled)
 	default:
-		return false
+		return false, nil
 	}
 	if err == sql.ErrNoRows {
 		// A user row that does not exist cannot have been disabled; this is
 		// the pre-accounts case of a key whose owner was never a user. A team
 		// that does not exist, though, has been deleted.
-		return kind == "user"
+		return kind == "user", nil
 	}
-	return err == nil && disabled == 0
+	return err == nil && disabled == 0, err
 }
 
 // --- Role bindings ---
@@ -558,17 +561,25 @@ func (s *State) CreateTeam(id, name, description, creator string) (Team, error) 
 
 // LookupTeam returns a team by id.
 func (s *State) LookupTeam(id string) (Team, bool) {
+	t, err := s.lookupTeam(id)
+	return t, err == nil
+}
+
+func (s *State) lookupTeam(id string) (Team, error) {
 	var t Team
 	var disabled int
 	var created string
 	err := s.db.QueryRow(`SELECT id, name, description, disabled, managed_by, created_at FROM teams WHERE id = ?`, id).
 		Scan(&t.ID, &t.Name, &t.Description, &disabled, &t.ManagedBy, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Team{}, fmt.Errorf("team %w: %s", errNotFound, id)
+	}
 	if err != nil {
-		return Team{}, false
+		return Team{}, fmt.Errorf("read team %s: %w", id, err)
 	}
 	t.Disabled = disabled != 0
 	t.CreatedAt, _ = time.Parse(time.RFC3339, created)
-	return t, true
+	return t, nil
 }
 
 // Teams returns every team, by name.
@@ -936,7 +947,6 @@ func (s *State) SetUserAttrs(username string, attrs map[string]string) error {
 	if _, err := s.db.Exec(`UPDATE users SET attrs = ? WHERE username = ?`, string(b), username); err != nil {
 		return err
 	}
-	s.invalidateAccess()
 	return nil
 }
 

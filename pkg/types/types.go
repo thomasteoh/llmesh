@@ -92,6 +92,11 @@ type Message struct {
 	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Name       string          `json:"name,omitempty"`
+	// ReasoningContent is an assistant turn's chain of thought, as the caller
+	// sent it back. Templates of reasoning models render it for the turns of
+	// a tool loop in progress; without it the model loses its plan between
+	// steps, and the prompt no longer matches what the backend has cached.
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // InferenceRequest is the canonical internal representation of an LLM request.
@@ -114,6 +119,15 @@ type InferenceRequest struct {
 	Owner       string          `json:"owner"`                   // username of the API-key holder
 	APIKeyLabel string          `json:"api_key_label,omitempty"` // "owner/label" of the key used
 	WordCount   int             `json:"word_count,omitempty"`    // approximate word count across all messages
+	// ContextTokens is the context window a client needs for this request,
+	// estimated at admission; 0 is unknown. Router-internal.
+	ContextTokens int `json:"-"`
+	// TargetClient is the client token hash the caller pinned this request to
+	// ("model@client"); empty means any client. Router-internal.
+	TargetClient string `json:"-"`
+	// Coalesced marks a request answered from another's run, whose tokens
+	// are counted there. Router-internal.
+	Coalesced bool `json:"-"`
 	// Modalities lists the non-text input modalities this request carries
 	// (e.g. "vision", "audio"), detected from message content parts at ingress.
 	// Empty for plain-text requests. Used to route to capable clients.
@@ -207,10 +221,14 @@ func (r InferenceRequest) ForWorker() InferenceRequest {
 // request exactly as received. Configured via the admin portal and read on the
 // per-request hot path, so callers should cache the value rather than refetch.
 type RequestOptimization struct {
+	// Coalesce answers identical requests that are in flight together, from
+	// one owner, with a single run. Callers asking several times for varied
+	// samples get the same one, so it is opt-in.
+	Coalesce bool `json:"coalesce"`
 	// CoalesceNormalize canonicalises message content (JSON key ordering +
 	// whitespace) when computing the dedup hash, so semantically identical
 	// requests coalesce even if their JSON byte layout differs. Hash-only;
-	// never changes what is sent to the model.
+	// never changes what is sent to the model. Needs Coalesce.
 	CoalesceNormalize bool `json:"coalesce_normalize"`
 	// PrefixAffinity routes requests sharing a leading prefix (system + first
 	// user turn) to the client that last served that prefix, so the backend's
@@ -362,6 +380,14 @@ type ChunkMsg struct {
 	// Error, on a Done chunk, is why the request failed, for the handler to
 	// report to the caller. Router-internal, like Model.
 	Error string `json:"-"`
+	// Requeued says the attempt failed before any output and the request is
+	// back in the queue, so its handler waits for a worker again instead of
+	// timing the silence of one that is gone. Router-internal, like Model.
+	Requeued bool `json:"-"`
+	// ErrorStatus is the HTTP status to report Error with, and RetryAfter the
+	// seconds to ask the caller to wait, if any. Router-internal too.
+	ErrorStatus int `json:"-"`
+	RetryAfter  int `json:"-"`
 	// Native is the upstream's own stream events behind this chunk, in SSE
 	// form ("event: x\ndata: {...}", separated by blank lines), when a worker
 	// served the request's NativeRequest. The fields above still describe the
@@ -381,6 +407,11 @@ type ErrorMsg struct {
 	// rejected the request itself (malformed, or too large for it) — so the
 	// router fails it at once, with Message, instead of retrying.
 	Final bool `json:"final,omitempty"`
+	// Status is the HTTP status the backend refused the request with, and
+	// RetryAfter the seconds it asked callers to wait. Both are zero when the
+	// failure was not such an answer, and from workers that predate them.
+	Status     int `json:"status,omitempty"`
+	RetryAfter int `json:"retry_after,omitempty"`
 }
 
 // CancelMsg is sent by the router to abort an in-flight inference on the client.
@@ -460,6 +491,8 @@ type AliasTarget struct {
 type ClientSummary struct {
 	ID    string
 	Owner string
+	// Name is the client token's name, unique among its owner's.
+	Name string
 	// Token is the hash of the client token the connection authenticated
 	// with; access management looks up the client's sharing setting by it.
 	Token         string
@@ -468,7 +501,9 @@ type ClientSummary struct {
 	InFlight      int // slots taken: in-flight jobs plus LocalBusy
 	// LocalBusy is how many slots the worker reports its local API using —
 	// work for whoever sits at that machine, which share-when-idle yields to.
-	LocalBusy         int
+	LocalBusy int
+	// Draining is set while the client shuts down; it takes no new jobs.
+	Draining          bool
 	ModelContextSizes map[string]int // n_ctx per model; 0 = unknown
 	OwnerSlots        map[string]int // model → slots reserved for owner; 0/unset = fully shared
 	// ModelModalities maps model name → advertised input modalities. A model
@@ -478,6 +513,39 @@ type ClientSummary struct {
 	// ModelNative maps model name → the caller API formats it takes verbatim
 	// (ModelInfo.Native). Absent means none.
 	ModelNative map[string][]string
+	// LimitedUntil is when to try a model again whose backend answered that it
+	// is limiting requests. Absent means it has not.
+	LimitedUntil map[string]time.Time
+}
+
+// Limited reports whether the backend behind model on this client has lately
+// said it is limiting requests, and asked for longer than has passed.
+func (c ClientSummary) Limited(model string) bool {
+	until, ok := c.LimitedUntil[model]
+	return ok && time.Now().Before(until)
+}
+
+// Pairing is whether a requester may run on a client and on what terms,
+// decided by access management (see authz.ClientPairing).
+type Pairing struct {
+	Allowed bool
+	// OwnerSide is the client's owner, or a member of the team that owns it.
+	OwnerSide bool
+	// IdleOnly serves the requester only while no owner-side work runs.
+	IdleOnly bool
+	// Reserved is slots held back from the requester per model; "*" covers
+	// models not listed.
+	Reserved map[string]int
+	// PerRequesterMax caps the requester's concurrent jobs on the client.
+	PerRequesterMax int
+}
+
+// ReservedFor is the slots held back from the requester for model.
+func (p Pairing) ReservedFor(model string) int {
+	if n, ok := p.Reserved[model]; ok {
+		return n
+	}
+	return p.Reserved["*"]
 }
 
 // JobRef is who a running job belongs to and which model it runs, for the

@@ -1,38 +1,21 @@
-{{- /* active-models-list: the rows inside the Active Models card. Named so the
-       dashboard poll can re-render it from the same definition the page was
-       built from, rather than the script assembling alias badges and their
-       admin forms a second time in JavaScript.
-
-       Expects the fields the page uses: ActiveModels, ModelAliases, CanManageAliases
-       and CSRFToken. Referenced as $ below, so it works the same whether it is
-       reached from the page or executed directly. */ -}}
+{{- /* active-models-list: the rows of the Models table. Named so the dashboard
+       poll can re-render it from the same definition the page was built from.
+       Expects Models. It names no client: members see this list, and which
+       machines exist is not theirs to know. */ -}}
 {{define "active-models-list"}}
-    {{range .ActiveModels}}
-    {{$model := .}}
-    <div class="model-row">
-      <span class="model-name" title="{{$model}}">{{$model}}</span>
-      <div class="model-aliases">
-        {{range (index $.ModelAliases $model)}}
-        <span class="alias-badge">
-          {{.}}
-          {{if $.CanManageAliases}}
-          {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" . "model" $model) "Confirm" (printf "Remove alias %s?" .) "Class" "alias-badge-del" "Label" "✕" "Title" "Remove alias"}}
-          {{end}}
-        </span>
-        {{end}}
-        {{if $.CanManageAliases}}
-        <form method="POST" action="/portal/model-aliases" class="model-add-alias">
-          <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-          <input type="hidden" name="model" value="{{$model}}">
-          <input name="alias" placeholder="add alias&hellip;" autocomplete="off" style="width:90px;">
-          <input name="tier" placeholder="tier" autocomplete="off" inputmode="numeric" style="width:44px;"
-                 title="Preference tier (optional). Lower is preferred; blank means 0. Targets sharing a tier are load-spread.">
-          <button type="submit" class="alias-add-btn" title="Add alias">+</button>
-        </form>
-        {{end}}
-      </div>
-    </div>
-    {{end}}
+      {{range .Models}}
+      <tr>
+        <td data-label="Model" class="cell-name"><span class="text-mono">{{.Name}}</span>{{template "copy-name" .Name}}</td>
+        <td data-label="Context">{{template "context-window" .Context}}</td>
+        <td data-label="Input">{{range $i, $m := .Modalities}}{{if $i}}, {{end}}{{$m}}{{else}}<span class="muted" title="The machines serving this model did not say what it accepts.">unknown</span>{{end}}</td>
+        <td data-label="Aliases" class="cell-wrap">{{range $i, $a := .Aliases}}{{if $i}}, {{end}}<span class="text-mono">{{$a}}</span>{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+        <td data-label="Availability">
+          {{- if eq .State "ready"}}<span class="badge connected">&#9679; ready</span> <span class="muted num">{{.Free}} of {{.Slots}} slot{{if ne .Slots 1}}s{{end}} free</span>
+          {{- else if eq .State "busy"}}<span class="badge offline">&#9679; busy</span> <span class="muted">requests will queue</span>
+          {{- else if eq .State "denied"}}<span class="badge muted-badge" title="A model access rule stops your keys using this model. It is listed because you manage the router.">not for you</span>
+          {{- else}}<span class="badge muted-badge" title="The machines serving this model are not shared with you, or not at the moment.">not shared with you</span>{{end}}</td>
+      </tr>
+      {{end}}
 {{end}}
 
 {{- /* alias-chain-list: the rows inside the Alias fallback order card. Named for
@@ -45,27 +28,27 @@
     {{$alias := .Alias}}
     <div class="alias-chain">
       <div class="alias-chain-name">
-        <span class="alias-badge">{{$alias}}</span>
+        <span class="text-mono">{{$alias}}</span>{{template "copy-name" $alias}}
         {{if $.CanManageAliases}}
-        {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias) "Confirm" (printf "Remove the whole %s alias?" $alias) "Class" "alias-badge-del" "Label" "✕" "Title" "Remove this alias entirely"}}
+        {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias) "Confirm" (printf "Remove the whole %s alias?" $alias) "Class" "btn-quiet danger" "Label" "Remove alias" "Done" (printf "Alias %s removed." $alias)}}
         {{end}}
       </div>
       <div class="alias-chain-targets">
         {{range .Targets}}
         <div class="alias-tier">
-          <span class="alias-tier-num" title="Preference tier {{.Tier}} — lower is preferred">{{.Tier}}</span>
+          <span class="alias-tier-num" title="Tier {{.Tier}}. Lower tiers are tried first.">{{.Tier}}</span>
           <span class="alias-tier-model">{{.Model}}</span>
           {{if .Live}}
           {{template "status-badge" dict "Class" "connected" "Label" "● reachable"}}
           {{else}}
           {{template "status-badge" dict "Class" "offline" "Label" "○ no worker"}}
           {{end}}
-          {{if .Shared}}<span class="badge muted-badge" title="Shares a tier with another target, so load is spread across them instead of one being preferred.">shared tier</span>{{end}}
+          {{if .Shared}}<span class="tag" title="Shares a tier with another target, so requests are spread across them.">shared tier</span>{{end}}
           {{if $.CanManageAliases}}
           <span class="alias-tier-actions">
-            {{if .CanUp}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "up") "Class" "alias-add-btn" "Label" "↑" "Title" "Prefer this target sooner"}}{{end}}
-            {{if .CanDown}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "down") "Class" "alias-add-btn" "Label" "↓" "Title" "Prefer this target later"}}{{end}}
-            {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model) "Confirm" (printf "Remove %s from alias %s?" .Model $alias) "Class" "alias-badge-del" "Label" "✕" "Title" "Remove this target"}}
+            {{if .CanUp}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "up") "Class" "btn-quiet" "Label" "Move up" "Title" (printf "Prefer %s sooner" .Model) "Done" "Order changed."}}{{end}}
+            {{if .CanDown}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "down") "Class" "btn-quiet" "Label" "Move down" "Title" (printf "Prefer %s later" .Model) "Done" "Order changed."}}{{end}}
+            {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model) "Confirm" (printf "Remove %s from alias %s?" .Model $alias) "Class" "btn-quiet danger" "Label" "Remove" "Title" (printf "Remove %s from %s" .Model $alias) "Done" (printf "%s removed from %s." .Model $alias)}}
           </span>
           {{end}}
         </div>
@@ -84,11 +67,11 @@
 {{define "client-rows"}}
       {{range .Clients}}
       <tr>
-        <td data-label="Client">{{.Name}}</td>
+        <td data-label="Client" class="cell-name">{{.Name}}</td>
         <td data-label="Status">{{template "status-badge" dict "Class" .StatusClass "Label" .StatusLabel}}</td>
-        <td data-label="Last seen" class="muted">{{if .LastSeen}}{{.LastSeen}}{{else}}&mdash;{{end}}</td>
-        <td data-label="Models" class="muted"{{if .ModelsTitle}} title="{{.ModelsTitle}}"{{end}}>{{if .Models}}{{.Models}}{{else}}&mdash;{{end}}</td>
-        <td data-label="Version" class="muted">{{if .Version}}{{.Version}}{{else}}&mdash;{{end}}</td>
+        <td data-label="Last seen" class="muted">{{if .LastSeen}}{{.LastSeen}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+        <td data-label="Models" class="muted cell-wrap"{{if .ModelsTitle}} title="{{.ModelsTitle}}"{{end}}>{{if .Models}}{{.Models}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
+        <td data-label="Version" class="muted">{{if .Version}}{{.Version}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
       </tr>
       {{else}}
       <tr class="empty-row"><td colspan="5">No client tokens registered.</td></tr>
@@ -97,145 +80,148 @@
 
 {{define "content"}}
 <div class="page-head">
-  <div class="page-title">Dashboard</div>
-  <div class="last-updated" id="last-updated" style="margin:0"></div>
+  <h1 class="page-title">Dashboard</h1>
+  <div class="last-updated" id="last-updated"></div>
 </div>
 
-<div class="stat-grid">
-  <div class="stat-card"><div class="stat-value" id="req-count">{{.TotalRequests}}</div><div class="stat-label">Requests since start</div></div>
-  <div class="stat-card"><div class="stat-value" id="active-clients">{{.ActiveClients}}</div><div class="stat-label">Active clients</div></div>
-  <div class="stat-card"><div class="stat-value" id="api-key-count">{{.APIKeyCount}}</div><div class="stat-label">API keys</div></div>
-  <div class="stat-card"><div class="stat-value" id="token-count">{{.TokenCount}}</div><div class="stat-label">Client tokens</div></div>
-</div>
+<dl class="statline">
+  <div><dt>Clients connected</dt><dd id="active-clients">{{.ActiveClients}}</dd></div>
+  <div><dt>Client tokens</dt><dd id="token-count">{{.TokenCount}}</dd></div>
+  <div><dt>API keys</dt><dd id="api-key-count">{{.APIKeyCount}}</dd></div>
+  <div><dt>Requests since start</dt><dd id="req-count">{{.TotalRequests}}</dd></div>
+</dl>
 
-<div class="card mt-4" id="usage-card">
-  <div class="card-title">Usage</div>
-  <div class="usage-controls">
-    <div class="seg" id="usage-range" role="group" aria-label="Usage range">
+<section>
+  <div class="section-header">
+    <h2 class="section-title">Models</h2>
+    <p class="section-note">Send either name in the <code>model</code> field of a request. Context is in tokens, as configured on the machines you can reach.</p>
+  </div>
+  {{/* Rendered even with no models, and hidden instead: it is the container the
+       poll swaps into, and a table that only exists once a worker is already
+       connected can never show the first one arriving. */}}
+  <div class="table-scroll" id="active-models-card"{{if .Models}}{{else}} hidden{{end}}>
+    <table class="data-table">
+      <thead><tr><th>Model</th><th>Context</th><th>Input</th><th>Aliases</th><th>Availability</th></tr></thead>
+      <tbody id="active-models">
+        {{- template "active-models-list" . -}}
+      </tbody>
+    </table>
+  </div>
+  <p class="empty-note" id="active-models-empty"{{if .Models}} hidden{{end}}>
+    No model you can use is being served right now. <a href="/portal/clients#add-client">Connect a machine</a> that runs one, or check back when someone&rsquo;s client is online.
+  </p>
+</section>
+
+<section id="usage-card">
+  <div class="section-header">
+    <h2 class="section-title">Usage and speed</h2>
+    <div class="seg" id="usage-range" role="group" aria-label="Period">
       <button class="seg-btn" data-usage-range="24h">24h</button>
       <button class="seg-btn active" data-usage-range="7d">7d</button>
       <button class="seg-btn" data-usage-range="30d">30d</button>
       <button class="seg-btn" data-usage-range="90d">90d</button>
     </div>
-    <div class="seg" id="usage-group" role="group" aria-label="Usage grouping">
-      <button class="seg-btn active" data-usage-group="model">By model</button>
-      <button class="seg-btn" data-usage-group="user">By user</button>
-      <button class="seg-btn" data-usage-group="key">By key</button>
+  </div>
+  <div class="panel">
+    <div class="usage-controls">
+      <div class="seg" id="usage-metric" role="group" aria-label="Measure">
+        <button class="seg-btn active" data-usage-metric="tokens">Tokens</button>
+        <button class="seg-btn" data-usage-metric="requests">Requests</button>
+        <button class="seg-btn" data-usage-metric="cost" title="Cost from the per-model rates set under Settings, Pricing">Cost</button>
+        <button class="seg-btn" data-usage-metric="gen_tps" title="Token generation speed">Generation speed</button>
+        <button class="seg-btn" data-usage-metric="prompt_tps" title="Prompt evaluation speed">Prompt speed</button>
+        <button class="seg-btn" data-usage-metric="ttft" title="Time to first token">First token</button>
+      </div>
+      <div class="seg" id="usage-group" role="group" aria-label="Split by">
+        <button class="seg-btn active" data-usage-group="model">By model</button>
+        <button class="seg-btn" data-usage-group="user">By user</button>
+        <button class="seg-btn" data-usage-group="key">By key</button>
+      </div>
     </div>
-    <div class="seg usage-metric-toggle" id="usage-metric" role="group" aria-label="Usage metric">
-      <button class="seg-btn active" data-usage-metric="tokens">Tokens</button>
-      <button class="seg-btn" data-usage-metric="requests">Requests</button>
-      <button class="seg-btn" data-usage-metric="cost" title="Cost from per-model rates set under Settings → Pricing">Cost</button>
-      <button class="seg-btn" data-usage-metric="gen_tps" title="Token generation speed">Gen tok/s</button>
-      <button class="seg-btn" data-usage-metric="prompt_tps" title="Prompt evaluation speed">Prompt tok/s</button>
-      <button class="seg-btn" data-usage-metric="ttft" title="Time to first token">TTFT</button>
+    <div class="usage-chart-wrap">
+      <svg class="usage-chart" id="usage-chart" role="img" aria-label="Usage over time" preserveAspectRatio="none"></svg>
+      <div class="usage-empty hidden" id="usage-empty">No usage recorded in this period.</div>
+    </div>
+    <div class="usage-legend" id="usage-legend"></div>
+    <div class="usage-totals" id="usage-totals"></div>
+    <div id="perf-card">
+      <dl class="statline statline-inset" id="perf-tiles">
+        <div title="Tokens generated divided by time spent generating them, across every request in the period."><dt>Generation</dt><dd id="perf-gen-tps">&ndash;</dd></div>
+        <div title="Prompt tokens evaluated divided by time spent evaluating them. Tokens served from cache are excluded, since they were never evaluated."><dt>Prompt eval</dt><dd id="perf-prompt-tps">&ndash;</dd></div>
+        <div title="Mean time from dispatching a request to a machine to its first token, over streaming requests. Excludes time spent queued."><dt>First token</dt><dd id="perf-ttft">&ndash;</dd></div>
+        <div title="Mean time a request waited for a free slot."><dt>Queue wait</dt><dd id="perf-queue">&ndash;</dd></div>
+      </dl>
+      <p class="table-hint"><span id="perf-window-label"></span> <span id="perf-note"></span></p>
     </div>
   </div>
-  <div class="usage-chart-wrap">
-    <svg class="usage-chart" id="usage-chart" preserveAspectRatio="none"></svg>
-    <div class="usage-empty hidden" id="usage-empty">No usage recorded in this period.</div>
-  </div>
-  <div class="usage-legend" id="usage-legend"></div>
-  <div class="usage-totals" id="usage-totals"></div>
-</div>
+</section>
 <div class="usage-tip" id="usage-tip"></div>
 
-<div class="card" id="perf-card">
-  <div class="card-title">
-    Inference performance
-    <span class="muted text-xs" id="perf-window-label"></span>
-  </div>
-  <div class="stat-grid perf-stat-grid" id="perf-tiles">
-    <div class="stat-card">
-      <div class="stat-value" id="perf-gen-tps">&mdash;</div>
-      <div class="stat-label" title="Tokens generated divided by time spent generating them, across every request in the selected range.">Generation speed</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-value" id="perf-prompt-tps">&mdash;</div>
-      <div class="stat-label" title="Prompt tokens evaluated divided by time spent evaluating them. Tokens served from cache are excluded, since they were never evaluated.">Prompt eval speed</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-value" id="perf-ttft">&mdash;</div>
-      <div class="stat-label" title="Mean time from dispatching the request to a worker to the first token, over streaming requests. Excludes queue wait, shown separately. Batch requests produce no first-token signal.">Avg TTFT</div>
-    </div>
-    <div class="stat-card">
-      <div class="stat-value" id="perf-queue">&mdash;</div>
-      <div class="stat-label" title="Mean time a request waited for a free worker slot.">Avg queue wait</div>
-    </div>
-  </div>
-  <div class="muted text-xs mt-2" id="perf-note"></div>
-</div>
-
-
-{{/* Rendered even with no models, and hidden instead: it is the container the
-     poll swaps into, and a card that only exists once a worker is already
-     connected can never show the first one arriving. */}}
-<div class="card" id="active-models-card"{{if eq (len .ActiveModels) 0}} hidden{{end}}>
-  <div class="card-title">Active Models</div>
-  <div class="model-list" id="active-models">
-    {{template "active-models-list" .}}
-  </div>
-</div>
-
-{{/* Same as the card above: present but hidden, so the first alias to be
-     created shows up without a reload. */}}
-<div class="card" id="alias-chains-card"{{if eq (len .AliasChains) 0}} hidden{{end}}>
-  <div class="card-title">Alias fallback order</div>
-  <div class="muted text-xs mb-3">
-    A request naming an alias is served by the most-preferred tier that has a free slot at that moment, spilling to
-    the next tier while the one above is busy or has no worker online. Retries re-resolve the alias, so a failing
-    model does not trap the request. Targets sharing a tier are load-spread across rather than ordered.
-  </div>
-  <div class="alias-chain-list" id="alias-chains">
-    {{template "alias-chain-list" .}}
-  </div>
-</div>
-
-<div class="section-header"><div class="section-title">Clients</div></div>
-<div class="table-scroll">
-  <table class="data-table">
-    <thead><tr><th>Client</th><th>Status</th><th>Last seen</th><th>Models</th><th>Version</th></tr></thead>
-    <tbody id="client-tbody">
-      {{template "client-rows" .}}
-    </tbody>
-  </table>
-</div>
-
 {{if or .Can.queue_cancel .QueueItems}}
-<div class="collapsible mt-6" id="queue-section-wrap">
-  <div class="collapsible-header queue-header" data-toggle="queue-section" onclick="toggleSection('queue-section')">
-    <span class="toggle-arrow">&#9662;</span>
-    Job queue
-    <span class="queue-count badge {{if gt .QueueLen 0}}active{{else}}muted-badge{{end}}" id="queue-count">{{.QueueLen}}</span>
+<details class="disclosure" id="queue-section"{{if gt .QueueLen 0}} open{{end}}>
+  <summary><span class="section-title">Job queue</span> <span class="count" id="queue-count">{{.QueueLen}}</span></summary>
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>User</th><th>Key</th><th>Model</th><th>Priority</th><th>Words</th><th>Waiting</th><th></th></tr></thead>
+      <tbody id="queue-tbody">
+        {{range .QueueItems}}
+        <tr>
+          <td data-label="User" class="cell-name">{{.Owner}}</td>
+          <td data-label="Key" class="muted">{{if .APIKeyLabel}}{{.APIKeyLabel}}{{else}}&ndash;{{end}}</td>
+          <td data-label="Model" class="text-mono cell-wrap">{{.Model}}</td>
+          <td data-label="Priority">{{.Priority}}</td>
+          <td data-label="Words" class="muted num">{{if .WordCount}}{{.WordCount}}{{else}}&ndash;{{end}}</td>
+          <td data-label="Waiting" class="num">
+            {{if .EnqueuedAtISO}}<span data-since="{{.EnqueuedAtISO}}" title="queued {{.EnqueuedAt}}">&ndash;</span>{{else}}{{.EnqueuedAt}}{{end}}
+          </td>
+          <td class="cell-actions">
+            {{if .CanCancel}}
+            {{template "action-button" dict "Action" "/portal/queue/cancel" "CSRF" $.CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Remove this request from the queue? Its caller gets an error." "Class" "btn-danger btn-xs" "Label" "Cancel" "Done" "Request removed from the queue."}}
+            {{end}}
+          </td>
+        </tr>
+        {{else}}
+        <tr class="empty-row"><td colspan="7">Nothing is waiting.</td></tr>
+        {{end}}
+      </tbody>
+    </table>
   </div>
-  <div class="collapsible-body {{if gt .QueueLen 0}}open{{end}}" id="queue-section">
-    <div class="table-scroll mt-2">
-      <table class="data-table">
-        <thead><tr><th>User</th><th>Key</th><th>Model</th><th>Priority</th><th>Words</th><th>Waiting</th><th></th></tr></thead>
-        <tbody id="queue-tbody">
-          {{range .QueueItems}}
-          <tr>
-            <td data-label="User">{{.Owner}}</td>
-            <td data-label="Key" class="muted">{{if .APIKeyLabel}}{{.APIKeyLabel}}{{else}}&mdash;{{end}}</td>
-            <td data-label="Model" class="muted">{{.Model}}</td>
-            <td data-label="Priority">{{template "status-badge" dict "Class" .Priority "Label" .Priority}}</td>
-            <td data-label="Words" class="muted">{{if .WordCount}}{{.WordCount}}{{else}}&mdash;{{end}}</td>
-            <td data-label="Waiting" class="muted">
-              {{if .EnqueuedAtISO}}<span data-since="{{.EnqueuedAtISO}}" title="queued {{.EnqueuedAt}}">—</span>{{else}}{{.EnqueuedAt}}{{end}}
-            </td>
-            <td class="cell-actions">
-              {{if .CanCancel}}
-              {{template "action-button" dict "Action" "/portal/queue/cancel" "CSRF" $.CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Remove this request from the queue?" "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Cancel"}}
-              {{end}}
-            </td>
-          </tr>
-          {{else}}
-          <tr class="empty-row"><td colspan="7">Queue is empty.</td></tr>
-          {{end}}
-        </tbody>
-      </table>
+</details>
+{{end}}
+
+<section>
+  <div class="section-header"><h2 class="section-title">Clients</h2></div>
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>Client</th><th>Status</th><th>Last seen</th><th>Models</th><th>Version</th></tr></thead>
+      <tbody id="client-tbody">
+        {{template "client-rows" .}}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{{/* The list is present but hidden when empty, for the reason given at the
+     models table. Someone who can add an alias sees the section either way. */}}
+<section id="aliases"{{if .Can.alias_manage}}{{else if .AliasChains}}{{else}} hidden{{end}}>
+  <div class="section-header">
+    <h2 class="section-title">Aliases</h2>
+    <p class="section-note">An alias goes to the lowest tier with a free slot, and moves to the next while that one is busy or offline. Targets on the same tier share the load.</p>
+  </div>
+  <div class="panel" id="alias-chains-card"{{if .AliasChains}}{{else}} hidden{{end}}>
+    <div class="alias-chain-list" id="alias-chains">
+      {{- template "alias-chain-list" . -}}
     </div>
   </div>
-</div>
-{{end}}
+  {{if .Can.alias_manage}}
+  <form method="POST" action="/portal/model-aliases" class="form-row" data-done="Alias saved.">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="form-group"><label for="alias-name">Alias</label><input id="alias-name" name="alias" placeholder="fast" autocomplete="off" required></div>
+    <div class="form-group flex-2"><label for="alias-model">Model</label><input id="alias-model" name="model" list="alias-model-list" placeholder="model it stands for" autocomplete="off" required>
+      <datalist id="alias-model-list">{{range .Models}}<option value="{{.Name}}">{{end}}</datalist></div>
+    <div class="form-group form-narrow"><label for="alias-tier">Tier</label><input id="alias-tier" name="tier" type="number" min="0" placeholder="0" title="Lower tiers are tried first. Blank means 0."></div>
+    <button type="submit" class="btn-secondary">Add alias</button>
+  </form>
+  {{end}}
+</section>
 {{end}}

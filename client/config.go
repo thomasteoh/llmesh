@@ -16,9 +16,18 @@ import (
 type ModelConfig struct {
 	// Name is optional. When omitted, the client auto-detects the model name
 	// from the endpoint's /v1/models response at registration time.
-	Name         string `yaml:"name,omitempty"`
-	Endpoint     string `yaml:"endpoint"`
-	ChatTemplate string `yaml:"chat_template,omitempty"` // overrides model's built-in Jinja template
+	Name     string `yaml:"name,omitempty"`
+	Endpoint string `yaml:"endpoint"`
+	// ChatTemplate is sent as chat_template with every request, for backends
+	// that take a template per request (vLLM started with
+	// --trust-request-chat-template). llama.cpp does not read it: start
+	// llama-server with --chat-template or --chat-template-file instead.
+	ChatTemplate string `yaml:"chat_template,omitempty"`
+
+	// ContextSize is the context window advertised to the router, in tokens.
+	// Set it for backends that report none (MLX's server), or to advertise a
+	// different limit from the one detected. 0 means auto-detect.
+	ContextSize int `yaml:"context_size,omitempty"`
 
 	// APIKey, when set, is sent to the endpoint as "Authorization: Bearer <key>"
 	// on every request. Use for backends that require authentication (vLLM,
@@ -95,8 +104,7 @@ type Config struct {
 	// them back at once.
 	ShutdownDrain *time.Duration `yaml:"shutdown_drain"`
 
-	detectedTemplates sync.Map // model name → chat_template detected from /props; not from config file
-	resolvedNames     sync.Map // endpoint → model name auto-detected from /v1/models when config name is omitted
+	resolvedNames sync.Map // endpoint → model name auto-detected from /v1/models when config name is omitted
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -138,6 +146,9 @@ func (c *Config) Validate() error {
 		if err != nil || (eu.Scheme != "http" && eu.Scheme != "https") {
 			return fmt.Errorf("models[%d]: endpoint must start with http:// or https://", i)
 		}
+		if m.ContextSize < 0 {
+			return fmt.Errorf("models[%d]: context_size must be >= 0", i)
+		}
 		for name := range m.Headers {
 			if strings.TrimSpace(name) == "" {
 				return fmt.Errorf("models[%d]: header name must not be empty", i)
@@ -163,14 +174,6 @@ func (c *Config) effectiveName(m ModelConfig) string {
 func (c *Config) SetResolvedName(endpoint, name string) {
 	if name != "" {
 		c.resolvedNames.Store(endpoint, name)
-	}
-}
-
-// SetDetectedTemplate stores a chat template auto-detected from llama.cpp's /props
-// for the given model. Used as a fallback when no manual override is configured.
-func (c *Config) SetDetectedTemplate(model, template string) {
-	if template != "" {
-		c.detectedTemplates.Store(model, template)
 	}
 }
 
@@ -236,29 +239,14 @@ func (c *Config) KeepAliveInterval() time.Duration {
 	return half
 }
 
-// ChatTemplateOverride returns the chat template configured for the model in
-// the config file, or "" when none is. Unlike ChatTemplateFor it ignores the
-// template detected from the backend, which is the backend's own default.
-func (c *Config) ChatTemplateOverride(model string) string {
+// ChatTemplateFor returns the chat template configured for the model, or ""
+// when none is. It is sent with each request for backends that take one per
+// request; llama.cpp ignores it and uses the template it was started with.
+func (c *Config) ChatTemplateFor(model string) string {
 	for _, m := range c.Models {
 		if en := c.effectiveName(m); en != "" && en == model {
 			return m.ChatTemplate
 		}
-	}
-	return ""
-}
-
-// ChatTemplateFor returns the chat template for the given model.
-// Manual config override takes priority; falls back to auto-detected template from /props.
-// Returns "" if neither is set (llama.cpp will use the model's built-in template).
-func (c *Config) ChatTemplateFor(model string) string {
-	for _, m := range c.Models {
-		if en := c.effectiveName(m); en != "" && en == model && m.ChatTemplate != "" {
-			return m.ChatTemplate
-		}
-	}
-	if t, ok := c.detectedTemplates.Load(model); ok {
-		return t.(string)
 	}
 	return ""
 }

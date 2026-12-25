@@ -16,6 +16,8 @@ type openAIMessage struct {
 	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 	Name       string          `json:"name,omitempty"`
+
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type openAIRequest struct {
@@ -73,6 +75,8 @@ func OpenAIInbound(body []byte) (*types.InferenceRequest, error) {
 			ToolCalls:  m.ToolCalls,
 			ToolCallID: m.ToolCallID,
 			Name:       m.Name,
+
+			ReasoningContent: m.ReasoningContent,
 		})
 	}
 	return req, nil
@@ -113,6 +117,15 @@ var nowUnix = func() int64 { return time.Now().Unix() }
 
 // --- Outbound SSE formatters ---
 
+type openAIChunk struct {
+	ID      string               `json:"id"`
+	Object  string               `json:"object"`
+	Created int64                `json:"created"`
+	Model   string               `json:"model"`
+	Choices [1]openAIChunkChoice `json:"choices"`
+	Usage   map[string]any       `json:"usage,omitempty"`
+}
+
 type openAIChunkChoice struct {
 	Index        int         `json:"index"`
 	Delta        openAIDelta `json:"delta"`
@@ -120,6 +133,7 @@ type openAIChunkChoice struct {
 }
 
 type openAIDelta struct {
+	Role    string `json:"role,omitempty"`
 	Content string `json:"content,omitempty"`
 	// ReasoningContent is the field name llama.cpp, vLLM and DeepSeek all use
 	// for thinking streamed alongside the answer, so callers that render it
@@ -128,29 +142,54 @@ type openAIDelta struct {
 	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
 }
 
-// OpenAISSEChunk formats a ChunkMsg as an OpenAI SSE line (without trailing newlines).
+// OpenAIStreamer formats one response's chunks. The first carries the role, as
+// OpenAI's does: some clients take the message's role from there and have
+// none without it.
+type OpenAIStreamer struct {
+	id, model string
+	created   int64
+	started   bool
+}
+
+// NewOpenAIStreamer returns a streamer for the given request and model.
+func NewOpenAIStreamer(requestID, model string) *OpenAIStreamer {
+	return &OpenAIStreamer{id: requestID, model: model, created: nowUnix()}
+}
+
+// Chunk formats a ChunkMsg as an OpenAI SSE line (without trailing newlines).
+func (s *OpenAIStreamer) Chunk(chunk types.ChunkMsg) string {
+	role := ""
+	if !s.started {
+		s.started = true
+		role = "assistant"
+	}
+	return openAISSE(s.id, s.model, s.created, role, chunk)
+}
+
+// OpenAISSEChunk formats a ChunkMsg on its own, with no role.
 func OpenAISSEChunk(requestID, model string, chunk types.ChunkMsg) string {
+	return openAISSE(requestID, model, nowUnix(), "", chunk)
+}
+
+func openAISSE(requestID, model string, created int64, role string, chunk types.ChunkMsg) string {
 	var finishReason *string
 	if chunk.Done && chunk.FinishReason != "" {
 		finishReason = &chunk.FinishReason
 	}
-	delta := openAIDelta{Content: chunk.Delta, ReasoningContent: chunk.ReasoningDelta}
+	delta := openAIDelta{Role: role, Content: chunk.Delta, ReasoningContent: chunk.ReasoningDelta}
 	if len(chunk.ToolCallsDelta) > 0 {
 		delta.ToolCalls = chunk.ToolCallsDelta
 	}
-	payload := map[string]any{
-		"id":      requestID,
-		"object":  "chat.completion.chunk",
-		"created": nowUnix(),
-		"model":   model,
-		"choices": []openAIChunkChoice{{
-			Index:        0,
-			Delta:        delta,
-			FinishReason: finishReason,
-		}},
+	// A struct, not a map: this runs once per token.
+	payload := openAIChunk{
+		ID:      requestID,
+		Object:  "chat.completion.chunk",
+		Created: created,
+		Model:   model,
+		Choices: [1]openAIChunkChoice{{Delta: delta, FinishReason: finishReason}},
 	}
 	if chunk.Usage != nil {
-		payload["usage"] = openAIUsage(chunk.Usage)
+		payload.Usage = openAIUsage(chunk.Usage)
 	}
 	b, _ := json.Marshal(payload)
 	return "data: " + string(b)
@@ -174,7 +213,12 @@ func openAIUsage(u *types.UsageInfo) map[string]any {
 
 // anthropicUsage renders UsageInfo in Anthropic shape, adding cache_read /
 // cache_creation input-token counts only when the backend reported them.
+// Anthropic's usage is never optional, and its SDKs read it without checking,
+// so a backend that reported none gives zeros.
 func anthropicUsage(u *types.UsageInfo) map[string]any {
+	if u == nil {
+		u = &types.UsageInfo{}
+	}
 	m := map[string]any{
 		"input_tokens":  anthropicInputTokens(u),
 		"output_tokens": u.CompletionTokens,
@@ -204,9 +248,9 @@ func OpenAISSEDone() string {
 // OpenAISSEError returns an OpenAI-shaped error event for a mid-stream failure.
 // Emit it followed by OpenAISSEDone so the client sees a typed error and a
 // clean stream terminator instead of a silently truncated stream.
-func OpenAISSEError(message string) string {
+func OpenAISSEError(errType, message string) string {
 	return "data: " + string(mustMarshal(map[string]any{
-		"error": map[string]any{"message": message, "type": "server_error"},
+		"error": map[string]any{"message": message, "type": errType},
 	}))
 }
 
@@ -241,11 +285,17 @@ func OpenAIFullResponse(requestID, model, content, reasoning, finishReason strin
 
 // anthropicStopReason maps an OpenAI finish_reason onto the Anthropic vocabulary.
 // Anthropic SDK response models reject unknown values, so an empty or unrecognised
-// reason defaults to end_turn.
-func anthropicStopReason(finishReason string) string {
-	switch finishReason {
-	case "length":
+// reason defaults to end_turn. A response with tool calls stopped for them
+// whatever the backend says, except when it ran out of tokens: the last call
+// is then cut off, and a caller told tool_use would run it.
+func anthropicStopReason(finishReason string, toolCalls bool) string {
+	switch {
+	case finishReason == "length":
 		return "max_tokens"
+	case toolCalls:
+		return "tool_use"
+	}
+	switch finishReason {
 	case "tool_calls":
 		return "tool_use"
 	case "stop", "", "content_filter":
@@ -322,7 +372,7 @@ func (s *AnthropicStreamer) Delta(chunk types.ChunkMsg) []string {
 			s.thinkingOpen = true
 			out = append(out, s.blockStart(map[string]any{"type": "thinking", "thinking": ""}))
 		}
-		out = append(out, s.blockDelta(map[string]any{"type": "thinking_delta", "thinking": chunk.ReasoningDelta}))
+		out = append(out, s.blockDelta(thinkingDelta{Type: "thinking_delta", Thinking: chunk.ReasoningDelta}))
 	}
 	if chunk.Delta != "" {
 		if !s.textOpen {
@@ -330,7 +380,7 @@ func (s *AnthropicStreamer) Delta(chunk types.ChunkMsg) []string {
 			s.textOpen = true
 			out = append(out, s.blockStart(map[string]any{"type": "text", "text": ""}))
 		}
-		out = append(out, s.blockDelta(map[string]any{"type": "text_delta", "text": chunk.Delta}))
+		out = append(out, s.blockDelta(textDelta{Type: "text_delta", Text: chunk.Delta}))
 	}
 	return append(out, s.toolEvents(s.tools.add(chunk.ToolCallsDelta))...)
 }
@@ -341,10 +391,30 @@ func (s *AnthropicStreamer) blockStart(block map[string]any) string {
 	})
 }
 
-func (s *AnthropicStreamer) blockDelta(delta map[string]any) string {
-	return sseEvent("content_block_delta", map[string]any{
-		"type": "content_block_delta", "index": s.index, "delta": delta,
-	})
+// The events sent once per token are structs; the rest are maps.
+type contentBlockDelta struct {
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	Delta any    `json:"delta"`
+}
+
+type textDelta struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type thinkingDelta struct {
+	Type     string `json:"type"`
+	Thinking string `json:"thinking"`
+}
+
+type inputJSONDelta struct {
+	Type        string `json:"type"`
+	PartialJSON string `json:"partial_json"`
+}
+
+func (s *AnthropicStreamer) blockDelta(delta any) string {
+	return sseEvent("content_block_delta", contentBlockDelta{Type: "content_block_delta", Index: s.index, Delta: delta})
 }
 
 func (s *AnthropicStreamer) blockStop() string {
@@ -381,7 +451,7 @@ func (s *AnthropicStreamer) toolEvents(steps []toolStep) []string {
 				"type": "tool_use", "id": st.call.ID, "name": st.call.Name, "input": map[string]any{},
 			}))
 		case 'a':
-			out = append(out, s.blockDelta(map[string]any{"type": "input_json_delta", "partial_json": st.args}))
+			out = append(out, s.blockDelta(inputJSONDelta{Type: "input_json_delta", PartialJSON: st.args}))
 		case 'c':
 			out = append(out, s.blockStop())
 		}
@@ -400,30 +470,15 @@ func (s *AnthropicStreamer) Done(finishReason string, usage *types.UsageInfo) []
 		out = append(out, s.closeBlocks()...)
 	}
 	out = append(out, s.toolEvents(s.tools.finish())...)
-	stopReason := anthropicStopReason(finishReason)
-	if s.sawTools {
-		stopReason = "tool_use"
-	}
+	stopReason := anthropicStopReason(finishReason, s.sawTools)
 	messageDelta := map[string]any{
 		"type":  "message_delta",
 		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-	}
-	if usage != nil {
 		// The prompt size is only known once the worker reports usage at the
 		// end, after message_start has gone out with zeros, so it goes here.
 		// The API puts cumulative input_tokens in message_delta too, and
 		// Claude Code reads it to track how full the context window is.
-		u := map[string]any{
-			"input_tokens":  anthropicInputTokens(usage),
-			"output_tokens": usage.CompletionTokens,
-		}
-		if usage.CacheReadTokens > 0 {
-			u["cache_read_input_tokens"] = usage.CacheReadTokens
-		}
-		if usage.CacheCreationTokens > 0 {
-			u["cache_creation_input_tokens"] = usage.CacheCreationTokens
-		}
-		messageDelta["usage"] = u
+		"usage": anthropicUsage(usage),
 	}
 	out = append(out, sseEvent("message_delta", messageDelta))
 	out = append(out, sseEvent("message_stop", map[string]any{"type": "message_stop"}))
@@ -432,10 +487,10 @@ func (s *AnthropicStreamer) Done(finishReason string, usage *types.UsageInfo) []
 
 // AnthropicErrorEvent returns a single Anthropic error event for mid-stream
 // failures, so clients see a typed error instead of a truncated stream.
-func AnthropicErrorEvent(message string) string {
+func AnthropicErrorEvent(errType, message string) string {
 	return sseEvent("error", map[string]any{
 		"type":  "error",
-		"error": map[string]any{"type": "api_error", "message": message},
+		"error": map[string]any{"type": errType, "message": message},
 	})
 }
 
@@ -452,11 +507,14 @@ func AnthropicFullResponse(requestID, model, content, reasoning, finishReason st
 	if content != "" {
 		content2 = append(content2, map[string]any{"type": "text", "text": content})
 	}
-	stopReason := anthropicStopReason(finishReason)
-	for _, tc := range parseOpenAIToolCalls(toolCalls) {
-		stopReason = "tool_use"
+	calls := parseOpenAIToolCalls(toolCalls)
+	for _, tc := range calls {
+		// input must be an object. Arguments cut off by the token limit, or
+		// that the model got wrong, are not JSON at all, and embedding them
+		// would fail the whole response.
 		input := json.RawMessage("{}")
-		if tc.Args != "" {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal([]byte(tc.Args), &obj) == nil && obj != nil {
 			input = json.RawMessage(tc.Args)
 		}
 		content2 = append(content2, map[string]any{
@@ -472,11 +530,9 @@ func AnthropicFullResponse(requestID, model, content, reasoning, finishReason st
 		"role":          "assistant",
 		"model":         model,
 		"content":       content2,
-		"stop_reason":   stopReason,
+		"stop_reason":   anthropicStopReason(finishReason, len(calls) > 0),
 		"stop_sequence": nil,
-	}
-	if usage != nil {
-		resp["usage"] = anthropicUsage(usage)
+		"usage":         anthropicUsage(usage),
 	}
 	return resp
 }

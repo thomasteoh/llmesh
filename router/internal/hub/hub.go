@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -108,17 +108,20 @@ type Client struct {
 	localBusy atomic.Int32
 	// draining is set once the worker says it is shutting down; it gets no
 	// more jobs.
-	draining   atomic.Bool
-	Name       string
-	Owner      string
-	Token      string         // token hash (SHA-256 hex) — the hub never holds plaintext tokens
-	Version    string         // client version from register message
-	Kind       string         // "llama.cpp", "shim", or "" from older workers
-	OwnerSlots map[string]int // model → slots reserved for owner; 0/unset = fully shared
-	wg         sync.WaitGroup // tracks writeLoop + readLoop goroutines
-	closeOnce  sync.Once      // ensures conn.Close() happens exactly once
-	sendMu     sync.Mutex     // guards send channel close/send to prevent data race
-	sendClosed bool
+	draining atomic.Bool
+	// limitedUntil is per model; see ClientSummary.LimitedUntil. Guarded by
+	// the hub's lock.
+	limitedUntil map[string]time.Time
+	Name         string
+	Owner        string
+	Token        string         // token hash (SHA-256 hex) — the hub never holds plaintext tokens
+	Version      string         // client version from register message
+	Kind         string         // "llama.cpp", "shim", or "" from older workers
+	OwnerSlots   map[string]int // model → slots reserved for owner; 0/unset = fully shared
+	wg           sync.WaitGroup // tracks writeLoop + readLoop goroutines
+	closeOnce    sync.Once      // ensures conn.Close() happens exactly once
+	sendMu       sync.Mutex     // guards send channel close/send to prevent data race
+	sendClosed   bool
 }
 
 // ClientSummary is an alias for types.ClientSummary for backward compatibility.
@@ -204,12 +207,15 @@ type InFlightRecord struct {
 // worker's keep-alives stop too — as "worker stopped responding" one activity
 // timeout later.
 //
-// Before the first output the fixed deadline still applies. A worker sends
+// Before a stream's first output the fixed deadline still applies. A worker sends
 // keep-alive chunks throughout prompt evaluation, so extending the lease on
 // those alone would let a job that never generates anything hold its slot
 // forever.
 func (r InFlightRecord) LeaseDeadline() time.Time {
-	if r.live == nil || !r.live.producedOutput.Load() {
+	// A non-streaming job has no output to show until it is finished, so a
+	// keep-alive is all it can offer; the handler waiting on it caps how long
+	// the whole attempt may take.
+	if r.live == nil || (r.Req.Stream && !r.live.producedOutput.Load()) {
 		return r.LeaseExpiry
 	}
 	last := r.live.lastActivity.Load()
@@ -295,6 +301,9 @@ type Hub struct {
 	// OnRelease is called when a client releases a job back to the queue.
 	// The caller should push the request back to the queue and wake the scheduler.
 	OnRelease func(req types.InferenceRequest)
+	// CanRunElsewhere reports whether a client whose backend is not limiting
+	// requests could take req. Without it a rate-limited request is not retried.
+	CanRunElsewhere func(req types.InferenceRequest) bool
 
 	// Latency records per-model queue wait, TTFT, and job duration observations.
 	// Optional; nil disables latency tracking.
@@ -514,8 +523,10 @@ type inboundMsg struct {
 	Native         string           `json:"native"`
 	NativeBody     json.RawMessage  `json:"native_body"`
 	// error
-	Message string `json:"message"`
-	Final   bool   `json:"final"`
+	Message    string `json:"message"`
+	Final      bool   `json:"final"`
+	Status     int    `json:"status"`
+	RetryAfter int    `json:"retry_after"`
 	// release
 	Reason string `json:"reason"`
 	// local_busy
@@ -600,36 +611,41 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		h.mu.RLock()
 		rec, ok := h.jobs[msg.RequestID]
 		h.mu.RUnlock()
+		// Output counts only from the client holding the job. A request keeps
+		// its ID across attempts, so a superseded worker's late chunks would
+		// otherwise land in the new attempt's answer, and any connected worker
+		// that learned an ID could answer someone else's request.
+		if !ok || rec.ClientID != client.ID {
+			h.log.Debug("hub: dropping chunk for a job this client does not hold",
+				"request_id", msg.RequestID, "client_id", client.ID)
+			return
+		}
 		// Stamp the concrete model the scheduler resolved this job to. Nothing
 		// else on the response path carries that name back to the HTTP handler,
-		// which still holds the alias the caller sent. Only the client currently
-		// holding the job may name it, so a stale chunk from a superseded
-		// attempt cannot relabel the live one.
-		if ok && rec.ClientID == client.ID {
-			msg.Model = rec.Req.Model
-			// Upstream events go to the caller unexamined, so they are taken
-			// only from a worker that was sent the caller's own body: one
-			// that got the converted request has no business producing them.
-			if in.Native != "" || len(in.NativeBody) > 0 {
-				h.mu.RLock()
-				native := rec.Req.TakesNative(client.ModelNative[rec.Req.Model])
-				h.mu.RUnlock()
-				if native {
-					msg.Native, msg.NativeBody = in.Native, in.NativeBody
-				}
+		// which still holds the alias the caller sent.
+		msg.Model = rec.Req.Model
+		// Upstream events go to the caller unexamined, so they are taken
+		// only from a worker that was sent the caller's own body: one
+		// that got the converted request has no business producing them.
+		if in.Native != "" || len(in.NativeBody) > 0 {
+			h.mu.RLock()
+			native := rec.Req.TakesNative(client.ModelNative[rec.Req.Model])
+			h.mu.RUnlock()
+			if native {
+				msg.Native, msg.NativeBody = in.Native, in.NativeBody
 			}
-			// Any chunk from the holding client proves the worker is alive, so
-			// it renews the lease — keep-alives included, since those are how a
-			// worker reports progress it has no output token for yet.
-			if rec.live != nil {
-				rec.live.lastActivity.Store(time.Now().UnixNano())
-				if msg.Delta != "" || msg.ReasoningDelta != "" || len(msg.ToolCallsDelta) > 0 || msg.Native != "" || msg.Done {
-					rec.live.producedOutput.Store(true)
-				}
+		}
+		// Any chunk from the holding client proves the worker is alive, so
+		// it renews the lease — keep-alives included, since those are how a
+		// worker reports progress it has no output token for yet.
+		if rec.live != nil {
+			rec.live.lastActivity.Store(time.Now().UnixNano())
+			if msg.Delta != "" || msg.ReasoningDelta != "" || len(msg.ToolCallsDelta) > 0 || msg.Native != "" || msg.Done {
+				rec.live.producedOutput.Store(true)
 			}
 		}
 		if msg.Delta != "" {
-			if ok && rec.live != nil {
+			if rec.live != nil {
 				rec.live.deltaCount.Add(1)
 				if rec.live.firstChunkAt.Load() == nil {
 					now := time.Now()
@@ -661,10 +677,12 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 
 	case "error":
 		msg := types.ErrorMsg{
-			Type:      in.Type,
-			RequestID: in.RequestID,
-			Message:   in.Message,
-			Final:     in.Final,
+			Type:       in.Type,
+			RequestID:  in.RequestID,
+			Message:    in.Message,
+			Final:      in.Final,
+			Status:     in.Status,
+			RetryAfter: in.RetryAfter,
 		}
 		rec, ok := h.untrackJob(msg.RequestID, client.ID)
 		if !ok {
@@ -675,10 +693,16 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			return
 		}
 		client.DecrInFlight()
+		limited := h.noteLimit(client, rec.Req.Model, msg)
 		if h.OnAvailable != nil {
 			h.OnAvailable()
 		}
 		req := retryRequest(rec.Req)
+		// A limited backend is final for this client only: another one, with
+		// its own key or machine, may take the request now.
+		if limited && h.CanRunElsewhere != nil && h.CanRunElsewhere(req) {
+			msg.Final = false
+		}
 		// Only retry if no output has been delivered yet. Retrying after the
 		// caller has already received partial tokens would concatenate the new
 		// attempt's full response onto the partial one.
@@ -749,6 +773,40 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 	}
 }
 
+// defaultLimit is how long to avoid a rate-limited backend that did not say
+// how long it wants, and maxLimit the longest its answer is believed.
+const (
+	defaultLimit = 10 * time.Second
+	maxLimit     = time.Hour
+)
+
+// noteLimit records that a client's backend for model is limiting requests, if
+// that is what msg says, so the scheduler prefers other clients meanwhile.
+func (h *Hub) noteLimit(client *Client, model string, msg types.ErrorMsg) bool {
+	switch {
+	case msg.Status == http.StatusTooManyRequests, msg.Status == statusOverloaded:
+	case msg.Status == http.StatusServiceUnavailable && msg.RetryAfter > 0:
+	default:
+		return false
+	}
+	wait := defaultLimit
+	if msg.RetryAfter > 0 {
+		wait = min(time.Duration(min(msg.RetryAfter, int(maxLimit/time.Second)))*time.Second, maxLimit)
+	}
+	h.mu.Lock()
+	if client.limitedUntil == nil {
+		client.limitedUntil = make(map[string]time.Time)
+	}
+	client.limitedUntil[model] = time.Now().Add(wait)
+	h.mu.Unlock()
+	h.log.Info("hub: backend is limiting requests, preferring other clients",
+		"client_id", client.ID, "model", model, "status", msg.Status, "for", wait)
+	return true
+}
+
+// statusOverloaded is Anthropic's non-standard "overloaded" status.
+const statusOverloaded = 529
+
 // retryRequest prepares an in-flight request to go back on the queue after a
 // failed attempt: it counts the attempt and restores the model name the caller
 // originally asked for.
@@ -793,164 +851,55 @@ func (h *Hub) SendToClient(clientID string, msg any) bool {
 	}
 }
 
-// AvailableModels returns the set of all models currently served by clients with available capacity.
-func (h *Hub) AvailableModels() map[string]bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	models := make(map[string]bool)
-	for _, c := range h.clients {
-		if c.hasRoom() {
-			for m := range c.Models {
-				models[m] = true
-			}
-		}
+// summary describes a client. Its per-model maps are shared, not copied: they
+// are replaced as a whole on registration and never changed in place. The
+// owner-slot map is edited in place, so it is copied. Caller must hold h.mu.
+func (c *Client) summary() ClientSummary {
+	return ClientSummary{
+		ID:                c.ID,
+		Owner:             c.Owner,
+		Name:              c.Name,
+		Token:             c.Token,
+		Models:            c.Models,
+		MaxConcurrent:     c.MaxConcurrent,
+		InFlight:          c.Busy(),
+		LocalBusy:         int(c.localBusy.Load()),
+		Draining:          c.draining.Load(),
+		ModelContextSizes: c.ModelContextSizes,
+		OwnerSlots:        maps.Clone(c.OwnerSlots),
+		ModelModalities:   c.ModelModalities,
+		ModelNative:       c.ModelNative,
+		LimitedUntil:      maps.Clone(c.limitedUntil),
 	}
-	return models
 }
 
 // AvailableClientList returns a snapshot of clients that have spare capacity.
-// The returned Models map is safe to read without holding the hub lock.
+// It is safe to read without holding the hub lock.
 func (h *Hub) AvailableClientList() []ClientSummary {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	var out []ClientSummary
 	for _, c := range h.clients {
-		if c.Models == nil || !c.hasRoom() {
-			continue
+		if c.Models != nil && c.hasRoom() {
+			out = append(out, c.summary())
 		}
-		models := make(map[string]bool, len(c.Models))
-		for k, v := range c.Models {
-			models[k] = v
-		}
-		ownerSlots := make(map[string]int, len(c.OwnerSlots))
-		for k, v := range c.OwnerSlots {
-			ownerSlots[k] = v
-		}
-		ctxSizes := make(map[string]int, len(c.ModelContextSizes))
-		for k, v := range c.ModelContextSizes {
-			ctxSizes[k] = v
-		}
-		var modalities map[string][]string
-		if len(c.ModelModalities) > 0 {
-			modalities = make(map[string][]string, len(c.ModelModalities))
-			for k, v := range c.ModelModalities {
-				modalities[k] = v
-			}
-		}
-		var native map[string][]string
-		if len(c.ModelNative) > 0 {
-			native = make(map[string][]string, len(c.ModelNative))
-			for k, v := range c.ModelNative {
-				native[k] = v
-			}
-		}
-		out = append(out, ClientSummary{
-			ID:                c.ID,
-			Owner:             c.Owner,
-			Token:             c.Token,
-			Models:            models,
-			MaxConcurrent:     c.MaxConcurrent,
-			InFlight:          c.Busy(),
-			LocalBusy:         int(c.localBusy.Load()),
-			ModelContextSizes: ctxSizes,
-			OwnerSlots:        ownerSlots,
-			ModelModalities:   modalities,
-			ModelNative:       native,
-		})
 	}
 	return out
 }
 
-// AvailableSlotsByModel reports, for every model currently served by a
-// connected client, how many inference slots the given owner could acquire
-// right now and the caller-usable capacity ceiling. It mirrors the scheduler's
-// dispatch accounting: an owner may take any free slot on its own clients,
-// while a non-owner is bounded by each client's per-model OwnerSlots
-// reservation. Models served only by clients exclusively reserved to other
-// owners yield TotalSlots == 0 for this caller (no access).
-func (h *Hub) AvailableSlotsByModel(owner string) []types.ModelSlots {
+// Clients returns a snapshot of every registered client, busy or not.
+func (h *Hub) Clients() []ClientSummary {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-
-	type acc struct {
-		available int
-		total     int
-		ctx       int
-	}
-	byModel := make(map[string]*acc)
-	at := func(model string) *acc {
-		a := byModel[model]
-		if a == nil {
-			a = &acc{}
-			byModel[model] = a
-		}
-		return a
-	}
-
+	out := make([]ClientSummary, 0, len(h.clients))
 	for _, c := range h.clients {
-		if c.Models == nil {
-			continue // not yet registered
+		if c.Models != nil {
+			out = append(out, c.summary())
 		}
-		free := c.MaxConcurrent - c.Busy()
-		if free < 0 || c.draining.Load() {
-			free = 0
-		}
-		for m := range c.Models {
-			a := at(m)
-			if c.ModelContextSizes[m] > a.ctx {
-				a.ctx = c.ModelContextSizes[m]
-			}
-			if owner == c.Owner {
-				// The client owner is not subject to its own reservation and may
-				// use any free slot, whoever currently holds the others.
-				a.total += c.MaxConcurrent
-				a.available += free
-				continue
-			}
-			// Non-owner: capped by MaxConcurrent minus slots reserved for the
-			// client's owner on this model, then by how many non-owner jobs are
-			// already running, then by the overall free-slot count.
-			reserved, ok := c.OwnerSlots[m]
-			if !ok {
-				reserved = c.OwnerSlots["*"] // default for models not listed
-			}
-			nonOwnerCap := c.MaxConcurrent - reserved
-			if nonOwnerCap <= 0 {
-				continue // exclusively reserved for the client owner
-			}
-			a.total += nonOwnerCap
-			used := 0
-			for id := range h.jobsByClient[c.ID] {
-				if rec, ok := h.jobs[id]; ok && rec.Req.Owner != c.Owner && rec.Req.Model == m {
-					used++
-				}
-			}
-			remaining := nonOwnerCap - used
-			if remaining > free {
-				remaining = free
-			}
-			if remaining > 0 {
-				a.available += remaining
-			}
-		}
-	}
-
-	out := make([]types.ModelSlots, 0, len(byModel))
-	for m, a := range byModel {
-		out = append(out, types.ModelSlots{
-			Model:          m,
-			AvailableSlots: a.available,
-			TotalSlots:     a.total,
-			ContextSize:    a.ctx,
-		})
 	}
 	return out
 }
 
-// MaxContextForModel returns the largest n_ctx reported by any connected and registered
-// client serving model (or any of its aliases). Checks all clients, not just available
-// ones, so a busy client with large context still counts. Returns 0 if no client is
-// connected for this model or no context sizes have been reported.
 // ModelAttrs describes a concrete model for access policies: its largest
 // context window, the input modalities any live client advertises for it,
 // and what serves it — "llama.cpp", "shim", "router" (an older llmesh
@@ -1003,100 +952,6 @@ func (h *Hub) ModelAttrs(model string) map[string]any {
 		out["served_by_kind"] = "mixed"
 	}
 	return out
-}
-
-func (h *Hub) MaxContextForModel(model string, aliases map[string][]string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	best := 0
-	check := func(name string) {
-		for _, c := range h.clients {
-			if c.Models != nil && c.Models[name] && c.ModelContextSizes[name] > best {
-				best = c.ModelContextSizes[name]
-			}
-		}
-	}
-	check(model)
-	for _, target := range aliases[model] {
-		check(target)
-	}
-	return best
-}
-
-// ModelModalityVerdict reports, across all connected clients serving model (or
-// its aliases), whether any client is compatible with the required non-text
-// modalities and whether any client's capabilities are unknown. The handler
-// fast-fails a request only when it is certain no client can serve it: a capable
-// client means serve, an unknown-capability client means let it try, and only
-// when every serving client positively lacks a required modality is the request
-// rejected. This keeps pass-through working for backends that never report
-// their capabilities. Returns (true, false) when nothing is required.
-// ModelTakesNative reports whether a connected client serves model, or one
-// of its alias targets, with format taken verbatim. "any" checks every model.
-func (h *Hub) ModelTakesNative(model string, aliases map[string][]string, format string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	takes := func(name string) bool {
-		for _, c := range h.clients {
-			if c.Models == nil {
-				continue
-			}
-			if name == "any" {
-				for m := range c.Models {
-					if slices.Contains(c.ModelNative[m], format) {
-						return true
-					}
-				}
-				continue
-			}
-			if c.Models[name] && slices.Contains(c.ModelNative[name], format) {
-				return true
-			}
-		}
-		return false
-	}
-	if takes(model) {
-		return true
-	}
-	for _, target := range aliases[model] {
-		if takes(target) {
-			return true
-		}
-	}
-	return false
-}
-
-func (h *Hub) ModelModalityVerdict(model string, aliases map[string][]string, required []string) (anyCompatible, anyUnknown bool) {
-	if len(required) == 0 {
-		return true, false
-	}
-	// "any" can resolve to any served model; don't hard-reject it here — leave
-	// routing to the scheduler, which skips known-incompatible clients.
-	if model == "any" {
-		return false, true
-	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	check := func(name string) {
-		for _, c := range h.clients {
-			if c.Models == nil || !c.Models[name] {
-				continue
-			}
-			adv := c.ModelModalities[name]
-			if len(adv) == 0 {
-				anyUnknown = true
-				continue
-			}
-			if types.ModalitiesCompatible(adv, required) {
-				anyCompatible = true
-			}
-		}
-	}
-	check(model)
-	for _, target := range aliases[model] {
-		check(target)
-	}
-	return anyCompatible, anyUnknown
 }
 
 // ActiveModels returns all model names currently advertised by connected clients.
@@ -1679,44 +1534,6 @@ func (h *Hub) ActiveClientCount() int {
 	return len(h.clients)
 }
 
-// HasWorkerForModel reports whether any connected and registered client currently
-// serves model (direct name, alias resolution, or the "any" pseudo-model).
-func (h *Hub) HasWorkerForModel(model string, aliases map[string][]string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for _, c := range h.clients {
-		if c.Models == nil {
-			continue // not yet registered
-		}
-		if model == "any" {
-			return true
-		}
-		if c.Models[model] {
-			return true
-		}
-		for _, target := range aliases[model] {
-			if c.Models[target] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// KeyInFlight returns the number of jobs currently in flight that were sent
-// with the API key whose label is keyLabel ("owner/label", unique per key).
-func (h *Hub) KeyInFlight(keyLabel string) int {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	n := 0
-	for _, rec := range h.jobs {
-		if rec.Req.APIKeyLabel == keyLabel {
-			n++
-		}
-	}
-	return n
-}
-
 // handleExpiredLeases scans all tracked jobs and reclaims slots for any whose
 // LeaseDeadline has passed. Called by the lease reaper goroutine; also exposed
 // for testing so tests can trigger it directly without waiting for the ticker.
@@ -1751,6 +1568,16 @@ func (h *Hub) handleExpiredLeases() {
 			Type:      "cancel",
 			RequestID: rec.Req.ID,
 		})
+		// The caller is still waiting. Not retried: the attempt had the whole
+		// lease and another would most likely spend it the same way.
+		if h.OnError != nil {
+			h.OnError(types.ErrorMsg{
+				Type:      "error",
+				RequestID: rec.Req.ID,
+				Message:   "the worker did not finish within the time allowed",
+				Final:     true,
+			})
+		}
 	}
 
 	if h.OnAvailable != nil {
@@ -1863,7 +1690,8 @@ type ConnectedClientInfo struct {
 	ModelContextTrainSizes map[string]int
 	MaxConcurrent          int
 	InFlight               int
-	OwnerSlots             map[string]int // model → slots reserved for owner; 0/unset = fully shared
+	OwnerSlots             map[string]int       // model → slots reserved for owner; 0/unset = fully shared
+	LimitedUntil           map[string]time.Time // see types.ClientSummary
 }
 
 // ConnectedClientsByToken returns a snapshot of all currently connected clients
@@ -1893,6 +1721,7 @@ func (h *Hub) ConnectedClientsByToken(token string) []ConnectedClientInfo {
 				MaxConcurrent:          c.MaxConcurrent,
 				InFlight:               c.InFlight(),
 				OwnerSlots:             ownerSlots,
+				LimitedUntil:           maps.Clone(c.limitedUntil),
 			})
 		}
 	}

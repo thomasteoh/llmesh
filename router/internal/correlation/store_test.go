@@ -12,7 +12,7 @@ func TestDrainAll_UnblocksReaders(t *testing.T) {
 	ch1 := s.Create("req-1")
 	ch2 := s.Create("req-2")
 
-	n := s.DrainAll()
+	n := s.DrainAll("stopping")
 	if n != 2 {
 		t.Errorf("DrainAll returned %d, want 2", n)
 	}
@@ -39,7 +39,7 @@ func TestDrainAll_UnblocksReaders(t *testing.T) {
 
 func TestDrainAll_EmptyStore(t *testing.T) {
 	s := New(nil)
-	if n := s.DrainAll(); n != 0 {
+	if n := s.DrainAll("stopping"); n != 0 {
 		t.Errorf("DrainAll on empty store returned %d, want 0", n)
 	}
 }
@@ -47,7 +47,7 @@ func TestDrainAll_EmptyStore(t *testing.T) {
 func TestDrainAll_ClearsStore(t *testing.T) {
 	s := New(nil)
 	s.Create("req-1")
-	s.DrainAll()
+	s.DrainAll("stopping")
 
 	// After DrainAll, Create should return a fresh channel (not the drained one).
 	ch := s.Create("req-1")

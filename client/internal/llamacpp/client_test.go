@@ -9,20 +9,21 @@ import (
 	"testing"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
 func TestInferUsageToUsageInfo(t *testing.T) {
 	// A nil backend usage passes straight through as nil.
-	if (*inferUsage)(nil).toUsageInfo() != nil {
-		t.Error("nil inferUsage should map to nil UsageInfo")
+	if (*upstream.OpenAIUsage)(nil).Info() != nil {
+		t.Error("nil OpenAIUsage should map to nil UsageInfo")
 	}
 
 	// prompt_tokens_details.cached_tokens is carried onto CacheReadTokens.
-	var u inferUsage
+	var u upstream.OpenAIUsage
 	if err := json.Unmarshal([]byte(`{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":80}}`), &u); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	got := u.toUsageInfo()
+	got := u.Info()
 	if got.PromptTokens != 100 || got.CompletionTokens != 20 || got.TotalTokens != 120 {
 		t.Errorf("base token counts wrong: %+v", got)
 	}
@@ -31,16 +32,16 @@ func TestInferUsageToUsageInfo(t *testing.T) {
 	}
 
 	// A backend that reports no cache details leaves CacheReadTokens zero.
-	var noCache inferUsage
+	var noCache upstream.OpenAIUsage
 	if err := json.Unmarshal([]byte(`{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}`), &noCache); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if noCache.toUsageInfo().CacheReadTokens != 0 {
+	if noCache.Info().CacheReadTokens != 0 {
 		t.Error("CacheReadTokens should be 0 when backend reports no cache details")
 	}
 }
 
-func TestProbeModelID(t *testing.T) {
+func TestProbeModels(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
 			http.NotFound(w, r)
@@ -50,9 +51,9 @@ func TestProbeModelID(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	got := New(srv.URL, nil).ProbeModelID(context.Background())
-	if got != "deepseek-v4-flash" {
-		t.Errorf("ProbeModelID = %q, want deepseek-v4-flash", got)
+	got, ok := New(srv.URL, nil).ProbeModels(context.Background())
+	if !ok || len(got) != 1 || got[0].ID != "deepseek-v4-flash" {
+		t.Errorf("ProbeModels = %+v, %v, want deepseek-v4-flash", got, ok)
 	}
 }
 
@@ -68,7 +69,7 @@ func TestApplyHeaders(t *testing.T) {
 	hdr := http.Header{}
 	hdr.Set("Authorization", "Bearer secret-key")
 	hdr.Set("X-Api-Key", "gateway-token")
-	New(srv.URL, hdr).ProbeModelID(context.Background())
+	New(srv.URL, hdr).ProbeModels(context.Background())
 
 	if gotAuth != "Bearer secret-key" {
 		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer secret-key")
@@ -86,10 +87,10 @@ func TestApplyHeaders_NilNoAuth(t *testing.T) {
 		w.Write([]byte(`{"object":"list","data":[{"id":"m","object":"model"}]}`))
 	}))
 	defer srv.Close()
-	New(srv.URL, nil).ProbeModelID(context.Background())
+	New(srv.URL, nil).ProbeModels(context.Background())
 }
 
-func TestProbeModelID_Errors(t *testing.T) {
+func TestProbeModels_Errors(t *testing.T) {
 	cases := []struct {
 		name    string
 		handler http.HandlerFunc
@@ -108,8 +109,8 @@ func TestProbeModelID_Errors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
-			if got := New(srv.URL, nil).ProbeModelID(context.Background()); got != "" {
-				t.Errorf("expected empty model id, got %q", got)
+			if got, _ := New(srv.URL, nil).ProbeModels(context.Background()); len(got) != 0 {
+				t.Errorf("expected no models, got %+v", got)
 			}
 		})
 	}
@@ -143,10 +144,10 @@ func inferTo(t *testing.T, stream bool, body string) *types.UsageInfo {
 	if err != nil {
 		t.Fatalf("infer: %v", err)
 	}
-	// The llama.cpp extension that asks for timings must actually be sent, or the
-	// server has no reason to report them.
-	if gotBody["timings_per_token"] != true {
-		t.Fatalf("request did not ask for timings: %v", gotBody["timings_per_token"])
+	// llama.cpp sends timings with the last chunk unasked. Asking for them on
+	// every chunk costs both ends work per token for nothing.
+	if _, asked := gotBody["timings_per_token"]; asked {
+		t.Fatal("request asked for timings on every token")
 	}
 	return final
 }
@@ -262,5 +263,54 @@ func TestWithParams_AddsButNeverOverrides(t *testing.T) {
 	}
 	if string(m["chat_template"]) != `"worker-template"` || string(m["cache_prompt"]) != `true` {
 		t.Errorf("worker settings overridden: chat_template=%s cache_prompt=%s", m["chat_template"], m["cache_prompt"])
+	}
+}
+
+// The shapes below are what each server answers, trimmed of fields not read.
+func TestProbeContextSize(t *testing.T) {
+	const llamaProps = `{"default_generation_settings":{"params":{"seed":4294967295,"temperature":0.8},"n_ctx":32768},
+		"total_slots":4,"model_alias":"qwen3","model_path":"/m/qwen3.gguf",
+		"modalities":{"vision":true,"video":false,"audio":false},"chat_template":"{{ messages }}","is_sleeping":false}`
+	const llamaModels = `{"object":"list","data":[{"id":"qwen3","object":"model","created":1,"owned_by":"llamacpp",
+		"meta":{"vocab_type":2,"n_vocab":151936,"n_ctx":32768,"n_ctx_train":262144,"n_embd":2048}}]}`
+	cases := []struct {
+		name, props, models string
+		propsCtx            int
+		entry               ModelEntry
+	}{
+		{"llama.cpp", llamaProps, llamaModels, 32768, ModelEntry{ID: "qwen3", NCtx: 32768, NCtxTrain: 262144}},
+		{"top-level fields", `{"n_ctx":8192,"total_slots":4}`, llamaModels, 8192, ModelEntry{ID: "qwen3", NCtx: 32768, NCtxTrain: 262144}},
+		{"vLLM", "", `{"data":[{"id":"q","object":"model","max_model_len":40960}]}`, 0, ModelEntry{ID: "q", NCtx: 40960}},
+		{"MLX", "", `{"object":"list","data":[{"id":"mlx-community/q","object":"model","created":1}]}`, 0, ModelEntry{ID: "mlx-community/q"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/props" && tc.props != "":
+					io.WriteString(w, tc.props)
+				case r.URL.Path == "/v1/models":
+					io.WriteString(w, tc.models)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+			// A trailing slash or /v1 on the endpoint must not matter.
+			for _, suffix := range []string{"", "/", "/v1"} {
+				c := New(srv.URL+suffix, nil)
+				props, err := c.ProbeProps(context.Background())
+				if err != nil || props.NCtx != tc.propsCtx {
+					t.Errorf("%q: props n_ctx = %d, %v, want %d", suffix, props.NCtx, err, tc.propsCtx)
+				}
+				if tc.props != "" && props.TotalSlots != 4 {
+					t.Errorf("%q: total_slots = %d", suffix, props.TotalSlots)
+				}
+				models, ok := c.ProbeModels(context.Background())
+				if !ok || len(models) != 1 || models[0] != tc.entry {
+					t.Errorf("%q: models = %+v, want %+v", suffix, models, tc.entry)
+				}
+			}
+		})
 	}
 }

@@ -82,6 +82,10 @@ func (s *authTokenStore) lookup(tok, purpose string) (authToken, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.lookupLocked(tok, purpose)
+}
+
+func (s *authTokenStore) lookupLocked(tok, purpose string) (authToken, bool) {
 	e, ok := s.entries[hashAuthToken(tok)]
 	if !ok || time.Now().After(e.Expiry) {
 		return authToken{}, false
@@ -94,14 +98,13 @@ func (s *authTokenStore) lookup(tok, purpose string) (authToken, bool) {
 
 // consume returns a live token and spends it, so a sign-in link works once.
 func (s *authTokenStore) consume(tok, purpose string) (authToken, bool) {
-	e, ok := s.lookup(tok, purpose)
-	if !ok {
-		return authToken{}, false
-	}
 	s.mu.Lock()
-	delete(s.entries, hashAuthToken(tok))
-	s.mu.Unlock()
-	return e, true
+	defer s.mu.Unlock()
+	e, ok := s.lookupLocked(tok, purpose)
+	if ok {
+		delete(s.entries, hashAuthToken(tok))
+	}
+	return e, ok
 }
 
 // revoke drops every outstanding token of a purpose for one user. Issuing a new

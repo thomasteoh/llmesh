@@ -43,7 +43,7 @@ func anthropicRequestBody(spec *Spec, req *types.InferenceRequest, stream bool) 
 		// mismatch means the config changed under a queued request.
 		return nil, fmt.Errorf("this model is not configured to take Anthropic requests as sent")
 	}
-	return buildAnthropicBody(req, stream)
+	return buildAnthropicBody(spec, req, stream)
 }
 
 // nativeAnthropicBody is the caller's body with the two fields the router
@@ -71,7 +71,7 @@ func setBeta(r *http.Request, req *types.InferenceRequest, native bool) {
 	}
 }
 
-func buildAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
+func buildAnthropicBody(spec *Spec, req *types.InferenceRequest, stream bool) ([]byte, error) {
 	var system []string
 	var msgs []anthropicMessage
 	// add appends blocks as role, joining them onto the previous message when
@@ -127,6 +127,9 @@ func buildAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error
 
 	maxTokens := req.MaxTokens
 	if maxTokens == 0 {
+		maxTokens = spec.DefaultMaxTokens
+	}
+	if maxTokens == 0 {
 		maxTokens = 4096
 	}
 	body := map[string]any{
@@ -141,8 +144,22 @@ func buildAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error
 	if req.TopP != nil {
 		body["top_p"] = *req.TopP
 	}
-	if v, ok := req.Params["top_k"]; ok {
-		body["top_k"] = v
+	for k, v := range req.Params {
+		switch k {
+		case "top_k":
+			body["top_k"] = v
+		case "parallel_tool_calls": // goes into tool_choice, below
+		case "response_format":
+			if schema := jsonSchema(v); schema != nil {
+				body["output_config"] = map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}
+				continue
+			}
+			if string(v) != `{"type":"text"}` {
+				noteDropped(req.Model, k)
+			}
+		default:
+			noteDropped(req.Model, k)
+		}
 	}
 	if len(req.Stop) > 0 {
 		body["stop_sequences"] = req.Stop
@@ -180,6 +197,22 @@ func buildAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error
 		last[len(last)-1]["cache_control"] = ephemeral
 	}
 	return json.Marshal(body)
+}
+
+// jsonSchema is the schema of an OpenAI response_format of type json_schema,
+// or nil for any other. Anthropic has no counterpart to json_object, which
+// asks for JSON of no particular shape.
+func jsonSchema(format json.RawMessage) json.RawMessage {
+	var f struct {
+		Type       string `json:"type"`
+		JSONSchema struct {
+			Schema json.RawMessage `json:"schema"`
+		} `json:"json_schema"`
+	}
+	if json.Unmarshal(format, &f) != nil || f.Type != "json_schema" {
+		return nil
+	}
+	return f.JSONSchema.Schema
 }
 
 // plainText flattens content that must be text in Anthropic's API (system

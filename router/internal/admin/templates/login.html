@@ -1,14 +1,11 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>llmesh &mdash; Sign in</title>
-  <link rel="stylesheet" href="{{asset "admin.css"}}">
-  <script>(function(){var t;try{t=localStorage.getItem('llmesh-theme');}catch(e){}if(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:light)').matches)t='light';if(t)document.documentElement.setAttribute('data-theme',t);})();</script>
+  <title>Sign in &middot; llmesh</title>
+  {{template "head-common"}}
 </head>
 <body class="auth-body">
-<div class="auth-card">
+<main class="auth-card">
   <div class="brand">llmesh</div>
   <h1>Sign in to the portal</h1>
   {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
@@ -23,7 +20,7 @@
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password">
     </div>
-    <button type="submit">Sign in</button>
+    <button type="submit" class="btn">Sign in</button>
   </form>
 
   {{/* Alternative methods appear only where an admin has configured them, so a
@@ -49,6 +46,6 @@
   <p class="auth-hint">A link only works if the address is verified on an account here.</p>
   {{end}}
   {{end}}
-</div>
+</main>
 </body>
 </html>

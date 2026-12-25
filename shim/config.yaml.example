@@ -5,6 +5,8 @@
 router_url: "wss://llm.example.com/ws/client"
 router_token: "ct-your-token-here"
 max_concurrent: 4
+# shutdown_drain: 60s      # optional - on SIGTERM, let jobs in flight finish for up to this long before
+#                          # handing the rest back to the router. A second signal stops at once.
 
 # Optional: expose expvar metrics endpoint
 # metrics_addr: ":9092"
@@ -44,6 +46,8 @@ models:
       # signatures, documents and server tools. Server tools such as web
       # search are billed to this key.
       # native: true
+      # max_tokens to send when the caller set none (Anthropic requires one).
+      # default_max_tokens: 4096
 
   # ── Custom OpenAI-compatible server (e.g. Ollama, LM Studio, vLLM) ───────────
   # - name: "llama3.2:3b"
@@ -52,9 +56,19 @@ models:
   #     url: "http://localhost:11434"
   #     format: openai
   #     auth_type: none
+  #     # Optional, for any backend:
+  #     timeout: 30m           # limit on a whole request
+  #     idle_timeout: 5m       # limit on silence while streaming
+  #     # Optional, for format: openai. The defaults follow the url: OpenAI's
+  #     # own API gets max_completion_tokens and only the settings it has, any
+  #     # other server gets max_tokens and everything the router passes on.
+  #     max_tokens_field: max_tokens   # or max_completion_tokens
+  #     extra_params: true             # send top_k, grammar, chat_template_kwargs, ...
 
   # ── Shell command adapter ──────────────────────────────────────────────────────
-  # The adapter receives a JSON-encoded InferenceRequest on stdin.
+  # The adapter receives a JSON-encoded InferenceRequest on stdin. The command
+  # is run by sh, which expands ${VAR} from the shim's environment. If the job
+  # is cancelled, the command and everything it started are killed.
   #
   # Batch output (stream=false) — one JSON line:
   #   {"content":"response text","finish_reason":"stop"}
@@ -64,7 +78,7 @@ models:
   #   {"delta":" world","done":false}
   #   {"delta":"","done":true,"finish_reason":"stop"}
   #
-  # Optional usage on the done line:
+  # Optional "reasoning_content" on any line, and usage on the batch or done line:
   #   {"delta":"","done":true,"finish_reason":"stop","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
   #
   # - name: "my-model"

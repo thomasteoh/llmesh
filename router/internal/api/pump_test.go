@@ -102,15 +102,14 @@ func collect(t *testing.T, ch <-chan types.ChunkMsg) (string, bool) {
 }
 
 // The original caller hanging up must not abort an answer other callers were
-// coalesced onto. Coalescing is always on and the content hash ignores who
-// asked, so those followers can be unrelated clients.
+// coalesced onto.
 func TestPumpForFollowers_FinishesAfterOriginalDisconnects(t *testing.T) {
 	h, reg, corr, canc := pumpHandler(time.Minute)
 	sub := subscribe(t, reg, context.Background(), "h")
 
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
-	go func() { h.pumpForFollowers("req-1", "h", ch); close(done) }()
+	go func() { h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch); close(done) }()
 
 	ch <- types.ChunkMsg{Delta: "still "}
 	ch <- types.ChunkMsg{Delta: "working"}
@@ -146,7 +145,7 @@ func TestPumpForFollowers_CancelsWhenAllFollowersLeave(t *testing.T) {
 
 	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
-	go func() { h.pumpForFollowers("req-1", "h", ch); close(done) }()
+	go func() { h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch); close(done) }()
 
 	ch <- types.ChunkMsg{Delta: "first"}
 	if _, open := <-sub; !open {
@@ -174,7 +173,10 @@ func TestPumpForFollowers_CancelsOnSilentWorker(t *testing.T) {
 	subscribe(t, reg, context.Background(), "h")
 
 	done := make(chan struct{})
-	go func() { h.pumpForFollowers("req-1", "h", make(chan types.ChunkMsg)); close(done) }()
+	go func() {
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", make(chan types.ChunkMsg))
+		close(done)
+	}()
 
 	select {
 	case <-done:
@@ -196,7 +198,7 @@ func TestPumpForFollowers_TruncatedStreamFailsFollowers(t *testing.T) {
 	ch <- types.ChunkMsg{Delta: "half an ans"}
 	close(ch)
 
-	h.pumpForFollowers("req-1", "h", ch)
+	h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch)
 
 	text, sawDone := collect(t, sub)
 	if text != "half an ans" {
@@ -204,5 +206,28 @@ func TestPumpForFollowers_TruncatedStreamFailsFollowers(t *testing.T) {
 	}
 	if sawDone {
 		t.Error("a truncated response was reported as complete")
+	}
+}
+
+// A follower that disconnects leaves the entry, so that a pump running on for
+// followers can tell when there are none.
+func TestPumpForFollowers_NoticesAFollowerLeaving(t *testing.T) {
+	h, reg, _, canc := pumpHandler(time.Minute)
+	reg.RegisterOrSubscribe("h")
+	_, _, live := reg.RegisterOrSubscribe("h")
+
+	ch := make(chan types.ChunkMsg, 4)
+	done := make(chan struct{})
+	go func() { h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, "h", ch); close(done) }()
+	reg.Unsubscribe("h", live)
+	ch <- types.ChunkMsg{Delta: "for nobody"}
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("pump kept running with no followers left")
+	}
+	if got := canc.cancelledIDs(); len(got) != 1 {
+		t.Errorf("cancelled = %v, want [req-1]", got)
 	}
 }

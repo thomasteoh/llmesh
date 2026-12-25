@@ -12,8 +12,8 @@ import (
 // shape, because that is what llama.cpp and the shim's OpenAI-format upstreams
 // read: tool definitions, tool_use and tool_result blocks, and images all have
 // different shapes in the two APIs. Blocks with no OpenAI equivalent are
-// either dropped where losing them is harmless (thinking, which backends
-// regenerate) or rejected with an error naming the block, so a request never
+// either dropped where losing them is harmless (redacted_thinking, which only
+// Anthropic can read) or rejected with an error naming the block, so a request never
 // reaches a model silently missing part of its prompt.
 
 type anthropicMessage struct {
@@ -36,6 +36,16 @@ type anthropicRequest struct {
 	Thinking      *struct {
 		Type string `json:"type"`
 	} `json:"thinking"`
+	OutputConfig struct {
+		Format *anthropicFormat `json:"format"`
+	} `json:"output_config"`
+	// OutputFormat is where the format went before output_config.
+	OutputFormat *anthropicFormat `json:"output_format"`
+}
+
+type anthropicFormat struct {
+	Type   string          `json:"type"`
+	Schema json.RawMessage `json:"schema"`
 }
 
 type anthropicTool struct {
@@ -54,6 +64,7 @@ type anthropicBlock struct {
 		Data      string `json:"data"`
 		URL       string `json:"url"`
 	} `json:"source"`
+	Thinking string `json:"thinking"`
 	// tool_use
 	ID    string          `json:"id"`
 	Name  string          `json:"name"`
@@ -61,6 +72,7 @@ type anthropicBlock struct {
 	// tool_result
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
 }
 
 // contentPart is an OpenAI chat content part.
@@ -144,6 +156,22 @@ func anthropicConvert(r *anthropicRequest, req *types.InferenceRequest) error {
 		}
 	}
 
+	format := r.OutputConfig.Format
+	if format == nil {
+		format = r.OutputFormat
+	}
+	// With tools, llama.cpp refuses a response format outright, so there it
+	// is left out and the answer's shape is up to the model.
+	if format != nil && len(r.Tools) == 0 {
+		if format.Type != "json_schema" {
+			return fmt.Errorf("output format type %q is not supported", format.Type)
+		}
+		setParam(&req.Params, "response_format", mustMarshal(map[string]any{
+			"type":        "json_schema",
+			"json_schema": map[string]any{"name": "response", "schema": format.Schema},
+		}))
+	}
+
 	if !isNull(r.System) {
 		system, err := anthropicText(r.System, "system")
 		if err != nil {
@@ -212,6 +240,7 @@ func anthropicMessageToOpenAI(m anthropicMessage) ([]types.Message, error) {
 	var out []types.Message
 	var parts []contentPart
 	var calls []map[string]any
+	var thinking []string
 	for _, b := range blocks {
 		switch b.Type {
 		case "text":
@@ -243,20 +272,25 @@ func anthropicMessageToOpenAI(m anthropicMessage) ([]types.Message, error) {
 			if err != nil {
 				return nil, err
 			}
+			if b.IsError && !strings.HasPrefix(strings.ToLower(text), "error") {
+				// Chat form has no error flag, so say it in the text.
+				text = strings.TrimSpace("Error: " + text)
+			}
 			out = append(out, types.Message{Role: "tool", ToolCallID: b.ToolUseID, Content: mustMarshal(text)})
 			// OpenAI tool messages carry text only, so an image a tool returned
 			// goes to the model in the user turn that follows.
 			parts = append(parts, images...)
-		case "thinking", "redacted_thinking":
-			// A previous turn's reasoning. Backends here neither need it back
-			// nor can verify its signature, so it is dropped.
+		case "thinking":
+			thinking = append(thinking, b.Thinking)
+		case "redacted_thinking":
+			// Encrypted for Anthropic's API; nothing here can read it.
 		default:
 			return nil, fmt.Errorf("content block type %q is not supported", b.Type)
 		}
 	}
 
 	if m.Role == "assistant" {
-		msg := types.Message{Role: "assistant"}
+		msg := types.Message{Role: "assistant", ReasoningContent: strings.Join(thinking, "\n")}
 		if len(parts) > 0 {
 			msg.Content = partsContent(parts)
 		}

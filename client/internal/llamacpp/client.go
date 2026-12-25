@@ -1,19 +1,17 @@
 package llamacpp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
 const (
@@ -102,11 +100,6 @@ type inferRequest struct {
 	ChatTemplate  string          `json:"chat_template,omitempty"`
 	StreamOptions *streamOptions  `json:"stream_options,omitempty"`
 	CachePrompt   bool            `json:"cache_prompt"`
-	// TimingsPerToken asks llama.cpp to include its `timings` object in the
-	// response so the router can report true prefill/decode throughput instead
-	// of inferring it from the outside. A llama.cpp extension, like CachePrompt
-	// above; OpenAI-compatible servers that don't know it ignore it.
-	TimingsPerToken bool `json:"timings_per_token"`
 }
 
 // withParams marshals body with the request's extra settings added at the top
@@ -129,171 +122,16 @@ func withParams(body inferRequest, params map[string]json.RawMessage) ([]byte, e
 	return json.Marshal(m)
 }
 
-type inferUsage struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
-	TotalTokens         int `json:"total_tokens"`
-	PromptTokensDetails struct {
-		// cached_tokens is the OpenAI-compatible field for prompt tokens served
-		// from a warm cache. llama.cpp reports it when cache_prompt hits;
-		// ds4 and other prefix-caching backends report it here too.
-		CachedTokens int `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-}
-
-// inferTimings is llama.cpp's `timings` object. It sits beside `usage` (or, when
-// streaming, on a late chunk) rather than inside it, so it is decoded separately
-// and merged in by the caller. Only the four fields the router needs are read.
-type inferTimings struct {
-	PromptN     int     `json:"prompt_n"`
-	PromptMS    float64 `json:"prompt_ms"`
-	PredictedN  int     `json:"predicted_n"`
-	PredictedMS float64 `json:"predicted_ms"`
-}
-
-// toTimings maps the backend timings object onto the internal type, returning nil
-// when absent or all-zero so downstream code can treat nil as "not reported".
-func (t *inferTimings) toTimings() *types.Timings {
-	if t == nil {
-		return nil
-	}
-	out := &types.Timings{
-		PromptN:     t.PromptN,
-		PromptMS:    t.PromptMS,
-		PredictedN:  t.PredictedN,
-		PredictedMS: t.PredictedMS,
-	}
-	if !out.Usable() {
-		return nil
-	}
-	return out
-}
-
-// toUsageInfo maps a backend usage object onto the internal UsageInfo, carrying
-// the cached-token count through when the backend reported one. Returns nil for
-// a nil receiver so callers can pass it straight through.
-func (u *inferUsage) toUsageInfo() *types.UsageInfo {
-	if u == nil {
-		return nil
-	}
-	return &types.UsageInfo{
-		PromptTokens:     u.PromptTokens,
-		CompletionTokens: u.CompletionTokens,
-		TotalTokens:      u.TotalTokens,
-		CacheReadTokens:  u.PromptTokensDetails.CachedTokens,
-	}
-}
-
-// attachTimings hangs timings off usage so both reach the router on the final
-// chunk.
-//
-// A nil usage is returned untouched, dropping the timings. Downstream, nil usage
-// is the signal that the backend reported no token counts: the translate layer
-// omits the usage object entirely, and the router skips usage accounting. A bare
-// UsageInfo synthesised just to carry timings would defeat both — publishing
-// `"usage":{"prompt_tokens":0,...}` to callers and booking a zero-token request
-// into the usage table. Timings alone are not worth that, and a backend that
-// reports them without usage is a truncated stream rather than a normal reply.
-func attachTimings(usage *types.UsageInfo, t *types.Timings) *types.UsageInfo {
-	if usage == nil || t == nil {
-		return usage
-	}
-	usage.Timings = t
-	return usage
-}
-
-type inferChunkDelta struct {
-	Content   string          `json:"content"`
-	ToolCalls json.RawMessage `json:"tool_calls"`
-	// ReasoningContent is llama.cpp's field for thinking emitted separately
-	// from the answer. Under a --reasoning-format that parses it out, a
-	// reasoning model fills this and leaves Content empty until it starts
-	// answering, so a reader that only watches Content sees nothing at all
-	// for what can be several minutes of real work on slow hardware.
-	ReasoningContent string `json:"reasoning_content"`
-}
-
-type inferChunk struct {
-	Choices []struct {
-		Delta        inferChunkDelta `json:"delta"`
-		FinishReason *string         `json:"finish_reason"`
-	} `json:"choices"`
-	Usage   *inferUsage   `json:"usage"`
-	Timings *inferTimings `json:"timings"`
-}
-
 // Props holds capability information returned by the llama.cpp /props endpoint.
 type Props struct {
-	NCtx         int    // n_ctx: configured context window in tokens
-	NCtxTrain    int    // n_ctx_train: model's training context length
-	TotalSlots   int    // total_slots: parallel inference slots (--parallel flag)
-	ChatTemplate string // chat_template: Jinja template embedded in the model
+	NCtx       int // n_ctx: context window of one slot, in tokens
+	NCtxTrain  int // n_ctx_train: model's training context length
+	TotalSlots int // total_slots: parallel inference slots (--parallel flag)
 	// Modalities lists non-text input types the backend reported it accepts
 	// (from the /props "modalities" object), e.g. "vision", "audio". Nil when
 	// the endpoint did not report modalities (older servers) — capability is
 	// then treated as unknown by the router.
 	Modalities []string
-}
-
-// BackendError is a non-200 answer from the backend, with the reason it gave.
-type BackendError struct {
-	Status  int
-	Message string
-}
-
-func (e *BackendError) Error() string {
-	if e.Message == "" {
-		return fmt.Sprintf("llama.cpp returned %d", e.Status)
-	}
-	return fmt.Sprintf("llama.cpp returned %d: %s", e.Status, e.Message)
-}
-
-// Final reports whether the backend rejected the request itself — malformed,
-// or more than it can take — so that another attempt, here or on another
-// worker running the same backend, would be refused the same way. An auth or
-// availability failure is this worker's own and is worth retrying elsewhere.
-func (e *BackendError) Final() bool {
-	switch e.Status {
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return true
-	}
-	return false
-}
-
-// maxErrorBody bounds how much of an error response is read for its reason.
-const maxErrorBody = 4 << 10
-
-// backendError reads the reason from an error response: llama.cpp's
-// {"error":{"message":…}}, the {"error":"…"} or {"message":"…"} other servers
-// use, or failing those the start of the body as text.
-func backendError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-	e := &BackendError{Status: resp.StatusCode}
-	var shaped struct {
-		Error   json.RawMessage `json:"error"`
-		Message string          `json:"message"`
-	}
-	if json.Unmarshal(body, &shaped) == nil {
-		var nested struct {
-			Message string `json:"message"`
-		}
-		var flat string
-		switch {
-		case json.Unmarshal(shaped.Error, &nested) == nil && nested.Message != "":
-			e.Message = nested.Message
-		case json.Unmarshal(shaped.Error, &flat) == nil && flat != "":
-			e.Message = flat
-		case shaped.Message != "":
-			e.Message = shaped.Message
-		}
-	}
-	if e.Message == "" {
-		e.Message = strings.TrimSpace(string(body))
-	}
-	if len(e.Message) > 500 {
-		e.Message = e.Message[:500] + "…"
-	}
-	return e
 }
 
 // Ready reports whether the backend is up and has its model loaded. llama.cpp
@@ -302,7 +140,7 @@ func backendError(resp *http.Response) error {
 func (c *Client) Ready(ctx context.Context) bool {
 	hctx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(hctx, http.MethodGet, c.endpoint+"/health", nil)
+	req, err := http.NewRequestWithContext(hctx, http.MethodGet, upstream.JoinURL(c.endpoint, "/health"), nil)
 	if err != nil {
 		return false
 	}
@@ -315,59 +153,60 @@ func (c *Client) Ready(ctx context.Context) bool {
 	return resp.StatusCode != http.StatusServiceUnavailable
 }
 
-// ProbeModelID fetches /v1/models and returns the id of the first model the
-// endpoint advertises (llama.cpp serves one model per process). Returns "" on
-// any error or if no model is advertised.
-func (c *Client) ProbeModelID(ctx context.Context) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/v1/models", nil)
-	if err != nil {
-		return ""
-	}
-	c.applyHeaders(req)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ""
-	}
-	var out struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return ""
-	}
-	if len(out.Data) == 0 {
-		return ""
-	}
-	return out.Data[0].ID
+// ModelEntry is one model listed by /v1/models.
+type ModelEntry struct {
+	ID        string
+	NCtx      int // context window, when the server reports one; 0 = unknown
+	NCtxTrain int // training context length, when reported; 0 = unknown
 }
 
-// ProbeProps fetches /props from the llama.cpp endpoint and returns capability
-// information. Returns zero-value Props on any error.
-func (c *Client) ProbeProps(ctx context.Context) Props {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+"/props", nil)
-	if err != nil {
-		return Props{}
+// ProbeModels fetches /v1/models. Besides names, servers report a context
+// window there in different ways: llama.cpp in meta.n_ctx (and n_ctx_train),
+// vLLM in max_model_len, some gateways in context_length. Others, such as
+// MLX's server, report none. ok is false when the list could not be read.
+func (c *Client) ProbeModels(ctx context.Context) (models []ModelEntry, ok bool) {
+	var out struct {
+		Data []struct {
+			ID   string `json:"id"`
+			Meta struct {
+				NCtx      int `json:"n_ctx"`
+				NCtxTrain int `json:"n_ctx_train"`
+			} `json:"meta"`
+			MaxModelLen   int `json:"max_model_len"`
+			ContextLength int `json:"context_length"`
+		} `json:"data"`
 	}
-	c.applyHeaders(req)
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return Props{}
+	if found, err := c.getJSON(ctx, "/v1/models", &out); err != nil || !found {
+		return nil, false
 	}
-	defer resp.Body.Close()
+	for _, m := range out.Data {
+		models = append(models, ModelEntry{
+			ID:        m.ID,
+			NCtx:      firstPositive(m.Meta.NCtx, m.MaxModelLen, m.ContextLength),
+			NCtxTrain: m.Meta.NCtxTrain,
+		})
+	}
+	return models, true
+}
+
+// ProbeProps fetches llama.cpp's /props and returns capability information.
+// A server without the endpoint gives zero-value Props; err is set only when
+// the answer is not known, because the server did not give a usable one.
+func (c *Client) ProbeProps(ctx context.Context) (Props, error) {
 	var p struct {
-		NCtx         int             `json:"n_ctx"`
-		NCtxTrain    int             `json:"n_ctx_train"`
-		TotalSlots   int             `json:"total_slots"`
-		ChatTemplate string          `json:"chat_template"`
-		Modalities   json.RawMessage `json:"modalities"`
+		// llama.cpp reports n_ctx, per slot, inside
+		// default_generation_settings. The top-level fields are what other
+		// servers imitating the endpoint send.
+		DefaultGenerationSettings struct {
+			NCtx int `json:"n_ctx"`
+		} `json:"default_generation_settings"`
+		NCtx       int             `json:"n_ctx"`
+		NCtxTrain  int             `json:"n_ctx_train"`
+		TotalSlots int             `json:"total_slots"`
+		Modalities json.RawMessage `json:"modalities"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil {
-		return Props{}
+	if found, err := c.getJSON(ctx, "/props", &p); err != nil || !found {
+		return Props{}, err
 	}
 	// The "modalities" object is present only on servers that report capability.
 	// Its presence marks capability as "known" (always include the text
@@ -390,31 +229,38 @@ func (c *Client) ProbeProps(ctx context.Context) Props {
 		}
 	}
 	return Props{
-		NCtx:         p.NCtx,
-		NCtxTrain:    p.NCtxTrain,
-		TotalSlots:   p.TotalSlots,
-		ChatTemplate: p.ChatTemplate,
-		Modalities:   modalities,
+		NCtx:       firstPositive(p.DefaultGenerationSettings.NCtx, p.NCtx),
+		NCtxTrain:  p.NCtxTrain,
+		TotalSlots: p.TotalSlots,
+		Modalities: modalities,
+	}, nil
+}
+
+func firstPositive(ns ...int) int {
+	for _, n := range ns {
+		if n > 0 {
+			return n
+		}
 	}
+	return 0
 }
 
 // Infer sends the request to llama.cpp and calls cb for each chunk.
 // If req.Stream is false, cb is called once with the full content and done=true.
-// chatTemplate overrides the model's built-in Jinja chat template; pass "" to use the default.
+// chatTemplate is sent as chat_template, for backends that take one per request; pass "" for none.
 func (c *Client) Infer(ctx context.Context, req types.InferenceRequest, chatTemplate string, cb ChunkCallback) error {
 	body := inferRequest{
-		Model:           req.Model,
-		Messages:        req.Messages,
-		MaxTokens:       req.MaxTokens,
-		Temperature:     req.Temperature,
-		TopP:            req.TopP,
-		Stop:            req.Stop,
-		Stream:          req.Stream,
-		Tools:           req.Tools,
-		ToolChoice:      req.ToolChoice,
-		ChatTemplate:    chatTemplate,
-		CachePrompt:     true,
-		TimingsPerToken: true,
+		Model:        req.Model,
+		Messages:     req.Messages,
+		MaxTokens:    req.MaxTokens,
+		Temperature:  req.Temperature,
+		TopP:         req.TopP,
+		Stop:         req.Stop,
+		Stream:       req.Stream,
+		Tools:        req.Tools,
+		ToolChoice:   req.ToolChoice,
+		ChatTemplate: chatTemplate,
+		CachePrompt:  true,
 	}
 	if req.Stream {
 		body.StreamOptions = &streamOptions{IncludeUsage: true}
@@ -429,7 +275,7 @@ func (c *Client) Infer(ctx context.Context, req types.InferenceRequest, chatTemp
 	inferCtx, inferCancel := context.WithCancel(ctx)
 	defer inferCancel()
 
-	httpReq, err := http.NewRequestWithContext(inferCtx, http.MethodPost, c.endpoint+"/v1/chat/completions", bytes.NewReader(data))
+	httpReq, err := http.NewRequestWithContext(inferCtx, http.MethodPost, upstream.JoinURL(c.endpoint, "/v1/chat/completions"), bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("new request: %w", err)
 	}
@@ -461,7 +307,7 @@ func (c *Client) Infer(ctx context.Context, req types.InferenceRequest, chatTemp
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return backendError(resp)
+		return upstream.ReadError("llama.cpp", resp)
 	}
 
 	if req.Stream {
@@ -507,7 +353,7 @@ func (c *Client) watchHealth(ctx context.Context, cancel context.CancelFunc, fir
 func (c *Client) checkHealth(ctx context.Context) error {
 	hctx, cancel := context.WithTimeout(ctx, healthCheckTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(hctx, http.MethodGet, c.endpoint+"/health", nil)
+	req, err := http.NewRequestWithContext(hctx, http.MethodGet, upstream.JoinURL(c.endpoint, "/health"), nil)
 	if err != nil {
 		return err
 	}
@@ -529,8 +375,7 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 	lines := make(chan scanLine, 8)
 	go func() {
 		defer close(lines)
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 1024*1024), 1024*1024) // 1 MB max line
+		scanner := upstream.NewLineScanner(resp.Body)
 		for scanner.Scan() {
 			select {
 			case lines <- scanLine{text: scanner.Text()}:
@@ -550,9 +395,10 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 	// finish_reason chunk, then [DONE]. We must not fire done=true until [DONE]
 	// so we can collect the usage first.
 	var pendingUsage *types.UsageInfo
-	// pendingTimings tracks the most recent `timings` object seen. With
-	// timings_per_token, llama.cpp repeats it on every chunk with running totals,
-	// so the last one observed is the complete picture for the request.
+	// pendingTimings tracks the most recent `timings` object seen. llama.cpp
+	// puts it on the last chunk without being asked. It is not asked for more:
+	// timings_per_token would add running totals to every chunk, for each
+	// token to be encoded and parsed here, and only the last set is used.
 	var pendingTimings *types.Timings
 	var finishReason string
 	firstContent := false
@@ -577,15 +423,15 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 				if finishReason == "" {
 					return fmt.Errorf("llama.cpp stream ended before completion")
 				}
-				cb(Chunk{Done: true, FinishReason: finishReason, Usage: attachTimings(pendingUsage, pendingTimings)})
+				cb(Chunk{Done: true, FinishReason: finishReason, Usage: upstream.AttachTimings(pendingUsage, pendingTimings)})
 				return nil
 			}
 			if result.err != nil {
 				return fmt.Errorf("stream read: %w", result.err)
 			}
 
-			line := result.text
-			if !strings.HasPrefix(line, "data: ") {
+			payload, ok := upstream.SSEData(result.text)
+			if !ok {
 				// Skip blank SSE separators and comment lines — do NOT reset
 				// the idle timer; only actual data: lines prove the stream is alive.
 				continue
@@ -600,25 +446,27 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 				}
 				idleTimer.Reset(idleTimeout)
 			}
-			payload := strings.TrimPrefix(line, "data: ")
 			if payload == "[DONE]" {
-				cb(Chunk{Done: true, FinishReason: finishReason, Usage: attachTimings(pendingUsage, pendingTimings)})
+				cb(Chunk{Done: true, FinishReason: finishReason, Usage: upstream.AttachTimings(pendingUsage, pendingTimings)})
 				// Drain remaining lines so the scanner goroutine can exit.
 				for range lines {
 				}
 				return nil
 			}
-			var chunk inferChunk
+			var chunk upstream.OpenAIChunk
 			if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 				continue
 			}
+			if err := upstream.BodyError("llama.cpp", chunk.Error); err != nil {
+				return err
+			}
 			// Stash usage from any chunk that carries it (usage-only chunk has no choices).
 			if chunk.Usage != nil {
-				pendingUsage = chunk.Usage.toUsageInfo()
+				pendingUsage = chunk.Usage.Info()
 			}
 			// Likewise for timings, which arrive on their own cadence — keep the
 			// latest usable set rather than letting a later partial one clear it.
-			if t := chunk.Timings.toTimings(); t != nil {
+			if t := chunk.Timings.Info(); t != nil {
 				pendingTimings = t
 			}
 			if len(chunk.Choices) == 0 {
@@ -626,8 +474,8 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 			}
 			choice := chunk.Choices[0]
 			// Accumulate finish_reason but do NOT fire done yet — wait for [DONE].
-			if choice.FinishReason != nil && *choice.FinishReason != "" {
-				finishReason = *choice.FinishReason
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
 			}
 			delta := choice.Delta
 			// Reasoning text counts as output: it proves generation has begun,
@@ -656,20 +504,12 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 }
 
 func (c *Client) readBatch(resp *http.Response, cb ChunkCallback) error {
-	var result struct {
-		Choices []struct {
-			Message struct {
-				Content          string          `json:"content"`
-				ReasoningContent string          `json:"reasoning_content"`
-				ToolCalls        json.RawMessage `json:"tool_calls"`
-			} `json:"message"`
-			FinishReason string `json:"finish_reason"`
-		} `json:"choices"`
-		Usage   *inferUsage   `json:"usage"`
-		Timings *inferTimings `json:"timings"`
-	}
+	var result upstream.OpenAIResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return fmt.Errorf("decode batch: %w", err)
+	}
+	if err := upstream.BodyError("llama.cpp", result.Error); err != nil {
+		return err
 	}
 	// No choices means llama.cpp returned an error-shaped or empty body. Returning
 	// nil here would leave the worker sending neither a done chunk nor an error,
@@ -680,7 +520,7 @@ func (c *Client) readBatch(resp *http.Response, cb ChunkCallback) error {
 	choice := result.Choices[0]
 	// Non-streaming is where backend timings matter most: the router sees a single
 	// chunk at the end, so without these it cannot separate prefill from decode.
-	usage := attachTimings(result.Usage.toUsageInfo(), result.Timings.toTimings())
+	usage := upstream.AttachTimings(result.Usage.Info(), result.Timings.Info())
 	cb(Chunk{
 		Delta:          choice.Message.Content,
 		ReasoningDelta: choice.Message.ReasoningContent,

@@ -66,13 +66,10 @@ type DashboardPage struct {
 	ActiveClients int
 	APIKeyCount   int
 	TokenCount    int
-	ActiveModels  []string
-	ActiveAliases map[string][]string // alias → []target models
-	ModelAliases  map[string][]string // model → []aliases pointing to it (inverted, for per-model UI)
-	AliasChains   []AliasChainRow     // alias → ordered fallback chain (for the preference UI)
+	Models        []ModelViewRow  // what is served, as the viewer can use it
+	AliasChains   []AliasChainRow // alias → ordered fallback chain (for the preference UI)
 	Clients       []ClientRow
 	StatsByModel  []StatRow
-	StatsByUser   []StatRow
 	QueueLen      int
 	QueueItems    []QueuedJobRow // filtered to the jobs the viewer may see
 	// CanManageAliases draws the alias controls; shared with the poll's
@@ -120,6 +117,8 @@ type APIKeysPage struct {
 	NewKey    string
 	FormError string
 	Users     []string // all usernames, for admin "create on behalf of" datalist
+	// CanSetPriority offers the priority choice when creating a key.
+	CanSetPriority bool
 }
 
 // ClientUserGroup groups a user's client tokens for the admin view.
@@ -206,6 +205,9 @@ type ClientModelRow struct {
 	// would repeat that connection's name on every row.
 	ServedBy   string
 	OwnerSlots int // 0 = fully shared
+	// Conns is how many of the token's connections serve this model.
+	Conns   int
+	Context contextWindow
 	// Recent performance, empty when the model saw no traffic in the window.
 	Requests  int64
 	GenTPS    string
@@ -331,6 +333,7 @@ func buildClientModelRows(conns []hub.ConnectedClientInfo, ownerSlots map[string
 		out = append(out, *r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	setModelContexts(out, conns)
 	return out
 }
 
@@ -610,6 +613,9 @@ type ModelPricingRow struct {
 	// (blank when zero), so the form round-trips what the admin typed.
 	InputRate  string
 	OutputRate string
+	// CachedRate is blank when cached prompt tokens cost the input rate, and
+	// "0" when they are free.
+	CachedRate string
 	Basis      string // BasisActual | BasisEstimated
 	IsActual   bool   // precomputed; templates cannot compare strings inline
 	Configured bool   // a pricing row exists, even if it sets a zero rate
@@ -641,6 +647,7 @@ func modelPricingRows(pricing map[string]ModelPricing, liveModels, usageModels [
 			Model:      model,
 			InputRate:  FormatRatePerMtok(p.InputPPM),
 			OutputRate: FormatRatePerMtok(p.OutputPPM),
+			CachedRate: formatCachedRate(p.CachedPPM),
 			Basis:      basis,
 			IsActual:   basis == BasisActual,
 			Configured: configured,
@@ -699,20 +706,6 @@ func aliasChainRows(targets map[string][]types.AliasTarget, liveModels []string)
 	return rows
 }
 
-// invertAliasMap returns model→[]aliases from an alias→[]models map, with each alias list sorted.
-func invertAliasMap(aliasMap map[string][]string) map[string][]string {
-	inv := make(map[string][]string, len(aliasMap))
-	for alias, targets := range aliasMap {
-		for _, model := range targets {
-			inv[model] = append(inv[model], alias)
-		}
-	}
-	for m := range inv {
-		sort.Strings(inv[m])
-	}
-	return inv
-}
-
 func (a *Admin) newBasePage(page string, u User, r *http.Request) basePage {
 	bp := basePage{
 		Page:          page,
@@ -754,9 +747,11 @@ func (a *Admin) filterQueue(r *http.Request, items []types.InferenceRequest) []t
 
 // dashboardClientRows builds the Dashboard's client table. Shared by the page
 // and the poll that refreshes it, so the two cannot come to describe the same
-// fleet in different words.
-func (a *Admin) dashboardClientRows() []ClientRow {
+// fleet in different words. It lists the clients the user may view; the rest
+// still count towards what the fleet serves.
+func (a *Admin) dashboardClientRows(r *http.Request) []ClientRow {
 	tokens := a.state.ClientTokensFor("", true)
+	all := a.canDo(r, "fleet.view")
 	// One snapshot for the whole table. Read per token, the count, models and
 	// version each came from a separate lock, so a client disconnecting partway
 	// through a row produced one that called it connected and then showed
@@ -771,6 +766,12 @@ func (a *Admin) dashboardClientRows() []ClientRow {
 
 	for _, t := range tokens {
 		st := states[t.TokenHash]
+		if !all && !a.can(r, "client.view", ownedResource("client", t.TokenHash, t.Owner)) {
+			for _, m := range st.Models {
+				fleet[m] = true
+			}
+			continue
+		}
 		row := ClientRow{Name: t.Owner + "/" + t.Name}
 		row.Status, row.StatusClass, row.StatusLabel = clientStatusBadge(st.Connections, !st.LastSeen.IsZero())
 		var mods []string
@@ -836,24 +837,18 @@ func summariseModels(mine []string, fleet map[string]bool) (label, title string)
 
 func (a *Admin) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
-	clients := a.dashboardClientRows()
-	activeModels := a.hub.ActiveModels()
-	sort.Strings(activeModels)
-	activeAliases := a.state.AliasMap()
-	modelAliases := invertAliasMap(activeAliases)
+	clients := a.dashboardClientRows(r)
+	models := a.dashboardModels(r)
 	data := DashboardPage{
 		basePage:      a.newBasePage("dashboard", u, r),
 		TotalRequests: a.reqCount(),
 		ActiveClients: a.hub.ActiveClientCount(),
 		APIKeyCount:   a.state.APIKeyCount(),
 		TokenCount:    a.state.ClientTokenCount(),
-		ActiveModels:  activeModels,
-		ActiveAliases: activeAliases,
-		ModelAliases:  modelAliases,
-		AliasChains:   aliasChainRows(a.state.AliasTargets(), activeModels),
+		Models:        models.Models,
+		AliasChains:   models.AliasChains,
 		Clients:       clients,
-		StatsByModel:  statsRows(a.stats, true),
-		StatsByUser:   statsRows(a.stats, false),
+		StatsByModel:  statsRows(a.stats),
 	}
 	data.CanManageAliases = a.canDo(r, "alias.manage")
 	if a.queue != nil {
@@ -893,6 +888,8 @@ func (a *Admin) renderAPIKeys(w http.ResponseWriter, r *http.Request, u User, ne
 		NewKey:    newKey,
 		FormError: formErr,
 		Users:     a.ownerChoices(r, "key.create"),
+
+		CanSetPriority: a.canSetKeyPriority(r),
 	}
 	a.render(w, "api-keys", page)
 }
@@ -1099,6 +1096,9 @@ func (a *Admin) handleClientTokenCreate(w http.ResponseWriter, r *http.Request) 
 		TokenPrefix: SecretPrefix(tokVal),
 		CreatedAt:   time.Now().UTC(),
 	}
+	if owner != u.Username {
+		t.CreatedBy = u.Username
+	}
 	if err := a.state.AddClientToken(t); err != nil {
 		a.renderClientTokens(w, r, u, "", err.Error())
 		return
@@ -1165,12 +1165,14 @@ func (a *Admin) handleClientTokenOwnerSlots(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	a.hub.SetClientOwnerSlots(tokenHash, model, slots)
+	a.state.RecordAudit(u.Username, "client_token.reserved_slots",
+		fmt.Sprintf("%s/%s %s=%d", t.Owner, t.Name, model, slots), a.clientIP(r))
 	redirectOrRefresh(w, r, "/portal/clients")
 }
 
 // handleClientTokenConfig serves a pre-filled config.yaml for the given token.
 func (a *Admin) handleClientTokenConfig(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := r.PostFormValue("token")
 	if token == "" {
 		http.Error(w, "token required", http.StatusBadRequest)
 		return
@@ -1192,7 +1194,7 @@ func (a *Admin) handleClientTokenConfig(w http.ResponseWriter, r *http.Request) 
 
 // handleShimConfig serves a pre-filled shim config.yaml for the given client token.
 func (a *Admin) handleShimConfig(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	token := r.PostFormValue("token")
 	if token == "" {
 		http.Error(w, "token required", http.StatusBadRequest)
 		return
@@ -1511,13 +1513,27 @@ func (a *Admin) handleModelPricingUpdate(w http.ResponseWriter, r *http.Request)
 		a.renderSettings(w, r, u, "", "output "+err.Error())
 		return
 	}
+	cachedPPM, err := parseCachedRate(r.FormValue("cached_rate"))
+	if err != nil {
+		a.renderSettings(w, r, u, "", "cached input "+err.Error())
+		return
+	}
 	basis := validBasis(r.FormValue("basis"))
-	if err := a.state.SetModelPricing(model, inPPM, outPPM, basis); err != nil {
+	err = a.state.SetModelPricing(model, inPPM, outPPM, basis)
+	// A form without the field, such as an older script's, changes nothing.
+	if err == nil && r.PostForm.Has("cached_rate") {
+		err = a.state.SetCachedRate(model, cachedPPM)
+	}
+	if err != nil {
 		a.renderSettings(w, r, u, "", "could not save pricing: "+err.Error())
 		return
 	}
+	cachedNote := ""
+	if cachedPPM != nil {
+		cachedNote = fmt.Sprintf(" cached=%d", *cachedPPM)
+	}
 	a.state.RecordAudit(u.Username, "pricing.set",
-		fmt.Sprintf("%s in=%d out=%d %s", model, inPPM, outPPM, basis), a.clientIP(r))
+		fmt.Sprintf("%s in=%d out=%d%s %s", model, inPPM, outPPM, cachedNote, basis), a.clientIP(r))
 	a.renderSettings(w, r, u, "Pricing saved for "+model+".", "")
 }
 
@@ -1556,6 +1572,7 @@ func (a *Admin) handleCostCurrencyUpdate(w http.ResponseWriter, r *http.Request)
 // optFormKeys lists the request-optimization settings keys in the order they
 // appear on the form. Each maps to a checkbox whose form field name is the key.
 var optFormKeys = []string{
+	"reqopt.coalesce",
 	"reqopt.coalesce_normalize",
 	"reqopt.prefix_affinity",
 	"reqopt.clean_requests",
@@ -1654,12 +1671,19 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", "Current password is incorrect.")
 		return
 	}
+	if err := checkNewPassword(newPw); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
+		return
+	}
 	hash, err := HashPassword(newPw)
 	if err != nil {
 		a.renderSettings(w, r, u, "", "Internal error.")
 		return
 	}
-	a.state.UpdateUser(u.Username, func(user *User) { user.PasswordHash = hash })
+	if err := a.state.UpdateUser(u.Username, func(user *User) { user.PasswordHash = hash }); err != nil {
+		a.renderSettings(w, r, u, "", "Password not changed: "+err.Error())
+		return
+	}
 	// Whoever knew the old password may hold a session; keep only this one.
 	keep := ""
 	if c, err := r.Cookie(sessionCookie); err == nil {
@@ -1684,6 +1708,10 @@ func (a *Admin) handleAddUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, exists := a.state.LookupUser(username); exists {
 		a.renderSettings(w, r, u, "", fmt.Sprintf("Username %q already exists.", username))
+		return
+	}
+	if err := checkNewPassword(password); err != nil {
+		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
 	hash, err := HashPassword(password)
@@ -1835,17 +1863,11 @@ func (a *Admin) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // statsRows converts stats.Stats rows to StatRow slices sorted by total tokens desc.
-// byModel=true returns per-model rows; false returns per-user rows.
-func statsRows(s *stats.Stats, byModel bool) []StatRow {
+func statsRows(s *stats.Stats) []StatRow {
 	if s == nil {
 		return nil
 	}
-	var rows []stats.Row
-	if byModel {
-		rows = s.ByModel()
-	} else {
-		rows = s.ByUser()
-	}
+	rows := s.ByModel()
 	out := make([]StatRow, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, StatRow{
@@ -1880,6 +1902,7 @@ func (a *Admin) handleAPIKeyPriority(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not update priority: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	a.auditKeyChange(r, "api_key.priority", keyHash, priority)
 	redirectOrRefresh(w, r, "/portal/api-keys")
 }
 
@@ -1909,7 +1932,13 @@ func (a *Admin) handleAPIKeyMaxConcurrent(w http.ResponseWriter, r *http.Request
 		http.Error(w, "could not update max_concurrent: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	a.auditKeyChange(r, "api_key.max_concurrent", keyHash, strconv.Itoa(limit))
 	redirectOrRefresh(w, r, "/portal/api-keys")
+}
+
+func (a *Admin) auditKeyChange(r *http.Request, action, keyHash, value string) {
+	k, _ := a.state.LookupAPIKeyByHash(keyHash)
+	a.state.RecordAudit(ctxGetUser(r).Username, action, k.Owner+"/"+k.Label+"="+value, a.clientIP(r))
 }
 
 // buildClientGroups groups ClientTokenRows by owner, sorted: live users first, then alpha.
@@ -1952,15 +1981,25 @@ func (a *Admin) handleJobCancel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.hub.CancelRequest(reqID)
+		a.state.RecordAudit(ctxGetUser(r).Username, "job.cancel",
+			"owner="+rec.Req.Owner+" model="+rec.Req.Model+" request="+reqID, a.clientIP(r))
 	}
 	redirectOrRefresh(w, r, "/portal/clients")
 }
 
 func (a *Admin) handleQueueCancel(w http.ResponseWriter, r *http.Request) {
-	// requireAdmin middleware already enforces admin-only.
-	reqID := r.FormValue("request_id")
+	// The route requires queue.cancel.
 	if a.queue != nil {
-		a.queue.PopByID(reqID)
+		// nil means it was dispatched, finished, or cancelled already.
+		if req := a.queue.PopByID(r.FormValue("request_id")); req != nil {
+			// Its caller is still waiting, and identical requests may have
+			// joined it; end them now rather than at the first-token timeout.
+			if a.failRequest != nil {
+				a.failRequest(req.ID, "request cancelled by an administrator")
+			}
+			a.state.RecordAudit(ctxGetUser(r).Username, "queue.cancel",
+				"owner="+req.Owner+" model="+req.Model+" request="+req.ID, a.clientIP(r))
+		}
 	}
 	redirectOrRefresh(w, r, "/portal/")
 }

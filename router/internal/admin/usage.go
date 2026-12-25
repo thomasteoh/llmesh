@@ -29,22 +29,32 @@ type UsageDelta struct {
 	Requests         int64
 	PromptTokens     int64
 	CompletionTokens int64
+	// CachedPromptTokens is the part of PromptTokens a backend served from its
+	// prompt cache.
+	CachedPromptTokens int64
 }
 
 // AddUsageDelta merges a delta into its hourly bucket (upsert-add).
-func (s *State) AddUsageDelta(d UsageDelta) error {
-	_, err := s.db.Exec(`
-		INSERT INTO usage_hourly (bucket, owner, key_label, model, requests, prompt_tokens, completion_tokens)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+func (s *State) AddUsageDelta(d UsageDelta) error { return s.addUsageDeltas([]UsageDelta{d}) }
+
+// addUsageDeltas merges deltas into their hourly buckets, all or none.
+func (s *State) addUsageDeltas(ds []UsageDelta) error {
+	rows := make([][]any, len(ds))
+	for i, d := range ds {
+		rows[i] = []any{
+			d.Bucket.UTC().Truncate(time.Hour).Format(time.RFC3339),
+			d.Owner, d.KeyLabel, d.Model,
+			d.Requests, d.PromptTokens, d.CompletionTokens, d.CachedPromptTokens,
+		}
+	}
+	return s.db.batchStat(`
+		INSERT INTO usage_hourly (bucket, owner, key_label, model, requests, prompt_tokens, completion_tokens, cached_prompt_tokens)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(bucket, owner, key_label, model) DO UPDATE SET
-			requests          = requests + excluded.requests,
-			prompt_tokens     = prompt_tokens + excluded.prompt_tokens,
-			completion_tokens = completion_tokens + excluded.completion_tokens`,
-		d.Bucket.UTC().Truncate(time.Hour).Format(time.RFC3339),
-		d.Owner, d.KeyLabel, d.Model,
-		d.Requests, d.PromptTokens, d.CompletionTokens,
-	)
-	return err
+			requests             = requests + excluded.requests,
+			prompt_tokens        = prompt_tokens + excluded.prompt_tokens,
+			completion_tokens    = completion_tokens + excluded.completion_tokens,
+			cached_prompt_tokens = cached_prompt_tokens + excluded.cached_prompt_tokens`, rows)
 }
 
 // UsageModels returns every distinct model with recorded usage, oldest retained
@@ -71,7 +81,7 @@ func (s *State) UsageModels() ([]string, error) {
 
 // PruneUsageBefore deletes usage buckets older than cutoff.
 func (s *State) PruneUsageBefore(cutoff time.Time) error {
-	_, err := s.db.Exec(`DELETE FROM usage_hourly WHERE bucket < ?`,
+	_, err := s.db.execStat(`DELETE FROM usage_hourly WHERE bucket < ?`,
 		cutoff.UTC().Format(time.RFC3339))
 	return err
 }
@@ -83,6 +93,8 @@ type UsageRow struct {
 	Requests         int64
 	PromptTokens     int64
 	CompletionTokens int64
+	// CachedPromptTokens is the part of PromptTokens served from a prompt cache.
+	CachedPromptTokens int64
 	CostCounters
 }
 
@@ -101,23 +113,36 @@ type CostCounters struct {
 // already been shown, or the estimate would masquerade as spend.
 func (c CostCounters) TotalCostMicro() int64 { return c.ActualCostMicro + c.EstimatedCostMicro }
 
-// costSelect is the cost arithmetic shared by every usage query. The division by
-// tokensPerRateUnit is applied to the summed product rather than per row, so a
-// group of many small requests is not eroded by repeated integer truncation.
+// usageSums is what every usage query selects: requests, prompt, completion and
+// cached tokens, charged and estimated cost, and unpriced requests. Each is 0
+// over no rows.
 //
 // A model with no pricing row joins to NULL and contributes zero via COALESCE,
-// while still being counted in unpriced_requests. Rows are attributed to
-// estimated unless the basis says otherwise, so an unrecognised basis value
-// errs toward "not a real charge".
-const costSelect = `,
-	SUM(CASE WHEN p.basis = 'actual'
-		THEN u.prompt_tokens * COALESCE(p.input_ppm, 0) + u.completion_tokens * COALESCE(p.output_ppm, 0)
-		ELSE 0 END) / 1000000,
-	SUM(CASE WHEN p.basis = 'actual' THEN 0
-		ELSE u.prompt_tokens * COALESCE(p.input_ppm, 0) + u.completion_tokens * COALESCE(p.output_ppm, 0)
-		END) / 1000000,
-	SUM(CASE WHEN COALESCE(p.input_ppm, 0) = 0 AND COALESCE(p.output_ppm, 0) = 0
-		THEN u.requests ELSE 0 END)`
+// while still being counted as unpriced. Rows are attributed to estimated
+// unless the basis says otherwise, so an unrecognised basis value errs toward
+// "not a real charge".
+var usageSums = `COALESCE(SUM(u.requests), 0), COALESCE(SUM(u.prompt_tokens), 0),
+	COALESCE(SUM(u.completion_tokens), 0), COALESCE(SUM(u.cached_prompt_tokens), 0),
+	` + costSum(`COALESCE(p.basis, '') = 'actual'`) + `,
+	` + costSum(`COALESCE(p.basis, '') <> 'actual'`) + `,
+	COALESCE(SUM(CASE WHEN COALESCE(p.input_ppm, 0) = 0 AND COALESCE(p.output_ppm, 0) = 0
+		AND COALESCE(p.cached_ppm, 0) = 0 THEN u.requests ELSE 0 END), 0)`
+
+// costSum is the SQL for the cost of the rows matching cond, rounded down once
+// for the whole group so that many small requests are not eroded by repeated
+// truncation. Whole and fractional micro-units per token are summed apart,
+// because tokens times a rate in a high-numbered currency does not fit in 64
+// bits and SUM fails when it runs over; the result is the same.
+func costSum(cond string) string {
+	at := func(part string) string {
+		rate := func(ppm string) string { return "(COALESCE(" + ppm + ", 0) " + part + " 1000000)" }
+		return "COALESCE(SUM(CASE WHEN " + cond + ` THEN
+		(u.prompt_tokens - u.cached_prompt_tokens) * ` + rate("p.input_ppm") + `
+		+ u.cached_prompt_tokens * ` + rate("p.cached_ppm, p.input_ppm") + `
+		+ u.completion_tokens * ` + rate("p.output_ppm") + ` END), 0)`
+	}
+	return at("/") + " + " + at("%") + " / 1000000"
+}
 
 // usageFrom joins recorded usage to the rates currently in force. A LEFT JOIN is
 // required, not an inner one: unpriced models must still appear in token and
@@ -145,8 +170,7 @@ func (s *State) QueryUsage(since, until time.Time, groupBy string, daily bool, o
 	if daily {
 		bucketExpr = "substr(u.bucket, 1, 10)"
 	}
-	q := `SELECT ` + bucketExpr + ` AS b, ` + nameCol + `, SUM(u.requests), SUM(u.prompt_tokens), SUM(u.completion_tokens)` +
-		costSelect + usageFrom + ` WHERE u.bucket >= ? AND u.bucket < ?`
+	q := `SELECT ` + bucketExpr + ` AS b, ` + nameCol + `, ` + usageSums + usageFrom + ` WHERE u.bucket >= ? AND u.bucket < ?`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "u.owner", owners)
 	q += ` GROUP BY b, ` + nameCol + ` ORDER BY b, ` + nameCol
@@ -158,7 +182,7 @@ func (s *State) QueryUsage(since, until time.Time, groupBy string, daily bool, o
 	var out []UsageRow
 	for rows.Next() {
 		var r UsageRow
-		if err := rows.Scan(&r.Bucket, &r.Name, &r.Requests, &r.PromptTokens, &r.CompletionTokens,
+		if err := rows.Scan(&r.Bucket, &r.Name, &r.Requests, &r.PromptTokens, &r.CompletionTokens, &r.CachedPromptTokens,
 			&r.ActualCostMicro, &r.EstimatedCostMicro, &r.UnpricedRequests); err != nil {
 			return nil, err
 		}
@@ -174,26 +198,19 @@ type UsageTotalsResult struct {
 	Requests         int64
 	PromptTokens     int64
 	CompletionTokens int64
+	// CachedPromptTokens is the part of PromptTokens served from a prompt cache.
+	CachedPromptTokens int64
 	CostCounters
 }
 
 // UsageTotals sums usage between since and until for one owner ("" = all),
 // including cost under the rates currently in force.
 func (s *State) UsageTotals(since, until time.Time, owners []string) (UsageTotalsResult, error) {
-	q := `SELECT COALESCE(SUM(u.requests),0), COALESCE(SUM(u.prompt_tokens),0), COALESCE(SUM(u.completion_tokens),0),
-		COALESCE(SUM(CASE WHEN p.basis = 'actual'
-			THEN u.prompt_tokens * COALESCE(p.input_ppm, 0) + u.completion_tokens * COALESCE(p.output_ppm, 0)
-			ELSE 0 END), 0) / 1000000,
-		COALESCE(SUM(CASE WHEN p.basis = 'actual' THEN 0
-			ELSE u.prompt_tokens * COALESCE(p.input_ppm, 0) + u.completion_tokens * COALESCE(p.output_ppm, 0)
-			END), 0) / 1000000,
-		COALESCE(SUM(CASE WHEN COALESCE(p.input_ppm, 0) = 0 AND COALESCE(p.output_ppm, 0) = 0
-			THEN u.requests ELSE 0 END), 0)` +
-		usageFrom + ` WHERE u.bucket >= ? AND u.bucket < ?`
+	q := `SELECT ` + usageSums + usageFrom + ` WHERE u.bucket >= ? AND u.bucket < ?`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "u.owner", owners)
 	var t UsageTotalsResult
-	err := s.db.QueryRow(q, args...).Scan(&t.Requests, &t.PromptTokens, &t.CompletionTokens,
+	err := s.db.QueryRow(q, args...).Scan(&t.Requests, &t.PromptTokens, &t.CompletionTokens, &t.CachedPromptTokens,
 		&t.ActualCostMicro, &t.EstimatedCostMicro, &t.UnpricedRequests)
 	return t, err
 }
@@ -234,12 +251,21 @@ func NewUsageRecorder(state *State, log *slog.Logger) *UsageRecorder {
 	return r
 }
 
-// RecordUsage accumulates usage for one completed request. Satisfies the API
-// handler's usage-recorder interface.
-func (r *UsageRecorder) RecordUsage(model, owner, keyLabel string, prompt, completion int) {
+// maxTokensPerRequest bounds what one request can add. Token counts come from
+// the backend by way of the client, and a wild one would otherwise put a whole
+// 90-day total out of range.
+const maxTokensPerRequest = 1_000_000_000
+
+// RecordUsage accumulates usage for one completed request. cached is the part of
+// prompt that was served from a prompt cache. Satisfies the API handler's
+// usage-recorder interface.
+func (r *UsageRecorder) RecordUsage(model, owner, keyLabel string, prompt, cached, completion int) {
 	if model == "" {
 		return
 	}
+	prompt = min(max(prompt, 0), maxTokensPerRequest)
+	cached = min(max(cached, 0), prompt)
+	completion = min(max(completion, 0), maxTokensPerRequest)
 	k := usageKey{
 		bucket:   time.Now().UTC().Truncate(time.Hour),
 		owner:    owner,
@@ -255,6 +281,7 @@ func (r *UsageRecorder) RecordUsage(model, owner, keyLabel string, prompt, compl
 	d.Requests++
 	d.PromptTokens += int64(prompt)
 	d.CompletionTokens += int64(completion)
+	d.CachedPromptTokens += int64(cached)
 	r.mu.Unlock()
 }
 
@@ -283,29 +310,42 @@ func (r *UsageRecorder) pruneOld() {
 	if err := r.state.PruneUsageBefore(time.Now().Add(-usageRetention)); err != nil {
 		r.log.Warn("usage: prune failed", "error", err)
 	}
+	if err := r.state.PruneAuditBefore(time.Now().Add(-auditRetention)); err != nil {
+		r.log.Warn("audit: prune failed", "error", err)
+	}
 }
 
-// Flush writes all buffered deltas to the database.
+// Flush writes all buffered deltas to the database in one transaction. If that
+// fails they go back in the buffer, so a passing error loses nothing.
 func (r *UsageRecorder) Flush() {
 	r.mu.Lock()
 	buf := r.buf
 	r.buf = make(map[usageKey]*UsageDelta)
 	r.mu.Unlock()
+	if len(buf) == 0 {
+		return
+	}
+	ds := make([]UsageDelta, 0, len(buf))
 	for _, d := range buf {
-		if err := r.state.AddUsageDelta(*d); err != nil {
-			r.log.Warn("usage: flush failed", "error", err)
-			// Re-buffer so a transient DB error doesn't lose the counters.
-			r.mu.Lock()
-			k := usageKey{bucket: d.Bucket, owner: d.Owner, keyLabel: d.KeyLabel, model: d.Model}
-			if cur, ok := r.buf[k]; ok {
-				cur.Requests += d.Requests
-				cur.PromptTokens += d.PromptTokens
-				cur.CompletionTokens += d.CompletionTokens
-			} else {
-				r.buf[k] = d
-			}
-			r.mu.Unlock()
+		ds = append(ds, *d)
+	}
+	err := r.state.addUsageDeltas(ds)
+	if err == nil {
+		return
+	}
+	r.log.Warn("usage: flush failed; will retry", "error", err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, d := range buf {
+		cur, ok := r.buf[k]
+		if !ok {
+			r.buf[k] = d
+			continue
 		}
+		cur.Requests += d.Requests
+		cur.PromptTokens += d.PromptTokens
+		cur.CompletionTokens += d.CompletionTokens
+		cur.CachedPromptTokens += d.CachedPromptTokens
 	}
 }
 

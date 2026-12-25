@@ -37,7 +37,6 @@ type dashboardJSON struct {
 	ActiveModelsHTML string        `json:"active_models_html"`
 	AliasChainsHTML  string        `json:"alias_chains_html"`
 	StatsByModel     []statRowJSON `json:"stats_by_model,omitempty"`
-	StatsByUser      []statRowJSON `json:"stats_by_user,omitempty"`
 }
 
 func toStatRowJSON(rows []StatRow) []statRowJSON {
@@ -110,8 +109,7 @@ func (a *Admin) handleLogsJSON(w http.ResponseWriter, r *http.Request) {
 // ─── Dashboard API ────────────────────────────────────────────────────────────
 
 func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
-	activeModels := a.hub.ActiveModels()
-	sort.Strings(activeModels)
+	models := a.dashboardModels(r)
 
 	// The cards carry admin controls, so they are rendered with the caller's own
 	// role and CSRF token — never a cached copy built for someone else.
@@ -124,10 +122,9 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 	frag := dashboardFragmentData{
 		// Built by the same function the page uses, so a row the poll swaps in
 		// describes the fleet exactly as a rendered one does.
-		Clients:          a.dashboardClientRows(),
-		ActiveModels:     activeModels,
-		ModelAliases:     invertAliasMap(a.state.AliasMap()),
-		AliasChains:      aliasChainRows(a.state.AliasTargets(), activeModels),
+		Clients:          a.dashboardClientRows(r),
+		Models:           models.Models,
+		AliasChains:      models.AliasChains,
 		CanManageAliases: a.canDo(r, "alias.manage"),
 		CSRFToken:        csrf,
 	}
@@ -140,8 +137,7 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 		ClientRowsHTML:   a.renderDashboardFragment("client-rows", frag),
 		ActiveModelsHTML: a.renderDashboardFragment("active-models-list", frag),
 		AliasChainsHTML:  a.renderDashboardFragment("alias-chain-list", frag),
-		StatsByModel:     toStatRowJSON(statsRows(a.stats, true)),
-		StatsByUser:      toStatRowJSON(statsRows(a.stats, false)),
+		StatsByModel:     toStatRowJSON(statsRows(a.stats)),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
@@ -151,8 +147,7 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 // read, so the poll can render them without assembling a whole page.
 type dashboardFragmentData struct {
 	Clients          []ClientRow
-	ActiveModels     []string
-	ModelAliases     map[string][]string
+	Models           []ModelViewRow
 	AliasChains      []AliasChainRow
 	CanManageAliases bool
 	CSRFToken        string
@@ -417,6 +412,8 @@ type usageResponseJSON struct {
 		Requests         int64 `json:"requests"`
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
+		// CachedPromptTokens is the part of PromptTokens served from a prompt cache.
+		CachedPromptTokens int64 `json:"cached_prompt_tokens"`
 		// Charged and estimated stay separate so the portal can never present a
 		// modelled figure as money actually spent.
 		ActualCostMicro    int64 `json:"actual_cost_micro"`
@@ -459,7 +456,7 @@ func usageWindow(rng string, now time.Time) (since, until time.Time, buckets []s
 
 // maxUsageSeries caps how many named series are returned; the remainder is
 // folded into an "other" series so charts stay readable.
-const maxUsageSeries = 10
+const maxUsageSeries = 8
 
 // handleUsageJSON returns time-series usage for the dashboard. Members see
 // only their own usage; admins see everything.
@@ -528,6 +525,7 @@ func (a *Admin) handleUsageJSON(w http.ResponseWriter, r *http.Request) {
 		resp.Totals.Requests += row.Requests
 		resp.Totals.PromptTokens += row.PromptTokens
 		resp.Totals.CompletionTokens += row.CompletionTokens
+		resp.Totals.CachedPromptTokens += row.CachedPromptTokens
 		resp.Totals.ActualCostMicro += row.ActualCostMicro
 		resp.Totals.EstimatedCostMicro += row.EstimatedCostMicro
 		resp.Totals.UnpricedRequests += row.UnpricedRequests

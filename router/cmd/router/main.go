@@ -104,7 +104,10 @@ func main() {
 		log.Error("admin", "error", err)
 		os.Exit(1)
 	}
-	adminHandler.SetTrustProxy(cfg.Server.TrustProxyHeaders)
+	adminHandler.SetRequestFailer(func(id, reason string) {
+		store.Send(api.WorkerErrorChunk(types.ErrorMsg{RequestID: id, Message: reason, Final: true}))
+	})
+	adminHandler.SetProxyHops(cfg.ProxyHops())
 
 	sched := scheduler.New(q, h, adminHandler.State(), logring.NewLogger(sink, "scheduler", slog.LevelInfo))
 	sched.SetOptProvider(adminHandler.State())
@@ -113,7 +116,12 @@ func main() {
 	// Wire hub callbacks that wake the scheduler (moved here from scheduler.New since
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).
 	h.OnAvailable = func() { sched.Wake() }
-	h.OnRelease = func(req types.InferenceRequest) { q.Push(req); sched.Wake() }
+	h.CanRunElsewhere = sched.CanRun
+	h.OnRelease = func(req types.InferenceRequest) {
+		store.Send(api.RequeuedChunk(req.ID))
+		q.Push(req)
+		sched.Wake()
+	}
 	h.StartLeaseReaper()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -132,7 +140,8 @@ func main() {
 
 	apiHandler = &api.Handler{
 		Keys:              adminHandler.State(),
-		Models:            h,
+		Fleet:             h,
+		Pairing:           admin.SchedulerPairing{State: adminHandler.State()},
 		Aliases:           adminHandler.State(),
 		Opts:              adminHandler.State(),
 		Stats:             reqStats,
@@ -141,15 +150,10 @@ func main() {
 		Correlation:       store,
 		Scheduler:         sched,
 		Canceller:         h,
-		Workers:           h,
-		ContextSizes:      h,
-		Modalities:        h,
-		Native:            h,
-		InFlight:          h,
 		Limits:            adminHandler.State(),
 		Access:            adminHandler.State(),
 		ModelAttrs:        []api.ModelAttrSource{h, adminHandler.State()},
-		TrustProxy:        cfg.Server.TrustProxyHeaders,
+		ProxyHops:         cfg.ProxyHops(),
 		Dedup:             dedup.New(logring.NewLogger(sink, "dedup", slog.LevelInfo)),
 		MaxRequestBytes:   cfg.MaxRequestBytes(),
 		TTFTTimeout:       timeouts.TTFT,
@@ -213,7 +217,11 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
+	// Serving stops as soon as Shutdown is called, well before the work below
+	// is done, so main waits for this rather than for ListenAndServe.
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-sigCh
 		log.Info("shutting down...")
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -232,6 +240,7 @@ func main() {
 					RequestID:    req.ID,
 					Done:         true,
 					FinishReason: "error",
+					Error:        shutdownReason,
 				})
 			}
 		}
@@ -239,7 +248,7 @@ func main() {
 		// Drain in-flight requests (already dispatched to workers). This sends a
 		// terminal error chunk to every waiting SSE handler so they close their
 		// streams immediately rather than blocking srv.Shutdown until the 30s timeout.
-		if n := store.DrainAll(); n > 0 {
+		if n := store.DrainAll(shutdownReason); n > 0 {
 			log.Info("shutdown: terminating active SSE streams", "count", n)
 		}
 
@@ -250,13 +259,18 @@ func main() {
 		// Flush buffered counters after in-flight requests have settled.
 		usageRec.Close()
 		perfRec.Close()
+		log.Info("shutdown complete")
 	}()
 
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Error("server", "error", err)
 		os.Exit(1)
 	}
+	<-stopped
 }
+
+// shutdownReason is what callers still waiting at shutdown are told.
+const shutdownReason = "the router is shutting down, try again shortly"
 
 // perfBridge lets the hub hand performance samples to the admin recorder without
 // either package importing the other, following the same decoupling the api

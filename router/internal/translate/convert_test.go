@@ -183,17 +183,17 @@ func TestResponsesInbound_CodexStyleConversation(t *testing.T) {
 	for i, m := range req.Messages {
 		roles[i] = m.Role
 	}
-	if got := strings.Join(roles, ","); got != "system,system,user,assistant,tool,tool" {
+	if got := strings.Join(roles, ","); got != "system,user,assistant,tool,tool" {
 		t.Fatalf("roles = %s", got)
 	}
 	m := req.Messages
-	wantJSON(t, "instructions", m[0].Content, `"You are a coding agent."`)
-	wantJSON(t, "user", m[2].Content, `[{"type":"text","text":"run ls"},{"type":"image_url","image_url":{"url":"https://x/y.png"}}]`)
-	wantJSON(t, "assistant", m[3].Content, `"Running."`)
-	wantJSON(t, "calls", m[3].ToolCalls, `[
+	wantJSON(t, "instructions", m[0].Content, `"You are a coding agent.\n\nenv: linux"`)
+	wantJSON(t, "user", m[1].Content, `[{"type":"text","text":"run ls"},{"type":"image_url","image_url":{"url":"https://x/y.png"}}]`)
+	wantJSON(t, "assistant", m[2].Content, `"Running."`)
+	wantJSON(t, "calls", m[2].ToolCalls, `[
 		{"id":"c1","type":"function","function":{"name":"shell","arguments":"{\"cmd\":\"ls\"}"}},
 		{"id":"c2","type":"function","function":{"name":"shell","arguments":"{\"cmd\":\"pwd\"}"}}]`)
-	wantJSON(t, "c2 output", m[5].Content, `"/src"`)
+	wantJSON(t, "c2 output", m[4].Content, `"/src"`)
 	wantJSON(t, "tools", req.Tools, `[{"type":"function","function":{"name":"shell","description":"run","parameters":{"type":"object"},"strict":false}}]`)
 	wantJSON(t, "tool_choice", req.ToolChoice, `{"type":"function","function":{"name":"shell"}}`)
 	wantJSON(t, "parallel", req.Params["parallel_tool_calls"], `false`)
@@ -398,7 +398,7 @@ func TestResponsesStreamer_IncompleteAndFailed(t *testing.T) {
 	}
 
 	s = NewResponsesStreamer("r", "m")
-	events = s.Error("boom")
+	events = s.Error("server_error", "boom")
 	name, p = parseSSE(t, events[len(events)-1])
 	if name != "response.failed" || p["response"].(map[string]any)["error"].(map[string]any)["message"] != "boom" {
 		t.Errorf("failure event = %s %v", name, p)

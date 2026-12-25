@@ -21,6 +21,7 @@ import (
 	"llmesh/router/internal/admin"
 	"llmesh/router/internal/api"
 	"llmesh/router/internal/correlation"
+	"llmesh/router/internal/dedup"
 	"llmesh/router/internal/health"
 	"llmesh/router/internal/hub"
 	"llmesh/router/internal/latency"
@@ -65,6 +66,9 @@ type testStack struct {
 	URL         string
 	APIKey      string
 	ClientToken string
+	API         *api.Handler
+	Stats       *stats.Stats
+	Store       *correlation.Store
 	State       *admin.State
 	Perf        *admin.PerfRecorder
 	Cleanup     func()
@@ -153,20 +157,28 @@ func setupTestStack(t *testing.T) *testStack {
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
 	sched.Start()
 	h.OnAvailable = func() { sched.Wake() }
-	h.OnRelease = func(req types.InferenceRequest) { q.Push(req); sched.Wake() }
+	h.CanRunElsewhere = sched.CanRun
+	h.OnRelease = func(req types.InferenceRequest) {
+		store.Send(api.RequeuedChunk(req.ID))
+		q.Push(req)
+		sched.Wake()
+	}
 
 	apiHandler = &api.Handler{
 		Keys:        adminHandler.State(),
 		Access:      adminHandler.State(),
 		ModelAttrs:  []api.ModelAttrSource{h, adminHandler.State()},
-		Models:      h,
+		Fleet:       h,
+		Pairing:     admin.SchedulerPairing{State: adminHandler.State()},
+		Limits:      adminHandler.State(),
+		Opts:        adminHandler.State(),
+		Dedup:       dedup.New(slog.Default()),
 		Aliases:     adminHandler.State(),
 		Stats:       reqStats,
 		Queue:       q,
 		Correlation: store,
 		Scheduler:   sched,
 		Canceller:   h,
-		Native:      h,
 	}
 
 	mux := http.NewServeMux()
@@ -199,6 +211,9 @@ func setupTestStack(t *testing.T) *testStack {
 		URL:         routerURL,
 		APIKey:      apiKey,
 		ClientToken: clientToken,
+		API:         apiHandler,
+		Stats:       reqStats,
+		Store:       store,
 		State:       st,
 		Perf:        perfRec,
 		Cleanup:     func() { sched.Stop() },
@@ -648,18 +663,9 @@ func TestE2E_ModelNotFound(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", resp.StatusCode)
-	}
-
-	var respBody map[string]any
-	json.NewDecoder(resp.Body).Decode(&respBody)
-	errMap, ok := respBody["error"].(map[string]any)
-	if !ok {
-		t.Fatal("no error in response")
-	}
-	if _, ok := errMap["available_models"]; !ok {
-		t.Fatal("response missing available_models in error")
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(b), "nonexistent-model") {
+		t.Fatalf("got %d %s, want 503 naming the model", resp.StatusCode, b)
 	}
 }
 

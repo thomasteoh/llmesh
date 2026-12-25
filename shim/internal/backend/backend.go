@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,17 +11,14 @@ import (
 	"os/exec"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
-const (
-	batchTimeout   = 5 * time.Minute
-	streamTimeout  = 15 * time.Minute
-	maxBatchOutput = 10 << 20 // 10 MiB
-	maxStreamLine  = 1 << 20  // 1 MiB per NDJSON line
-)
+const maxBatchOutput = 10 << 20 // 10 MiB
 
 var _log atomic.Pointer[slog.Logger]
 
@@ -46,6 +42,13 @@ type Spec struct {
 	AuthValue  string
 	Command    string // type=command only
 	Native     bool   // format=anthropic: take Anthropic callers' bodies verbatim
+
+	Timeout     time.Duration // limit on a whole request; 0 = defaultTimeout
+	IdleTimeout time.Duration // limit on silence during a stream; 0 = defaultIdleTimeout
+
+	MaxTokensField   string // format=openai: name of the token limit; "" picks by host
+	ExtraParams      *bool  // format=openai: send settings OpenAI's API lacks; nil picks by host
+	DefaultMaxTokens int    // format=anthropic: limit when the caller set none; 0 = 4096
 }
 
 // Chunk is one unit of streamed output from a backend. ToolCalls carries any
@@ -127,41 +130,61 @@ func RunStream(ctx context.Context, spec *Spec, req *types.InferenceRequest, fn 
 
 // ─── Command executor ─────────────────────────────────────────────────────────
 
-func runCommandBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) (BatchResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, batchTimeout)
-	defer cancel()
-
+// startCommand starts spec's command with req on its stdin, in a process group
+// of its own. A command is run by a shell and is often a pipeline, so ending
+// it means ending the group: killing only the shell leaves the rest running,
+// holding stdout open and with it the job's slot.
+func startCommand(ctx context.Context, spec *Spec, req *types.InferenceRequest) (cmd *exec.Cmd, stdout io.ReadCloser, stderr *bytes.Buffer, err error) {
 	stdin, err := json.Marshal(req)
 	if err != nil {
-		return BatchResult{}, fmt.Errorf("marshal request: %w", err)
+		return nil, nil, nil, fmt.Errorf("marshal request: %w", err)
 	}
-
-	cmd := exec.CommandContext(ctx, "sh", "-c", spec.Command)
+	cmd = exec.CommandContext(ctx, "sh", "-c", spec.Command)
 	cmd.Stdin = bytes.NewReader(stdin)
-
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return BatchResult{}, fmt.Errorf("stdout pipe: %w", err)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stderr = &bytes.Buffer{}
+	cmd.Stderr = stderr
+	if stdout, err = cmd.StdoutPipe(); err != nil {
+		return nil, nil, nil, fmt.Errorf("stdout pipe: %w", err)
 	}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// A process that left the group can still hold the pipe.
+		stdout.Close()
+		return err
+	}
+	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
-		return BatchResult{}, fmt.Errorf("adapter start: %w", err)
+		return nil, nil, nil, fmt.Errorf("adapter start: %w", err)
 	}
+	return cmd, stdout, stderr, nil
+}
 
-	out, readErr := io.ReadAll(io.LimitReader(stdout, maxBatchOutput))
+// finishCommand waits for a command whose output has been read.
+func finishCommand(cmd *exec.Cmd, stdout io.Reader, stderr *bytes.Buffer) error {
 	io.Copy(io.Discard, stdout)
-	waitErr := cmd.Wait()
-
-	if se := strings.TrimSpace(stderrBuf.String()); se != "" {
+	err := cmd.Wait()
+	if se := strings.TrimSpace(stderr.String()); se != "" {
 		logger().Warn("backend: adapter stderr", "stderr", se)
 	}
-	if waitErr != nil && ctx.Err() == nil {
-		return BatchResult{}, fmt.Errorf("adapter: %w", waitErr)
+	return err
+}
+
+func runCommandBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) (BatchResult, error) {
+	lim := newLimit(ctx, spec, false)
+	defer lim.cancel()
+
+	cmd, stdout, stderr, err := startCommand(lim, spec, req)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, maxBatchOutput))
+	waitErr := finishCommand(cmd, stdout, stderr)
+	if waitErr != nil {
+		return BatchResult{}, lim.explain(fmt.Errorf("adapter: %w", waitErr))
 	}
 	if readErr != nil {
-		return BatchResult{}, fmt.Errorf("read adapter output: %w", readErr)
+		return BatchResult{}, lim.explain(fmt.Errorf("read adapter output: %w", readErr))
 	}
 
 	var resp adapterResponse
@@ -176,37 +199,22 @@ func runCommandBatch(ctx context.Context, spec *Spec, req *types.InferenceReques
 	if c == "" {
 		c = resp.Delta
 	}
-	return BatchResult{Content: c, ToolCalls: resp.ToolCalls, FinishReason: fr}, nil
+	return BatchResult{Content: c, Reasoning: resp.Reasoning, ToolCalls: resp.ToolCalls, FinishReason: fr, Usage: resp.Usage}, nil
 }
 
 func runCommandStream(ctx context.Context, spec *Spec, req *types.InferenceRequest, fn ChunkFunc) error {
-	ctx, cancel := context.WithTimeout(ctx, streamTimeout)
-	defer cancel()
+	lim := newLimit(ctx, spec, true)
+	defer lim.cancel()
 
-	stdin, err := json.Marshal(req)
+	cmd, stdout, stderr, err := startCommand(lim, spec, req)
 	if err != nil {
-		return fmt.Errorf("marshal request: %w", err)
-	}
-
-	cmd := exec.CommandContext(ctx, "sh", "-c", spec.Command)
-	cmd.Stdin = bytes.NewReader(stdin)
-
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("stdout pipe: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("adapter start: %w", err)
+		return err
 	}
 
 	finishReason := "stop"
 	doneEmitted := false
 
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), maxStreamLine)
+	scanner := upstream.NewLineScanner(lim.reader(stdout))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -227,25 +235,20 @@ func runCommandStream(ctx context.Context, spec *Spec, req *types.InferenceReque
 		}
 	}
 
-	io.Copy(io.Discard, stdout)
-	waitErr := cmd.Wait()
-
-	if se := strings.TrimSpace(stderrBuf.String()); se != "" {
-		logger().Warn("backend: adapter stderr", "stderr", se)
-	}
-	if waitErr != nil && ctx.Err() == nil {
+	waitErr := finishCommand(cmd, stdout, stderr)
+	switch {
+	case doneEmitted:
+		if waitErr != nil && ctx.Err() == nil {
+			logger().Warn("backend: adapter exited with error after completion", "error", waitErr)
+		}
+		return nil
+	case waitErr != nil:
 		// A crashed adapter that never emitted a done chunk must surface as an
 		// error, not a silently-truncated success.
-		if !doneEmitted {
-			return fmt.Errorf("adapter exited before completing: %w", waitErr)
-		}
-		logger().Warn("backend: adapter exited with error after completion", "error", waitErr)
+		return lim.explain(fmt.Errorf("adapter exited before completing: %w", waitErr))
+	case scanner.Err() != nil:
+		return lim.explain(fmt.Errorf("adapter stream read error: %w", scanner.Err()))
+	default:
+		return lim.explain(fmt.Errorf("adapter stream ended without a done chunk"))
 	}
-	if !doneEmitted {
-		if err := scanner.Err(); err != nil {
-			return fmt.Errorf("adapter stream read error: %w", err)
-		}
-		return fmt.Errorf("adapter stream ended without a done chunk")
-	}
-	return nil
 }

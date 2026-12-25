@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"llmesh/pkg/types"
+	"llmesh/router/internal/clientip"
 	"llmesh/router/internal/dedup"
 	"llmesh/router/internal/reqopt"
 	"llmesh/router/internal/translate"
@@ -41,13 +41,6 @@ type APIKeyStore interface {
 	LabelFor(key string) string
 }
 
-// ModelStore is satisfied by *hub.Hub (duck typing — no import needed).
-type ModelStore interface {
-	ActiveModels() []string
-	ActiveModelInfos() []types.ModelInfo
-	AvailableSlotsByModel(owner string) []types.ModelSlots
-}
-
 // AliasStore is satisfied by *admin.State (duck typing — no import needed).
 type AliasStore interface {
 	AliasMap() map[string][]string
@@ -66,41 +59,14 @@ type StatsRecorder interface {
 // UsageRecorder persists per-request usage for time-series reporting.
 // Satisfied by *admin.UsageRecorder (duck typing — no import needed).
 type UsageRecorder interface {
-	RecordUsage(model, owner, keyLabel string, prompt, completion int)
+	// cached is the part of prompt served from a prompt cache.
+	RecordUsage(model, owner, keyLabel string, prompt, cached, completion int)
 }
 
 // Canceller is satisfied by *hub.Hub (duck typing — no import needed).
 // CancelRequest broadcasts a cancel to the client holding the given requestID.
 type Canceller interface {
 	CancelRequest(requestID string)
-}
-
-// WorkerChecker is satisfied by *hub.Hub (duck typing — no import needed).
-// HasWorkerForModel reports whether any connected client serves model.
-type WorkerChecker interface {
-	HasWorkerForModel(model string, aliases map[string][]string) bool
-}
-
-// ContextChecker is satisfied by *hub.Hub (duck typing — no import needed).
-// MaxContextForModel returns the largest n_ctx across all connected clients
-// serving model (or its aliases). Returns 0 if unknown or no clients connected.
-type ContextChecker interface {
-	MaxContextForModel(model string, aliases map[string][]string) int
-}
-
-// ModalityChecker is satisfied by *hub.Hub (duck typing — no import needed).
-// ModelModalityVerdict reports whether any connected client serving the model
-// can handle the required non-text input modalities, and whether any serving
-// client's capabilities are unknown (so a request is only hard-rejected when
-// certain no client can serve it).
-// NativeChecker reports whether a connected worker takes a caller API format
-// verbatim for a model (hub.Hub implements it).
-type NativeChecker interface {
-	ModelTakesNative(model string, aliases map[string][]string, format string) bool
-}
-
-type ModalityChecker interface {
-	ModelModalityVerdict(model string, aliases map[string][]string, required []string) (anyCompatible, anyUnknown bool)
 }
 
 // ModelAuthorizer decides which models an API key may use. Satisfied by
@@ -115,13 +81,6 @@ type ModelAuthorizer interface {
 // *admin.State what is configured (pricing basis).
 type ModelAttrSource interface {
 	ModelAttrs(model string) map[string]any
-}
-
-// KeyInFlighter is satisfied by *hub.Hub (duck typing — no import needed).
-// KeyInFlight returns the number of jobs currently in flight sent with the key
-// whose label is keyLabel.
-type KeyInFlighter interface {
-	KeyInFlight(keyLabel string) int
 }
 
 // LimitProvider is satisfied by *admin.State (duck typing — no import needed).
@@ -150,33 +109,28 @@ type Waker interface {
 }
 
 type Handler struct {
-	Keys         APIKeyStore
-	Models       ModelStore
-	Aliases      AliasStore
-	Opts         OptStore // optional; nil = no request optimization
-	Stats        StatsRecorder
-	Usage        UsageRecorder
-	Queue        Enqueuer
-	Correlation  ResponseStore
-	Scheduler    Waker
-	Canceller    Canceller       // optional; nil = no cancellation
-	Workers      WorkerChecker   // optional; nil = skip worker fast-fail
-	ContextSizes ContextChecker  // optional; nil = skip context size validation
-	Modalities   ModalityChecker // optional; nil = skip modality fast-fail
-	Native       NativeChecker   // optional; nil = no worker takes a native format
-	InFlight     KeyInFlighter   // optional; nil = skip per-key concurrency check
-	Limits       LimitProvider   // optional; nil = no per-key concurrency limits
+	Keys        APIKeyStore
+	Fleet       FleetSource   // connected clients; nil = none
+	Pairing     PairingPolicy // optional; nil = every client serves everyone
+	Aliases     AliasStore
+	Opts        OptStore // optional; nil = no request optimization
+	Stats       StatsRecorder
+	Usage       UsageRecorder
+	Queue       Enqueuer
+	Correlation ResponseStore
+	Scheduler   Waker
+	Canceller   Canceller     // optional; nil = no cancellation
+	Limits      LimitProvider // optional; nil = no per-key concurrency limits
 	// Access decides model access per key; nil admits every model (tests and
 	// callers that predate access management).
 	Access ModelAuthorizer
 	// ModelAttrs are merged, in order, into the attributes policies see for
 	// each candidate model.
 	ModelAttrs []ModelAttrSource
-	// TrustProxy honours X-Forwarded-For when deciding the caller's address
-	// for access policies. Off unless the router sits behind a proxy that
-	// sets it, since otherwise any caller could claim any address.
-	TrustProxy bool
-	Dedup      *dedup.Registry // optional; nil = no coalescing
+	// ProxyHops is how many trusted proxies add to X-Forwarded-For, for
+	// deciding the caller's address in access policies. 0 trusts none.
+	ProxyHops int
+	Dedup     *dedup.Registry // optional; nil = no coalescing
 	// MaxRequestBytes caps the inbound request body size. 0 = default (8 MiB);
 	// values above the 15 MiB ceiling are clamped so a body that clears ingress
 	// still fits the client WebSocket frame limit once wrapped in a job.
@@ -185,6 +139,7 @@ type Handler struct {
 	ActivityTimeout   time.Duration
 	BatchTimeout      time.Duration
 	KeepAliveInterval time.Duration
+	active            keyCounter
 	requestCount      atomic.Int64
 	oversizeCount     atomic.Int64 // requests rejected for exceeding MaxRequestBytes
 	multimodalCount   atomic.Int64 // requests carrying non-text input modalities
@@ -235,7 +190,7 @@ func (h *Handler) batchTimeout() time.Duration {
 	if h.BatchTimeout > 0 {
 		return h.BatchTimeout
 	}
-	return 10 * time.Minute
+	return 60 * time.Minute
 }
 
 func (h *Handler) keepAliveInterval() time.Duration {
@@ -294,11 +249,16 @@ func (h *Handler) recordStats(req *types.InferenceRequest, usage *types.UsageInf
 		return
 	}
 	model := attributedModel(req, served)
+	prompt, completion := usage.PromptTokens, usage.CompletionTokens
+	if req.Coalesced {
+		// The run's tokens are counted once, by the request that caused it.
+		prompt, completion = 0, 0
+	}
 	if h.Stats != nil {
-		h.Stats.Record(model, req.Owner, usage.PromptTokens, usage.CompletionTokens)
+		h.Stats.Record(model, req.Owner, prompt, completion)
 	}
 	if h.Usage != nil {
-		h.Usage.RecordUsage(model, req.Owner, req.APIKeyLabel, usage.PromptTokens, usage.CompletionTokens)
+		h.Usage.RecordUsage(model, req.Owner, req.APIKeyLabel, prompt, usage.CacheReadTokens, completion)
 	}
 }
 
@@ -314,22 +274,15 @@ func (h *Handler) enqueue(
 		return
 	}
 
-	// Per-key concurrency limit: check before body parse to keep the fast path cheap.
-	if h.Limits != nil && h.InFlight != nil {
-		limit := h.Limits.MaxConcurrentFor(key)
-		if limit > 0 {
-			// Counted per key, as the limit is set per key. Counting the
-			// owner's jobs across all their keys made each key's limit depend
-			// on what the others were doing.
-			label := h.Keys.LabelFor(key)
-			if h.InFlight.KeyInFlight(label) >= limit {
-				apiLogger().Warn("api: per-key concurrency limit reached", "key", label, "limit", limit, "ip", clientIP(r))
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				w.Write([]byte(`{"error":{"message":"concurrency limit reached for your API key — try again shortly","type":"rate_limit_error"}}` + "\n"))
-				return
-			}
-		}
+	// Per-key concurrency limit: turn a key at its limit away before reading
+	// the body. The slot itself is taken once the request is known to be good.
+	owner, label, limit := h.Keys.OwnerFor(key), h.Keys.LabelFor(key), 0
+	if h.Limits != nil {
+		limit = h.Limits.MaxConcurrentFor(key)
+	}
+	if limit > 0 && h.active.count(label) >= limit {
+		h.keyLimitReached(w, r, label, limit)
+		return
 	}
 
 	// MaxBytesReader (not LimitReader) so an over-limit body is rejected with a
@@ -374,21 +327,37 @@ func (h *Handler) enqueue(
 		aliases = h.Aliases.AliasMap()
 	}
 
-	// Fast-fail: reject if no connected worker can serve this model.
-	// This fires before the active-models check to give a more specific error when
-	// a model is registered in state (e.g. alias) but no client is online for it.
-	if h.Workers != nil {
-		if !h.Workers.HasWorkerForModel(req.Model, aliases) {
-			apiLogger().Warn("api: no worker for model", "model", req.Model, "ip", clientIP(r))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			b, _ := json.Marshal(map[string]any{
-				"error": map[string]any{
-					"message": fmt.Sprintf("no worker available for model %q — all clients offline", req.Model),
-					"type":    "server_error",
-				},
-			})
-			w.Write(b)
+	// The request can run on whichever of these models the key may use and a
+	// client that takes its owner's work is serving. Everything below is judged
+	// against that set, so nothing is accepted that could only ever wait.
+	fl := h.fleetFor(owner)
+	model, fl, target, err := fl.target(req.Model, aliases)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
+	req.TargetClient = target
+	candidates := fl.candidates(model, aliases)
+	if !fl.serves(candidates) {
+		apiLogger().Warn("api: no worker for model", "model", req.Model, "owner", owner, "ip", clientIP(r))
+		writeError(w, http.StatusServiceUnavailable, "server_error", "", fmt.Sprintf("no worker available for model %q — none that serves it is online and open to you", req.Model))
+		return
+	}
+
+	// Access: the models this key may reach. An alias or "any" is admitted if
+	// any candidate is permitted, and the request carries the permitted set
+	// so dispatch never resolves it to one that is not.
+	if h.Access != nil {
+		allowed, reason := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), candidates, h.modelAttrs(candidates))
+		if len(allowed) == 0 {
+			apiLogger().Warn("api: model access denied", "model", req.Model, "key", maskKey(key), "reason", reason, "ip", clientIP(r))
+			writeError(w, http.StatusForbidden, "permission_error", "", fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
+			return
+		}
+		req.AllowedModels = allowed
+		candidates = allowed
+		if !fl.serves(candidates) {
+			writeError(w, http.StatusServiceUnavailable, "server_error", "", fmt.Sprintf("no worker available for model %q — the targets you may use are offline", req.Model))
 			return
 		}
 	}
@@ -397,272 +366,176 @@ func (h *Handler) enqueue(
 	// worker that takes that format. With none connected, one the router
 	// could convert runs converted and drops the body; one it could not is
 	// refused here with what it could not convert.
-	if req.Native != nil {
-		takes := h.Native != nil && h.Native.ModelTakesNative(req.Model, aliases, req.Native.Format)
-		switch {
-		case takes:
-		case req.Native.Required:
+	if req.Native != nil && !fl.takesNative(candidates, req.Native.Format) {
+		if req.Native.Required {
 			apiLogger().Warn("api: request needs a native worker", "model", req.Model, "reason", req.Native.Reason, "ip", clientIP(r))
 			badRequest(w, req.Native.Reason+" (no worker for this model takes "+req.Native.Format+" requests as sent)")
 			return
-		default:
-			req.Native = nil
 		}
+		req.Native = nil
 	}
 
 	// Analyse message content once: approximate prompt word count (used for the
-	// context fast-fail and scheduler context check) and the non-text input
-	// modalities the request carries (used for capability routing).
-	wordCount, modalities := analyzeMessages(req)
-	req.Modalities = modalities
-	if len(modalities) > 0 {
+	// context check) and the non-text input modalities the request carries
+	// (used for capability routing).
+	req.WordCount, req.Modalities = analyzeMessages(req)
+	if len(req.Modalities) > 0 {
 		h.multimodalCount.Add(1)
-	}
-
-	// Fast-fail: reject a request carrying input modalities that no connected
-	// client can serve. Only rejects when certain — if any serving client is
-	// compatible, or any has unknown capabilities, the request proceeds so
-	// pass-through keeps working for backends that don't report capability.
-	if h.Modalities != nil && len(modalities) > 0 {
-		if compatible, unknown := h.Modalities.ModelModalityVerdict(req.Model, aliases, modalities); !compatible && !unknown {
+		if !fl.takesInput(candidates, req.Modalities) {
 			apiLogger().Warn("api: model does not support required input modalities",
-				"model", req.Model, "modalities", modalities, "ip", clientIP(r))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			b, _ := json.Marshal(map[string]any{
-				"error": map[string]any{
-					"message": fmt.Sprintf("model %q does not support %v input", req.Model, modalities),
-					"type":    "invalid_request_error",
-					"code":    "unsupported_modality",
-				},
-			})
-			w.Write(b)
+				"model", req.Model, "modalities", req.Modalities, "ip", clientIP(r))
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "unsupported_modality", fmt.Sprintf("model %q does not support %v input", req.Model, req.Modalities))
 			return
 		}
 	}
 
-	// Fast-fail: reject if the estimated token count exceeds what every connected
-	// client for this model can handle. If some clients have enough context but are
-	// busy, we queue normally and the scheduler will wait for one of them.
-	if h.ContextSizes != nil {
-		if wordCount > 0 {
-			maxCtx := h.ContextSizes.MaxContextForModel(req.Model, aliases)
-			if maxCtx > 0 {
-				needed := types.EstimateTokens(wordCount, req.MaxTokens)
-				if needed > maxCtx {
-					apiLogger().Warn("api: context too large for model",
-						"model", req.Model, "estimated_tokens", needed,
-						"max_context", maxCtx, "ip", clientIP(r))
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusBadRequest)
-					b, _ := json.Marshal(map[string]any{
-						"error": map[string]any{
-							"message": fmt.Sprintf(
-								"estimated token count (%d) exceeds the maximum context size (%d) for model %q",
-								needed, maxCtx, req.Model),
-							"type": "context_length_exceeded",
-							"code": "context_length_exceeded",
-						},
-					})
-					w.Write(b)
-					return
-				}
-			}
-		}
-	}
-
-	// Validate model/alias exists against currently connected clients.
-	// Keep original value (possibly an alias) so the scheduler can distribute
-	// across all clients that serve that model.
-	if h.Models != nil {
-		activeModels := make(map[string]bool)
-		for _, m := range h.Models.ActiveModels() {
-			activeModels[m] = true
-		}
-		// Valid if the model is directly served, or if any alias target is served.
-		valid := activeModels[req.Model]
-		if !valid && aliases != nil {
-			for _, target := range aliases[req.Model] {
-				if activeModels[target] {
-					valid = true
-					break
-				}
-			}
-		}
-		if !valid {
-			apiLogger().Warn("api: model not found", "model", req.Model, "available_models", h.Models.ActiveModels(), "ip", clientIP(r))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			available := h.Models.ActiveModels()
-			b, _ := json.Marshal(map[string]any{
-				"error": map[string]any{
-					"message":           fmt.Sprintf("model %q not found", req.Model),
-					"available_models":  available,
-					"available_aliases": aliases,
-				},
-			})
-			w.Write(b)
+	// Refuse a prompt too long for every client that could take it. If only
+	// some are too small, the scheduler waits for one that is not.
+	// The answer's length limit is a ceiling, not a need: backends stop at the
+	// end of the window. So it steers the request to a client with room for
+	// both where there is one, and never rules out the largest.
+	if req.WordCount > 0 {
+		prompt := types.EstimateTokens(req.WordCount, 0)
+		largest, unknown := fl.contextLimit(candidates)
+		if largest > 0 && prompt > largest && !unknown {
+			apiLogger().Warn("api: context too large for model",
+				"model", req.Model, "estimated_tokens", prompt, "max_context", largest, "ip", clientIP(r))
+			writeError(w, http.StatusBadRequest, "context_length_exceeded", "context_length_exceeded", fmt.Sprintf(
+				"estimated prompt length (%d tokens) exceeds the maximum context size (%d) for model %q", prompt, largest, req.Model))
 			return
 		}
-	}
-
-	// Access: the models this key may reach. An alias or "any" is admitted if
-	// any candidate is permitted, and the request carries the permitted set
-	// so dispatch never resolves it to one that is not.
-	if h.Access != nil {
-		candidates := h.modelCandidates(req.Model, aliases)
-		allowed, reason := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), candidates, h.modelAttrs(candidates))
-		if len(allowed) == 0 {
-			apiLogger().Warn("api: model access denied", "model", req.Model, "key", maskKey(key), "reason", reason, "ip", clientIP(r))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			b, _ := json.Marshal(map[string]any{"error": map[string]any{
-				"message": fmt.Sprintf("access to model %q denied: %s", req.Model, reason),
-				"type":    "permission_error",
-			}})
-			w.Write(b)
-			return
+		req.ContextTokens = prompt + req.MaxTokens
+		if largest > 0 {
+			req.ContextTokens = max(prompt, min(req.ContextTokens, largest))
 		}
-		req.AllowedModels = allowed
 	}
 
-	// Coalescing: if an identical request is already in-flight, subscribe to its
+	req.ID = uuid.New().String()
+	req.Owner = owner
+	req.APIKeyLabel = label
+	req.Priority = h.Keys.PriorityFor(key)
+
+	// The key's slot is held from here until the answer is done, queueing
+	// included, so requests cannot pile up in the queue and all run at once.
+	release, ok := h.active.acquire(label, limit)
+	if !ok {
+		h.keyLimitReached(w, r, label, limit)
+		return
+	}
+	// detached is set when a background pump takes over the request, and with
+	// it the cleanup deferred here.
+	detached := false
+	defer func() {
+		if !detached {
+			release()
+		}
+	}()
+	h.requestCount.Add(1)
+	req.EnqueuedAt = time.Now()
+
+	// Coalescing: if an identical request is already in flight, subscribe to its
 	// response instead of occupying a new worker slot. Only requests made with
 	// the same owner and the same permitted models join, so a follower never
 	// receives output produced under permissions it does not hold.
-	if h.Dedup != nil {
-		hash := dedup.ContentHashScoped(req, opts.CoalesceNormalize,
-			h.Keys.OwnerFor(key)+"|"+strings.Join(req.AllowedModels, ","))
+	hash := ""
+	if h.Dedup != nil && opts.Coalesce {
+		hash = dedup.ContentHashScoped(req, opts.CoalesceNormalize, owner+"|"+strings.Join(req.AllowedModels, ","))
 		role, buf, live := h.Dedup.RegisterOrSubscribe(hash)
 		switch role {
 		case dedup.RoleFollower:
-			req.ID = uuid.New().String()
-			req.Priority = h.Keys.PriorityFor(key)
-			req.Owner = h.Keys.OwnerFor(key)
-			req.APIKeyLabel = h.Keys.LabelFor(key)
-			req.WordCount = wordCount
-			h.requestCount.Add(1)
-			req.EnqueuedAt = time.Now()
+			req.Coalesced = true
 			apiLogger().Info("api: request coalesced", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "ip", clientIP(r))
-			subCh := dedup.MakeSubscriberChan(r.Context(), buf, live)
-			if req.Stream {
-				h.streamResponse(w, r, req, subCh, "", nil)
-			} else {
-				h.batchResponse(w, r, req, subCh, "", nil)
-			}
+			defer h.Dedup.Unsubscribe(hash, live)
+			h.respond(w, r, req, dedup.MakeSubscriberChan(r.Context(), buf, live), "", nil)
 			return
-
 		case dedup.RoleOriginal:
-			// Must unregister when done (success or failure) — unless it hands
-			// the stream to a background pump, which then owns the cleanup.
-			detached := false
+			// Unregistered when done, however that comes about.
 			defer func() {
 				if !detached {
 					h.Dedup.Unregister(hash)
 				}
 			}()
-			// Store hash for forwarding chunks to subscribers below.
-			req.ID = uuid.New().String()
-			req.Priority = h.Keys.PriorityFor(key)
-			req.Owner = h.Keys.OwnerFor(key)
-			req.APIKeyLabel = h.Keys.LabelFor(key)
-			req.WordCount = wordCount
-			h.requestCount.Add(1)
-			req.EnqueuedAt = time.Now()
-
-			ch := h.Correlation.Create(req.ID)
-			defer func() {
-				if !detached {
-					h.Correlation.Delete(req.ID)
-				}
-			}()
-
-			if !h.Queue.TryPush(*req) {
-				apiLogger().Warn("api: queue full, rejecting request", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "queue_depth", h.Queue.Len())
-				h.Correlation.Delete(req.ID)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				w.Write([]byte(`{"error":{"message":"server busy, queue is full — try again shortly","type":"server_error"}}` + "\n"))
-				return
-			}
-			apiLogger().Info("api: request enqueued", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "priority", priorityName(int(req.Priority)), "stream", req.Stream, "word_count", req.WordCount, "ip", clientIP(r), "queue_depth", h.Queue.Len())
-			h.Scheduler.Wake()
-
-			// This caller going away must not cancel an answer other callers
-			// were coalesced onto. When followers remain, a pump takes over the
-			// stream and this handler leaves the request, the registry entry
-			// and the correlation channel to it.
-			onDisconnect := func() bool {
-				if !h.Dedup.HasSubscribers(hash) {
-					return false
-				}
-				detached = true
-				go h.pumpForFollowers(req.ID, hash, ch)
-				return true
-			}
-
-			if req.Stream {
-				h.streamResponse(w, r, req, ch, hash, onDisconnect)
-			} else {
-				h.batchResponse(w, r, req, ch, hash, onDisconnect)
-			}
-			return
+		case dedup.RoleIndependent:
+			// An identical request is in flight but has produced too much
+			// output to replay from the start. This caller owns no registry
+			// entry, so it must neither forward nor unregister.
+			apiLogger().Debug("api: coalescing unavailable, running independently", "model", req.Model)
+			hash = ""
 		}
-		// RoleIndependent: an identical request is in flight but has produced
-		// too much output to replay from the start. This caller owns no
-		// registry entry, so it must neither forward nor unregister — it falls
-		// through to the ordinary path and runs on its own.
-		apiLogger().Debug("api: coalescing unavailable, running independently", "model", req.Model)
 	}
 
-	req.ID = uuid.New().String()
-	req.Priority = h.Keys.PriorityFor(key)
-	req.Owner = h.Keys.OwnerFor(key)
-	req.APIKeyLabel = h.Keys.LabelFor(key)
-	req.WordCount = wordCount
-	h.requestCount.Add(1)
-	req.EnqueuedAt = time.Now()
-
 	ch := h.Correlation.Create(req.ID)
-	defer h.Correlation.Delete(req.ID)
+	defer func() {
+		if !detached {
+			h.Correlation.Delete(req.ID)
+		}
+	}()
 
-	if !h.Queue.TryPush(*req) {
+	// The queue gets the bare model name to resolve; req keeps the name the
+	// caller used, which the answer repeats.
+	queued := *req
+	queued.Model = model
+	if !h.Queue.TryPush(queued) {
 		apiLogger().Warn("api: queue full, rejecting request", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "queue_depth", h.Queue.Len())
-		h.Correlation.Delete(req.ID)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		w.Write([]byte(`{"error":{"message":"server busy, queue is full — try again shortly","type":"server_error"}}` + "\n"))
+		writeError(w, http.StatusTooManyRequests, "server_error", "", "server busy, queue is full — try again shortly")
 		return
 	}
 	apiLogger().Info("api: request enqueued", "request_id", req.ID, "model", req.Model, "owner", req.Owner, "key_label", req.APIKeyLabel, "priority", priorityName(int(req.Priority)), "stream", req.Stream, "word_count", req.WordCount, "ip", clientIP(r), "queue_depth", h.Queue.Len())
 	h.Scheduler.Wake()
 
-	if req.Stream {
-		h.streamResponse(w, r, req, ch, "", nil)
-	} else {
-		h.batchResponse(w, r, req, ch, "", nil)
+	// This caller going away must not cancel an answer other callers were
+	// coalesced onto. When followers remain, a pump takes over the stream, and
+	// this handler leaves the request and its cleanup to it.
+	var onDisconnect func() bool
+	if hash != "" {
+		onDisconnect = func() bool {
+			if !h.Dedup.HasSubscribers(hash) {
+				return false
+			}
+			detached = true
+			go func() {
+				defer release()
+				h.pumpForFollowers(req, hash, ch)
+			}()
+			return true
+		}
 	}
+	h.respond(w, r, req, ch, hash, onDisconnect)
+}
+
+// respond writes the answer arriving on ch in the form the caller asked for.
+func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func() bool) {
+	if req.Stream {
+		h.streamResponse(w, r, req, ch, dedupHash, onDisconnect)
+	} else {
+		h.batchResponse(w, r, req, ch, dedupHash, onDisconnect)
+	}
+}
+
+func (h *Handler) keyLimitReached(w http.ResponseWriter, r *http.Request, label string, limit int) {
+	apiLogger().Warn("api: per-key concurrency limit reached", "key", label, "limit", limit, "ip", clientIP(r))
+	writeError(w, http.StatusTooManyRequests, "rate_limit_error", "", "concurrency limit reached for your API key — try again shortly")
 }
 
 // pumpForFollowers finishes a coalesced request whose original caller has gone
 // away, forwarding the remaining chunks to the followers still waiting on it.
-// It owns reqID's correlation entry and hash's registry entry from the moment
+// It owns the request's correlation entry and hash's registry entry from the moment
 // it starts, and releases both on return.
 //
-// Without it, one caller closing its connection cancelled the inference and
-// closed every follower's channel without a terminal chunk, so all of them
-// reported a failure for work that was progressing normally. Coalescing is
-// always on and hashes ignore the caller's identity, so those followers can be
-// entirely unrelated clients.
-func (h *Handler) pumpForFollowers(reqID, hash string, ch <-chan types.ChunkMsg) {
+// Without it, one caller closing its connection would cancel the inference and
+// close every follower's channel without a terminal chunk, so all of them would
+// report a failure for work that was progressing normally.
+func (h *Handler) pumpForFollowers(req *types.InferenceRequest, hash string, ch <-chan types.ChunkMsg) {
 	defer h.Dedup.Unregister(hash)
-	defer h.Correlation.Delete(reqID)
+	defer h.Correlation.Delete(req.ID)
 
+	// The followers' own handlers count no tokens, so this has to.
+	var servedModel string
 	activity := h.activityTimeout()
 	idle := time.NewTimer(activity)
 	defer idle.Stop()
 
-	apiLogger().Info("api: original disconnected, finishing for coalesced followers", "request_id", reqID)
+	apiLogger().Info("api: original disconnected, finishing for coalesced followers", "request_id", req.ID)
 
 	for {
 		select {
@@ -670,18 +543,22 @@ func (h *Handler) pumpForFollowers(reqID, hash string, ch <-chan types.ChunkMsg)
 			if !open {
 				// Unregister closes the followers without a terminal chunk, so
 				// they report the truncation rather than a silent short answer.
-				apiLogger().Warn("api: coalesced stream ended without completion", "request_id", reqID)
+				apiLogger().Warn("api: coalesced stream ended without completion", "request_id", req.ID)
 				return
 			}
 			h.Dedup.Forward(hash, chunk)
+			if chunk.Model != "" {
+				servedModel = chunk.Model
+			}
 			if chunk.Done {
+				h.recordStats(req, chunk.Usage, servedModel)
 				return
 			}
 			// Every follower may leave too; there is then nobody left to
 			// finish for, and the worker should stop.
 			if !h.Dedup.HasSubscribers(hash) {
-				apiLogger().Info("api: all coalesced followers gone, cancelling", "request_id", reqID)
-				h.cancelRequest(reqID)
+				apiLogger().Info("api: all coalesced followers gone, cancelling", "request_id", req.ID)
+				h.cancelRequest(req.ID)
 				return
 			}
 			if !idle.Stop() {
@@ -690,10 +567,14 @@ func (h *Handler) pumpForFollowers(reqID, hash string, ch <-chan types.ChunkMsg)
 				default:
 				}
 			}
-			idle.Reset(activity)
+			if chunk.Requeued {
+				idle.Reset(h.ttftTimeout())
+			} else {
+				idle.Reset(activity)
+			}
 		case <-idle.C:
-			apiLogger().Warn("api: coalesced worker silent, cancelling", "request_id", reqID, "timeout", activity.String())
-			h.cancelRequest(reqID)
+			apiLogger().Warn("api: coalesced worker silent, cancelling", "request_id", req.ID, "timeout", activity.String())
+			h.cancelRequest(req.ID)
 			return
 		}
 	}
@@ -712,6 +593,9 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 		return
 	}
 
+	tracked := &writeTracker{ResponseWriter: w}
+	w = tracked
+
 	ttft := h.ttftTimeout()
 	activity := h.activityTimeout()
 
@@ -726,9 +610,10 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	case "openai-responses":
 		responsesStreamer = translate.NewResponsesStreamer(req.ID, req.Model)
 	}
+	openAIStreamer := translate.NewOpenAIStreamer(req.ID, req.Model)
 	nativeStream := false
 	streamError := func(message string) {
-		h.writeStreamError(w, flusher, req, responsesStreamer, message)
+		h.writeStreamError(w, flusher, req, responsesStreamer, message, http.StatusInternalServerError)
 	}
 
 	// Phase 1 — queue + TTFT timer: covers queue wait, prompt evaluation, and
@@ -777,6 +662,15 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				streamError("response ended unexpectedly")
 				return
 			}
+			if chunk.Requeued {
+				if dedupHash != "" && h.Dedup != nil {
+					h.Dedup.Forward(dedupHash, chunk)
+				}
+				started = false
+				activityTimer.Stop()
+				queueTimer.Reset(ttft)
+				continue
+			}
 			if !started {
 				started = true
 				if !queueTimer.Stop() {
@@ -799,7 +693,13 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, firstTokenAt, true, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
-				streamError(chunk.Error)
+				if !tracked.wrote {
+					// Nothing has gone out yet, so the caller can still get
+					// a real error status, which SDKs know when to retry.
+					workerError(w, chunk)
+					return
+				}
+				h.writeStreamError(w, flusher, req, responsesStreamer, chunk.Error, chunk.ErrorStatus)
 				return
 			}
 			// A worker that served the caller's own body sends the upstream's
@@ -867,7 +767,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 					content.Done = false
 					content.FinishReason = ""
 					content.Usage = nil
-					writeSSE(w, translate.OpenAISSEChunk(req.ID, req.Model, content))
+					writeSSE(w, openAIStreamer.Chunk(content))
 					flusher.Flush()
 				}
 				if chunk.Done {
@@ -879,7 +779,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 					final.Delta = ""
 					final.ReasoningDelta = ""
 					final.ToolCallsDelta = nil
-					writeSSE(w, translate.OpenAISSEChunk(req.ID, req.Model, final))
+					writeSSE(w, openAIStreamer.Chunk(final))
 					flusher.Flush()
 					writeSSE(w, translate.OpenAISSEDone())
 					flusher.Flush()
@@ -910,11 +810,26 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 	}
 }
 
+// batchResponse waits for a non-streaming answer. Three limits apply, since the
+// answer itself only shows up at the end: the TTFT timeout until a worker first
+// reports in, the activity timeout on its silence after that, and the batch
+// timeout on the attempt as a whole. Only silence is retried. An attempt that ran
+// out the batch timeout was working all along, so another would do the same work
+// again and end the same way.
+//
 // onDisconnect carries the same contract as in streamResponse.
 func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, dedupHash string, onDisconnect func() bool) {
 	batch := h.batchTimeout()
-	timeout := time.NewTimer(batch)
-	defer timeout.Stop()
+	activity := h.activityTimeout()
+	// idle runs the TTFT timeout until the first chunk, keep-alives included,
+	// and the activity timeout from then on.
+	idle := time.NewTimer(h.ttftTimeout())
+	defer idle.Stop()
+	started := false
+	// overall starts with the first chunk, so time in the queue is not counted.
+	overall := time.NewTimer(batch)
+	overall.Stop()
+	defer overall.Stop()
 
 	var sb, reasoning strings.Builder
 	var toolCalls translate.ToolCalls
@@ -937,6 +852,20 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				serviceUnavailable(w, "response ended unexpectedly")
 				return
 			}
+			if chunk.Requeued {
+				if dedupHash != "" && h.Dedup != nil {
+					h.Dedup.Forward(dedupHash, chunk)
+				}
+				started = false
+				overall.Stop()
+				idle.Reset(h.ttftTimeout())
+				continue
+			}
+			if !started {
+				started = true
+				overall.Reset(batch)
+			}
+			idle.Reset(activity)
 			if dedupHash != "" && h.Dedup != nil {
 				h.Dedup.Forward(dedupHash, chunk)
 			}
@@ -957,7 +886,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, time.Time{}, false, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
-				workerError(w, chunk.Error)
+				workerError(w, chunk)
 				return
 			}
 			if chunk.Done {
@@ -977,10 +906,21 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				h.writeBatch(w, req, sb.String(), reasoning.String(), finishReason, toolCalls.JSON(), usage, servedModel)
 				return
 			}
-		case <-timeout.C:
+		case <-overall.C:
+			apiLogger().Error("api: batch timeout", "request_id", req.ID, "timeout", batch.String())
+			h.cancelRequest(req.ID)
+			serviceUnavailable(w, "request timed out: the answer took longer than "+batch.String()+"; stream it, or raise timeouts.batch_minutes")
+			return
+		case <-idle.C:
+			if !started {
+				apiLogger().Error("api: batch request never started", "request_id", req.ID, "timeout", h.ttftTimeout().String())
+				h.cancelRequest(req.ID)
+				serviceUnavailable(w, "request timed out waiting for a worker")
+				return
+			}
 			req.Attempts++
 			if req.Attempts < types.MaxAttempts {
-				apiLogger().Warn("api: batch timeout, requeuing",
+				apiLogger().Warn("api: batch worker silent, requeuing",
 					"request_id", req.ID, "attempt", req.Attempts, "max_attempts", types.MaxAttempts)
 				h.cancelRequest(req.ID)
 				// Drain any stale chunks from the cancelled dispatch.
@@ -1007,12 +947,14 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				}
 				h.Queue.Push(*req)
 				h.Scheduler.Wake()
-				timeout.Reset(batch)
+				started = false
+				overall.Stop()
+				idle.Reset(h.ttftTimeout())
 				continue
 			}
-			apiLogger().Error("api: batch timeout", "request_id", req.ID, "timeout", batch.String(), "attempts", req.Attempts)
-			serviceUnavailable(w, "request timed out")
+			apiLogger().Error("api: batch worker silent", "request_id", req.ID, "timeout", activity.String(), "attempts", req.Attempts)
 			h.cancelRequest(req.ID)
+			serviceUnavailable(w, "worker stopped responding")
 			return
 		case <-r.Context().Done():
 			if onDisconnect != nil && onDisconnect() {
@@ -1056,7 +998,24 @@ const (
 	// is neither a plain string nor a recognised parts array, so an unusual
 	// structured shape cannot dominate the estimate.
 	rawFallbackWordCap = 4096
+	// jsonBytesPerWord is how much JSON makes a word-equivalent. Set on the
+	// high side, as everything here, so that the estimate errs towards letting
+	// a request through.
+	jsonBytesPerWord = 8
 )
+
+// textWords estimates the length of s in words. Counting the gaps between them
+// works for prose, but not for scripts that leave no gaps, where each character
+// is most of a token, nor for code and data, which pack more into each run.
+func textWords(s string) int {
+	dense := 0 // characters of scripts written without spaces
+	for _, r := range s {
+		if r >= 0x0E00 && r <= 0x0FFF || r >= 0x1000 && r <= 0x109F || r >= 0x1780 && r <= 0x17FF || r >= 0x2E80 && r <= 0xD7AF || r >= 0xF900 && r <= 0xFAFF || r >= 0x20000 && r <= 0x3FFFF {
+			dense++
+		}
+	}
+	return max(len(strings.Fields(s)), (len(s)-3*dense)/jsonBytesPerWord) + dense*3/8
+}
 
 // analyzeMessages returns an approximate prompt word count and the sorted set of
 // non-text input modalities present across all messages. Plain-string content
@@ -1073,10 +1032,14 @@ func analyzeMessages(req *types.InferenceRequest) (wordCount int, modalities []s
 		seen[m] = true
 		modalities = append(modalities, m)
 	}
+	// Tool definitions and calls are part of the prompt, and for an agent
+	// often most of it.
+	wordCount = len(req.Tools) / jsonBytesPerWord
 	for _, m := range req.Messages {
+		wordCount += len(m.ToolCalls) / jsonBytesPerWord
 		var s string
 		if json.Unmarshal(m.Content, &s) == nil {
-			wordCount += len(strings.Fields(s))
+			wordCount += textWords(s)
 			continue
 		}
 		var parts []struct {
@@ -1085,7 +1048,7 @@ func analyzeMessages(req *types.InferenceRequest) (wordCount int, modalities []s
 		}
 		if json.Unmarshal(m.Content, &parts) == nil {
 			for _, p := range parts {
-				wordCount += len(strings.Fields(p.Text))
+				wordCount += textWords(p.Text)
 				switch mod := types.ModalityForContentType(p.Type); mod {
 				case types.ModalityVision, types.ModalityVideo:
 					wordCount += perImagePromptWords
@@ -1140,8 +1103,7 @@ func anthropicBeta(r *http.Request) []string {
 // AnthropicCountTokens serves POST /v1/messages/count_tokens. The answer is
 // the router's own estimate, the one it checks context limits with, not a
 // tokenizer count: the request names a model, but no worker is asked, so
-// the figure is for sizing a conversation, not for billing. Tool definitions
-// are counted at about four bytes a token.
+// the figure is for sizing a conversation, not for billing.
 func (h *Handler) AnthropicCountTokens() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		withAnthropicErrors(w, func(w http.ResponseWriter) { h.countTokens(w, r) })
@@ -1177,11 +1139,16 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 		if h.Aliases != nil {
 			aliases = h.Aliases.AliasMap()
 		}
-		candidates := h.modelCandidates(req.Model, aliases)
+		model, fl, _, err := h.fleetFor(h.Keys.OwnerFor(key)).target(req.Model, aliases)
+		if err != nil {
+			badRequest(w, err.Error())
+			return
+		}
+		candidates := fl.candidates(model, aliases)
 		if len(candidates) == 0 {
 			// No worker serves it right now. Counting needs none, so
 			// judge the name as asked rather than refuse outright.
-			candidates = []string{req.Model}
+			candidates = []string{model}
 		}
 		if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
 			b, _ := json.Marshal(fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
@@ -1192,7 +1159,7 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	wordCount, _ := analyzeMessages(req)
-	tokens := types.EstimateTokens(wordCount, 0) + len(req.Tools)/4
+	tokens := types.EstimateTokens(wordCount, 0)
 	if req.Native.Required {
 		// Nothing was converted to count words in; fall back to the body's
 		// size at about four bytes a token.
@@ -1217,12 +1184,15 @@ func (h *Handler) ModelList() http.HandlerFunc {
 			unauthorised(w)
 			return
 		}
-		infos := h.Models.ActiveModelInfos()
+		// Only what a client open to this caller serves: a name listed here
+		// is one they can send a request to.
+		fl := h.fleetFor(h.Keys.OwnerFor(key))
+		models := fl.models()
 		var aliasMap map[string][]string
 		if h.Aliases != nil {
 			aliasMap = h.Aliases.AliasMap()
 		}
-		permitted := h.permittedModels(key, r, modelNames(infos))
+		permitted := h.permittedModels(key, r, models)
 
 		type modelEntry struct {
 			ID            string `json:"id"`
@@ -1232,53 +1202,56 @@ func (h *Handler) ModelList() http.HandlerFunc {
 			ContextWindow int    `json:"context_window,omitempty"`
 		}
 
-		// Build context size lookup for alias resolution
-		ctxByModel := make(map[string]int, len(infos))
-		for _, m := range infos {
-			ctxByModel[m.Name] = m.ContextSize
+		// The models the caller can both use and reach, with context sizes for
+		// alias resolution.
+		ctxByModel := make(map[string]int, len(models))
+		for _, m := range models {
+			if permitted == nil || permitted[m] {
+				ctxByModel[m], _ = fl.contextLimit([]string{m})
+			}
 		}
 
-		entries := make([]modelEntry, 0, len(infos))
-		for _, m := range infos {
-			if permitted != nil && !permitted[m.Name] {
+		entries := make([]modelEntry, 0, len(models))
+		for _, m := range models {
+			ctx, ok := ctxByModel[m]
+			if !ok {
 				continue
 			}
 			entries = append(entries, modelEntry{
-				ID:            m.Name,
+				ID:            m,
 				Object:        "model",
 				Created:       0,
 				OwnedBy:       "system",
-				ContextWindow: m.ContextSize,
+				ContextWindow: ctx,
 			})
 		}
 
 		// Add alias entries: context_window = minimum of all reachable targets
-		if aliasMap != nil {
-			for alias, targets := range aliasMap {
-				minCtx := 0
-				usable := permitted == nil
-				for _, t := range targets {
-					if permitted != nil && !permitted[t] {
-						continue
-					}
-					usable = true
-					if ctx := ctxByModel[t]; ctx > 0 {
-						if minCtx == 0 || ctx < minCtx {
-							minCtx = ctx
-						}
-					}
-				}
-				if !usable {
+		for alias, targets := range aliasMap {
+			minCtx := 0
+			usable := false
+			for _, t := range targets {
+				ctx, ok := ctxByModel[t]
+				if !ok {
 					continue
 				}
-				entries = append(entries, modelEntry{
-					ID:            alias,
-					Object:        "model",
-					Created:       0,
-					OwnedBy:       "system",
-					ContextWindow: minCtx,
-				})
+				usable = true
+				if ctx > 0 {
+					if minCtx == 0 || ctx < minCtx {
+						minCtx = ctx
+					}
+				}
 			}
+			if !usable {
+				continue
+			}
+			entries = append(entries, modelEntry{
+				ID:            alias,
+				Object:        "model",
+				Created:       0,
+				OwnedBy:       "system",
+				ContextWindow: minCtx,
+			})
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -1302,8 +1275,7 @@ func (h *Handler) ModelSlots() http.HandlerFunc {
 			unauthorised(w)
 			return
 		}
-		owner := h.Keys.OwnerFor(key)
-		slots := h.Models.AvailableSlotsByModel(owner)
+		slots := h.fleetFor(h.Keys.OwnerFor(key)).slots()
 		names := make([]string, 0, len(slots))
 		for _, s := range slots {
 			names = append(names, s.Model)
@@ -1371,19 +1343,25 @@ func writeSSE(w io.Writer, payload string) {
 //
 // rs is the request's Responses streamer, nil for other formats: a Responses
 // failure event carries the output so far and continues its sequence numbers.
-func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types.InferenceRequest, rs *translate.ResponsesStreamer, message string) {
+// status is what the failure would have been reported with, and picks the
+// error's type.
+func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types.InferenceRequest, rs *translate.ResponsesStreamer, message string, status int) {
 	switch req.SourceFmt {
 	case "anthropic":
-		writeSSE(w, translate.AnthropicErrorEvent(message))
+		writeSSE(w, translate.AnthropicErrorEvent(anthropicErrorType(status), message))
 	case "openai-responses":
 		if rs == nil {
 			rs = translate.NewResponsesStreamer(req.ID, req.Model)
 		}
-		for _, l := range rs.Error(message) {
+		for _, l := range rs.Error(responsesErrorCode(status), message) {
 			writeSSE(w, l)
 		}
 	default:
-		writeSSE(w, translate.OpenAISSEError(message))
+		errType := "server_error"
+		if status != http.StatusInternalServerError {
+			errType = workerErrorType(status)
+		}
+		writeSSE(w, translate.OpenAISSEError(errType, message))
 		writeSSE(w, translate.OpenAISSEDone())
 	}
 	flusher.Flush()
@@ -1473,21 +1451,6 @@ func priorityName(p int) string {
 	}
 }
 
-// modelCandidates lists the concrete models a requested name could run on:
-// every active model for "any", an alias's targets, or the name itself.
-func (h *Handler) modelCandidates(model string, aliases map[string][]string) []string {
-	if model == "any" {
-		if h.Models == nil {
-			return nil
-		}
-		return h.Models.ActiveModels()
-	}
-	if targets, ok := aliases[model]; ok {
-		return append([]string(nil), targets...)
-	}
-	return []string{model}
-}
-
 // modelAttrs describes candidate models for policies that read model
 // attributes. Only what the router knows cheaply is included; an attribute a
 // policy names but the request lacks counts against the caller.
@@ -1524,25 +1487,5 @@ func (h *Handler) permittedModels(key string, r *http.Request, models []string) 
 	return set
 }
 
-func modelNames(infos []types.ModelInfo) []string {
-	out := make([]string, len(infos))
-	for i, m := range infos {
-		out[i] = m.Name
-	}
-	return out
-}
-
-// policyIP is the caller's address as access policies see it: the socket's
-// peer, or the first X-Forwarded-For hop only when TrustProxy is set.
-func (h *Handler) policyIP(r *http.Request) string {
-	if h.TrustProxy {
-		if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-			return strings.TrimSpace(strings.Split(fwd, ",")[0])
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
+// policyIP is the caller's address as access policies see it.
+func (h *Handler) policyIP(r *http.Request) string { return clientip.From(r, h.ProxyHops) }

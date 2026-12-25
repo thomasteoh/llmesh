@@ -1,32 +1,42 @@
 {{define "content"}}
 <div class="page-head">
-  <div class="page-title">Settings</div>
-  <div class="page-sub">Account, users, and router options</div>
+  <h1 class="page-title">Settings</h1>
 </div>
-<div class="tab-container">
-  <div class="tab-bar underline">
-    <button class="tab-btn active" data-tab-target="tab-password" data-tab-hash>Account</button>
-    {{if .Can.settings_manage}}<button class="tab-btn" data-tab-target="tab-general" data-tab-hash>General</button>
-    <button class="tab-btn" data-tab-target="tab-signin" data-tab-hash>Sign-in</button>{{end}}
-    {{if .Can.user_view}}<button class="tab-btn" data-tab-target="tab-users" data-tab-hash>Users</button>
-    <button class="tab-btn" data-tab-target="tab-roles" data-tab-hash>Roles</button>{{end}}
-    {{if .Can.policy_view}}<button class="tab-btn" data-tab-target="tab-models" data-tab-hash>Model access</button>
-    <button class="tab-btn" data-tab-target="tab-policies" data-tab-hash>Policies</button>{{end}}
-    {{if .Can.settings_manage}}<button class="tab-btn" data-tab-target="tab-optimization" data-tab-hash>Optimization</button>{{end}}
-    {{if .Can.pricing_manage}}<button class="tab-btn" data-tab-target="tab-pricing" data-tab-hash>Pricing</button>{{end}}
-    {{if .Can.settings_view}}<button class="tab-btn" data-tab-target="tab-logs" data-tab-hash data-tab-onactivate="logs">Logs</button>{{end}}
-  </div>
+{{/* The panels are tabs to the script and plain anchored sections without it.
+     The list is grouped by whose business each panel is, so ten of them can be
+     scanned; on a phone the script turns it into a select. */}}
+<div class="tab-container settings-layout">
+  <nav class="settings-nav" id="settings-nav" aria-label="Settings">
+    <h2>You</h2>
+    <a class="tab-btn active" href="#tab-password" data-tab-target="tab-password" data-tab-hash aria-current="page">Account</a>
+    {{if or .Can.user_view .Can.policy_view}}
+    <h2>People and access</h2>
+    {{if .Can.user_view}}<a class="tab-btn" href="#tab-users" data-tab-target="tab-users" data-tab-hash>Users</a>
+    <a class="tab-btn" href="#tab-roles" data-tab-target="tab-roles" data-tab-hash>Roles</a>{{end}}
+    {{if .Can.policy_view}}<a class="tab-btn" href="#tab-models" data-tab-target="tab-models" data-tab-hash>Model access</a>
+    <a class="tab-btn" href="#tab-policies" data-tab-target="tab-policies" data-tab-hash>Policies</a>{{end}}
+    {{end}}
+    {{if or .Can.settings_manage .Can.pricing_manage .Can.settings_view}}
+    <h2>Router</h2>
+    {{if .Can.settings_manage}}<a class="tab-btn" href="#tab-general" data-tab-target="tab-general" data-tab-hash>General</a>
+    <a class="tab-btn" href="#tab-signin" data-tab-target="tab-signin" data-tab-hash>Sign-in</a>
+    <a class="tab-btn" href="#tab-optimization" data-tab-target="tab-optimization" data-tab-hash>Optimization</a>{{end}}
+    {{if .Can.pricing_manage}}<a class="tab-btn" href="#tab-pricing" data-tab-target="tab-pricing" data-tab-hash>Pricing</a>{{end}}
+    {{if .Can.settings_view}}<a class="tab-btn" href="#tab-logs" data-tab-target="tab-logs" data-tab-hash data-tab-onactivate="logs">Logs</a>{{end}}
+    {{end}}
+  </nav>
+  <div class="settings-panels">
 
   {{/* ── Password tab ── */}}
   <div id="tab-password" class="tab-panel active">
     <div class="settings-narrow">
-      <div class="card">
-        <div class="card-title">Change password</div>
+      <div class="panel">
+        <h2 class="section-title">Change password</h2>
         <form method="POST" action="/portal/settings/password#tab-password">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <div class="form-group mb-3"><label>Current password</label><input name="current" type="password"></div>
-          <div class="form-group mb-3"><label>New password</label><input name="new" type="password"></div>
-          <div class="form-group mb-4"><label>Confirm new password</label><input name="confirm" type="password"></div>
+          <div class="form-group mb-3"><label for="f-current">Current password</label><input id="f-current" name="current" type="password"></div>
+          <div class="form-group mb-3"><label for="f-new">New password</label><input id="f-new" name="new" type="password"></div>
+          <div class="form-group mb-4"><label for="f-confirm">Confirm new password</label><input id="f-confirm" name="confirm" type="password"></div>
           <button type="submit" class="btn">Update password</button>
         </form>
       </div>
@@ -34,71 +44,71 @@
       {{/* Sign-in methods appear only for the methods an admin has switched on,
            so a user on a password-only router sees the password card alone. */}}
       {{if or .Auth.AnyProviderConfigured .Auth.SMTPConfigured}}
-      <div class="card mt-3">
-        <div class="card-title">Sign-in methods</div>
-        <p class="table-hint mb-3">Link an identity to this account to sign in without typing a password. Your password keeps working either way.</p>
+      <div class="panel">
+        <h2 class="section-title">Sign-in methods</h2>
+        <p class="hint mb-3">Link an identity to this account to sign in without typing a password. Your password keeps working either way.</p>
 
         {{if .Auth.SMTPConfigured}}
-        <div class="form-group mb-2"><label>Email address</label></div>
-        <form method="POST" action="/portal/settings/email#tab-password">
+                <form method="POST" action="/portal/settings/email#tab-password">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="form-row mb-2">
             <div class="form-group">
-              <input name="email" type="email" autocomplete="email" value="{{.Auth.Email}}" placeholder="you@example.com">
+              <label for="f-email">Email address</label>
+              <input id="f-email" name="email" type="email" autocomplete="email" value="{{.Auth.Email}}" placeholder="you@example.com">
             </div>
             <button type="submit" class="btn">Save</button>
           </div>
         </form>
         {{if .Auth.Email}}
           {{if .Auth.EmailVerified}}
-          <p class="table-hint mb-4">{{template "status-badge" dict "Class" "connected" "Label" "✓ verified"}} You can request a sign-in link at the login page. Clear the field and save to remove it.</p>
+          <p class="hint mb-4">{{template "status-badge" dict "Class" "connected" "Label" "✓ verified"}} You can request a sign-in link at the login page. Clear the field and save to remove it.</p>
           {{else}}
           <div class="identity-row mb-4">
-            <p class="table-hint">{{template "status-badge" dict "Class" "offline" "Label" "unverified"}} Follow the link sent to this address to finish. Until then it cannot be used to sign in.</p>
+            <p class="hint">{{template "status-badge" dict "Class" "offline" "Label" "unverified"}} Follow the link sent to this address to finish. Until then it cannot be used to sign in.</p>
             {{template "action-button" dict "Action" "/portal/settings/email/resend#tab-password" "CSRF" $.CSRFToken "Class" "btn-secondary btn-xs" "Label" "Resend link"}}
           </div>
           {{end}}
         {{else}}
-        <p class="table-hint mb-4">No address set. Add one to sign in with an emailed link.</p>
+        <p class="hint mb-4">No address set. Add one to sign in with an emailed link.</p>
         {{end}}
         {{end}}
 
         {{range .Auth.Providers}}{{if .Configured}}
-        <div class="form-group mb-2"><label>{{.Name}}</label></div>
+        <h3 class="sub-title">{{.Name}}</h3>
         {{if .Linked}}
         <div class="identity-row mb-3">
-          <p class="table-hint">{{template "status-badge" dict "Class" "connected" "Label" "✓ linked"}} Linked to <strong>{{.Label}}</strong> on {{.Name}}.</p>
+          <p class="hint">{{template "status-badge" dict "Class" "connected" "Label" "✓ linked"}} Linked to <strong>{{.Label}}</strong> on {{.Name}}.</p>
           {{template "action-button" dict "Action" (printf "/portal/settings/%s/unlink" .Key) "CSRF" $.CSRFToken "Confirm" (printf "Unlink this %s account? You will no longer be able to sign in with it." .Name) "Class" "btn-danger btn-xs" "Label" "Unlink"}}
         </div>
         {{else}}
         <div class="identity-row mb-3">
-          <p class="table-hint">Not linked. Linking sends you to {{.Name}} to authorize this router, then returns you here.</p>
+          <p class="hint">Not linked. Linking sends you to {{.Name}} to authorize this router, then returns you here.</p>
           {{template "action-button" dict "Action" (printf "/portal/settings/%s/link" .Key) "CSRF" $.CSRFToken "Class" "btn-secondary btn-xs" "Label" (printf "Link %s account" .Name)}}
         </div>
         {{end}}
         {{end}}{{end}}
       </div>
       {{end}}
-      <div class="card mt-3">
-        <div class="card-title">Sessions</div>
-        <p class="table-hint mb-3">Where you are signed in. Changing your password signs out everywhere but here.{{if .MyTeams}} You belong to: {{range $i, $t := .MyTeams}}{{if $i}}, {{end}}<a href="/portal/teams">{{$t}}</a>{{end}}.{{end}}</p>
+      <div class="panel">
+        <h2 class="section-title">Sessions</h2>
+        <p class="hint mb-3">Where you are signed in. Changing your password signs out everywhere but here.{{if .MyTeams}} You belong to: {{range $i, $t := .MyTeams}}{{if $i}}, {{end}}<a href="/portal/teams">{{$t}}</a>{{end}}.{{end}}</p>
         <div class="table-scroll">
           <table class="data-table">
             <thead><tr><th>Device</th><th>Address</th><th>Signed in</th><th>Last active</th><th></th></tr></thead>
             <tbody>
               {{range .MySessions}}
               <tr>
-                <td class="text-xs">{{if .UserAgent}}{{.UserAgent}}{{else}}<span class="muted">unknown</span>{{end}}</td>
-                <td class="text-mono text-xs">{{.IP}}</td>
-                <td class="muted">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
-                <td class="muted">{{.LastSeenAt.Format "2006-01-02 15:04"}}</td>
-                <td class="cell-actions">{{if eq .IDHash $.CurrentSession}}<span class="badge muted-badge">this session</span>{{else}}{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "session" .IDHash) "Class" "btn-secondary btn-xs" "Label" "Sign out"}}{{end}}</td>
+                <td data-label="Device" class="cell-name"{{if .UserAgent}} title="{{.UserAgent}}"{{end}}>{{if .UserAgent}}{{.Device}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+                <td data-label="Address" class="text-mono">{{.IP}}</td>
+                <td data-label="Signed in" class="muted num">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+                <td data-label="Last active" class="muted num">{{.LastSeenAt.Format "2006-01-02 15:04"}}</td>
+                <td class="cell-actions">{{if eq .IDHash $.CurrentSession}}<span class="muted">this session</span>{{else}}{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "session" .IDHash) "Class" "btn-secondary btn-xs" "Label" "Sign out" "Done" "Session signed out."}}{{end}}</td>
               </tr>
               {{end}}
             </tbody>
           </table>
         </div>
-        {{if gt (len .MySessions) 1}}<div class="mt-2">{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "all_others" "1") "Confirm" "Sign out every other session?" "Class" "btn-secondary" "Label" "Sign out everywhere else"}}</div>{{end}}
+        {{if gt (len .MySessions) 1}}<div class="mt-2">{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "all_others" "1") "Confirm" "Sign out every other session?" "Class" "btn-secondary" "Label" "Sign out everywhere else" "Done" "Signed out everywhere else."}}</div>{{end}}
       </div>
     </div>
   </div>
@@ -107,16 +117,16 @@
   {{/* ── General tab ── */}}
   <div id="tab-general" class="tab-panel">
     <div class="settings-narrow">
-      <div class="card">
-        <div class="card-title">Public address</div>
-        <p class="table-hint mb-3">The hostname clients use to reach this router. It appears in the setup instructions and API endpoint URLs, and is written into downloadable client configs. Leave it blank to detect it automatically from the address you use to reach this portal; set it explicitly when the portal is reached over a different hostname than clients use (for example behind a reverse proxy).</p>
+      <div class="panel">
+        <h2 class="section-title">Public address</h2>
+        <p class="hint mb-3">The hostname clients use to reach this router. It appears in the setup instructions and API endpoint URLs, and is written into downloadable client configs. Leave it blank to detect it automatically from the address you use to reach this portal; set it explicitly when the portal is reached over a different hostname than clients use (for example behind a reverse proxy).</p>
         <form method="POST" action="/portal/settings/host#tab-general">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="form-group mb-3">
-            <label>Host <span class="muted">(hostname or host:port, no scheme)</span></label>
-            <input name="host" value="{{.PortalHost}}" placeholder="{{.Host}}">
+            <label for="f-host">Host <span class="muted">(hostname or host:port, no scheme)</span></label>
+            <input id="f-host" name="host" value="{{.PortalHost}}" placeholder="{{.Host}}">
           </div>
-          <p class="table-hint mb-3">Currently in effect: <code>{{.Host}}</code>{{if eq .PortalHost ""}} <span class="muted">(auto-detected)</span>{{end}}</p>
+          <p class="hint mb-3">Currently in effect: <code>{{.Host}}</code>{{if eq .PortalHost ""}} <span class="muted">(auto-detected)</span>{{end}}</p>
           <button type="submit" class="btn">Save public address</button>
         </form>
       </div>
@@ -128,91 +138,92 @@
   {{/* ── Sign-in tab ── */}}
   <div id="tab-signin" class="tab-panel">
     <div class="settings-narrow">
-      {{range $i, $p := .Auth.Providers}}
-      <div class="card{{if $i}} mt-3{{end}}">
+      <p class="hint mb-3">Ways to sign in besides a password. Each one that is on appears on the login page.</p>
+      {{range $p := .Auth.Providers}}
+      <details class="disclosure panel" id="signin-{{$p.Key}}">
+        <summary>{{template "provider-icon" $p.Key}} {{if $p.OIDC}}OpenID Connect{{if $p.OIDCIssuer}} <span class="muted">{{$p.Name}}</span>{{end}}{{else}}{{$p.Name}}{{end}} {{if $p.Configured}}<span class="badge active">on</span>{{else if $p.Enabled}}<span class="badge badge-warning">incomplete</span>{{else}}<span class="badge muted-badge">off</span>{{end}}</summary>
         {{if $p.OIDC}}
-        <div class="card-title">OpenID Connect sign-in</div>
-        <p class="table-hint mb-3">Connect an OpenID Connect provider such as Zitadel, Keycloak, Authentik, or Entra ID. Register a web application there using the authorization code flow, then enter its issuer and credentials here. Once this is on, the login page offers &ldquo;Continue with {{$p.Name}}&rdquo; and each user links their own account under Settings &rarr; Account. An account at the provider that is not linked to a user here cannot sign in, and no account is created for it.</p>
+        <p class="hint mb-3">Works with providers such as Zitadel, Keycloak, Authentik and Entra ID. Register a web application there using the authorization code flow, then enter its issuer and credentials here. Each user links their own account under Settings, Account. An account at the provider that is not linked to a user here cannot sign in, unless you turn on account creation below.</p>
         {{else}}
-        <div class="card-title">{{template "provider-icon" $p.Key}} {{$p.Name}} sign-in</div>
-        <p class="table-hint mb-3">Register an OAuth app with {{$p.Name}}, then enter its credentials here. Once this is on, the login page offers &ldquo;Continue with {{$p.Name}}&rdquo; and each user links their own {{$p.Name}} account under Settings &rarr; Account. A {{$p.Name}} account that is not linked to a user here cannot sign in, and no account is created for it.</p>
+        <p class="hint mb-3">Register an OAuth app with {{$p.Name}}, then enter its credentials here. Each user links their own {{$p.Name}} account under Settings, Account. A {{$p.Name}} account that is not linked to a user here cannot sign in.</p>
         {{end}}
-        {{if $p.ConsoleHint}}<p class="table-hint mb-2">Create the app at <code>{{$p.ConsoleHint}}</code>.</p>{{end}}
-        <p class="table-hint mb-2">Set its authorized redirect URI to:</p>
+        {{if $p.ConsoleHint}}<p class="hint mb-2">Create the app at <code>{{$p.ConsoleHint}}</code>.</p>{{end}}
+        <p class="hint mb-2">Set its authorized redirect URI to:</p>
         <div class="mb-3">{{template "endpoint-display" dict "URL" $p.CallbackURL}}</div>
         <form method="POST" action="/portal/settings/auth/{{$p.Key}}">
           <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
           {{if $p.OIDC}}
           <div class="form-group mb-3">
-            <label>Issuer URL</label>
-            <input name="issuer" value="{{$p.OIDCIssuer}}" placeholder="https://your-instance.zitadel.cloud" autocomplete="off">
+            <label for="{{$p.Key}}-issuer">Issuer URL</label>
+            <input id="{{$p.Key}}-issuer" name="issuer" value="{{$p.OIDCIssuer}}" placeholder="https://your-instance.zitadel.cloud" autocomplete="off">
             <p class="field-desc">The provider's endpoints are read from <code>&lt;issuer&gt;/.well-known/openid-configuration</code> when you save.{{if $p.OIDCIssuer}} {{if $p.OIDCDiscovered}}Endpoints found.{{else}}<strong>Endpoints not found; save again to retry.</strong>{{end}}{{end}} Changing the issuer detaches every account linked to the previous one.</p>
           </div>
           <div class="form-group mb-3">
-            <label>Display name</label>
-            <input name="name" value="{{$p.OIDCName}}" placeholder="Single sign-on" autocomplete="off">
+            <label for="{{$p.Key}}-name">Display name</label>
+            <input id="{{$p.Key}}-name" name="name" value="{{$p.OIDCName}}" placeholder="Single sign-on" autocomplete="off">
             <p class="field-desc">Shown on the login button, e.g. &ldquo;Continue with Zitadel&rdquo;.</p>
           </div>
           {{end}}
           <div class="form-group mb-3">
-            <label>Client ID</label>
-            <input name="client_id" value="{{$p.ClientID}}" autocomplete="off">
+            <label for="{{$p.Key}}-client_id">Client ID</label>
+            <input id="{{$p.Key}}-client_id" name="client_id" value="{{$p.ClientID}}" autocomplete="off">
           </div>
           <div class="form-group mb-3">
-            <label>Client secret</label>
-            <input name="client_secret" type="password" autocomplete="new-password" placeholder="{{if $p.HasSecret}}•••••••• (stored — leave blank to keep){{else}}not set{{end}}">
+            <label for="{{$p.Key}}-client_secret">Client secret</label>
+            <input id="{{$p.Key}}-client_secret" name="client_secret" type="password" autocomplete="new-password" placeholder="{{if $p.HasSecret}}•••••••• (stored — leave blank to keep){{else}}not set{{end}}">
             <p class="field-desc">Stored secrets are never shown again. Leave blank to keep the current one.</p>
           </div>
           {{if $p.OIDC}}
           <div class="form-group mb-3">
-            <label>Token authentication method</label>
-            <select name="auth_method">
+            <label for="{{$p.Key}}-auth_method">Token authentication method</label>
+            <select id="{{$p.Key}}-auth_method" name="auth_method">
               <option value="client_secret_basic" {{if eq $p.OIDCAuthMethod "client_secret_basic"}}selected{{end}}>client_secret_basic (Zitadel &ldquo;Basic&rdquo;)</option>
               <option value="client_secret_post" {{if eq $p.OIDCAuthMethod "client_secret_post"}}selected{{end}}>client_secret_post (Zitadel &ldquo;Post&rdquo;)</option>
             </select>
             <p class="field-desc">Must match the method set on the application at the provider. PKCE is always sent as well.</p>
           </div>
           <div class="form-group mb-3">
-            <label>Additional scopes <span class="muted">(optional)</span></label>
-            <input name="extra_scopes" value="{{$p.OIDCScopes}}" placeholder="urn:zitadel:iam:org:projects:roles" autocomplete="off">
+            <label for="{{$p.Key}}-extra_scopes">Additional scopes <span class="muted">(optional)</span></label>
+            <input id="{{$p.Key}}-extra_scopes" name="extra_scopes" value="{{$p.OIDCScopes}}" placeholder="urn:zitadel:iam:org:projects:roles" autocomplete="off">
             <p class="field-desc">Requested alongside <code>openid email profile</code>, for providers that only release roles when asked.</p>
           </div>
           <div class="form-group mb-3">
-            <label>Roles claim <span class="muted">(optional — turns on access control)</span></label>
-            <input name="roles_claim" value="{{$p.OIDCRolesClaim}}" placeholder="urn:zitadel:iam:org:project:roles" autocomplete="off">
+            <label for="{{$p.Key}}-roles_claim">Roles claim <span class="muted">(optional — turns on access control)</span></label>
+            <input id="{{$p.Key}}-roles_claim" name="roles_claim" value="{{$p.OIDCRolesClaim}}" placeholder="urn:zitadel:iam:org:project:roles" autocomplete="off">
             <p class="field-desc">The userinfo claim holding the user's roles: a list, a string, or an object keyed by role. A dotted name reaches into nested objects (<code>realm_access.roles</code>). When set, a sign-in holding none of the mapped roles below is refused.</p>
           </div>
           <div class="form-group mb-3">
-            <label>Role mapping <span class="muted">(one <code>provider-role=llmesh-role</code> per line)</span></label>
-            <textarea name="role_map" rows="3" class="code-input" placeholder="llmesh-user=member&#10;llmesh-admin=admin&#10;llmesh-operator=operator" spellcheck="false">{{$p.OIDCRoleMap}}</textarea>
+            <label for="{{$p.Key}}-role_map">Role mapping <span class="muted">(one <code>provider-role=llmesh-role</code> per line)</span></label>
+            <textarea id="{{$p.Key}}-role_map" name="role_map" rows="3" class="code-input" placeholder="llmesh-user=member&#10;llmesh-admin=admin&#10;llmesh-operator=operator" spellcheck="false">{{$p.OIDCRoleMap}}</textarea>
             <p class="field-desc">Each mapped role grants access. Accounts created by sign-in hold exactly the roles the provider grants on every sign-in.</p>
           </div>
           <div class="form-row mb-3">
-            <div class="form-group"><label>Groups claim <span class="muted">(optional)</span></label><input name="groups_claim" value="{{$p.OIDCGroups}}" placeholder="groups" autocomplete="off"></div>
-            <div class="form-group flex-2"><label>Team mapping <span class="muted">(<code>group=team-id</code> per line)</span></label>
-              <textarea name="team_map" rows="2" class="code-input" placeholder="research-staff=research" spellcheck="false">{{$p.OIDCTeamMap}}</textarea></div>
+            <div class="form-group"><label for="{{$p.Key}}-groups_claim">Groups claim <span class="muted">(optional)</span></label><input id="{{$p.Key}}-groups_claim" name="groups_claim" value="{{$p.OIDCGroups}}" placeholder="groups" autocomplete="off"></div>
+            <div class="form-group flex-2"><label for="{{$p.Key}}-team_map">Team mapping <span class="muted">(<code>group=team-id</code> per line)</span></label>
+              <textarea id="{{$p.Key}}-team_map" name="team_map" rows="2" class="code-input" placeholder="research-staff=research" spellcheck="false">{{$p.OIDCTeamMap}}</textarea></div>
           </div>
           <div class="form-group mb-3">
-            <label>Attribute mapping <span class="muted">(<code>claim=attribute</code> per line; policies read <code>subject.attrs.&lt;attribute&gt;</code>)</span></label>
-            <textarea name="attr_map" rows="2" class="code-input" placeholder="department=department" spellcheck="false">{{$p.OIDCAttrMap}}</textarea>
+            <label for="{{$p.Key}}-attr_map">Attribute mapping <span class="muted">(<code>claim=attribute</code> per line; policies read <code>subject.attrs.&lt;attribute&gt;</code>)</span></label>
+            <textarea id="{{$p.Key}}-attr_map" name="attr_map" rows="2" class="code-input" placeholder="department=department" spellcheck="false">{{$p.OIDCAttrMap}}</textarea>
           </div>
           <div class="form-group mb-3">
-            <label>Revalidate every <input type="number" min="0" name="revalidate_minutes" value="{{$p.OIDCRevalidate}}" style="width:70px"> minutes <span class="muted">(0 = off)</span></label>
-            <p class="field-desc">Re-checks accounts created by sign-in with the provider using a refresh token (<code>offline_access</code> is requested automatically). An account the provider has deactivated, or that has lost every mapped role, is disabled — ending its sessions and stopping its keys and clients — and comes back when the provider vouches for it at its next sign-in. A provider that cannot be reached disables no one.</p>
+            <label for="{{$p.Key}}-revalidate_minutes">Re-check accounts every (minutes)</label>
+            <input id="{{$p.Key}}-revalidate_minutes" type="number" min="0" name="revalidate_minutes" value="{{$p.OIDCRevalidate}}" class="input-num">
+            <p class="field-desc">0 turns this off. Checks accounts created by sign-in with the provider using a refresh token (<code>offline_access</code> is requested automatically). An account the provider has deactivated, or that has lost every mapped role, is disabled — ending its sessions and stopping its keys and clients — and comes back when the provider vouches for it at its next sign-in. A provider that cannot be reached disables no one.</p>
           </div>
           <div class="form-group mb-3">
-            <label><input type="checkbox" name="provision" {{if $p.OIDCProvision}}checked{{end}}> Create an account on first sign-in</label>
+            <label class="check"><input type="checkbox" name="provision" {{if $p.OIDCProvision}}checked{{end}}> Create an account on first sign-in</label>
             <p class="field-desc">Requires a roles claim. Accounts created this way are managed by {{$p.Name}}: their role follows it on every sign-in, and they can sign in no other way. Accounts made here and linked keep the role set here. Resetting a managed account's password hands it back to this router.</p>
           </div>
           <div class="form-group mb-3">
-            <label>Machine accounts allowed to sign in with a token <span class="muted">(one subject per line; empty = none)</span></label>
-            <textarea name="machine_subjects" rows="2" class="code-input" placeholder="312345678901234567" spellcheck="false">{{$p.OIDCMachineSubjects}}</textarea>
+            <label for="{{$p.Key}}-machine_subjects">Machine accounts allowed to sign in with a token <span class="muted">(one subject per line; empty = none)</span></label>
+            <textarea id="{{$p.Key}}-machine_subjects" name="machine_subjects" rows="2" class="code-input" placeholder="312345678901234567" spellcheck="false">{{$p.OIDCMachineSubjects}}</textarea>
             <p class="field-desc">Lets a service account at the provider get a portal session by posting its access token to <code>/portal/api/token-login</code>. Only the subjects listed here may. They are stored with the issuer in front.</p>
             {{if $p.OIDCUnscoped}}<p class="field-desc"><strong>Review these accounts:</strong> {{range $j, $n := $p.OIDCUnscoped}}{{if $j}}, {{end}}<code>{{$n}}</code>{{end}}. An earlier release created them through token sign-in, as admins. They can no longer sign in unless their subject is listed above, but API keys and client tokens they made still work. Disable any you do not recognise under Users.</p>{{end}}
           </div>
           <div class="form-group mb-3">
-            <label>Role for machine accounts</label>
-            <select name="machine_role">
+            <label for="{{$p.Key}}-machine_role">Role for machine accounts</label>
+            <select id="{{$p.Key}}-machine_role" name="machine_role">
               <option value="">None; use the roles claim only</option>
               {{range $.Roles}}{{if not .TeamRole}}{{if or (ne .ID "owner") $.Can.owner_manage}}<option value="{{.ID}}" {{if eq .ID $p.OIDCMachineRole}}selected{{end}}>{{.Name}}</option>{{end}}{{end}}{{end}}
             </select>
@@ -220,7 +231,7 @@
           </div>
           {{end}}
           <div class="form-group mb-4">
-            <label><input type="checkbox" name="enabled" {{if $p.Enabled}}checked{{end}}> Offer {{$p.Name}} sign-in on the login page</label>
+            <label class="check"><input type="checkbox" name="enabled" {{if $p.Enabled}}checked{{end}}> Offer {{$p.Name}} sign-in on the login page</label>
             {{if $p.Scope}}<p class="field-desc">Requests the <code>{{$p.Scope}}</code> scope — enough to read an account id and a name to display, nothing else.</p>{{end}}
           </div>
           <div class="flex gap-2">
@@ -238,27 +249,27 @@
           <input type="hidden" name="clear_secret" value="1">
         </form>
         {{end}}
-      </div>
+      </details>
       {{end}}
 
-      <div class="card mt-3">
-        <div class="card-title">Email sign-in</div>
-        <p class="table-hint mb-3">Configure an SMTP relay to let users sign in with a link emailed to them. Without one, the login page does not offer it and users cannot verify an address. A link is only ever sent to an address a user has verified on their own account.</p>
+      <details class="disclosure panel" id="signin-smtp">
+        <summary>Email link {{if .Auth.SMTPConfigured}}<span class="badge active">on</span>{{else if .Auth.SMTPEnabled}}<span class="badge badge-warning">incomplete</span>{{else}}<span class="badge muted-badge">off</span>{{end}}</summary>
+        <p class="hint mb-3">Configure an SMTP relay to let users sign in with a link emailed to them. Without one, the login page does not offer it and users cannot verify an address. A link is only ever sent to an address a user has verified on their own account.</p>
         <form method="POST" action="/portal/settings/auth/smtp#tab-signin">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="form-row mb-3">
             <div class="form-group">
-              <label>Host</label>
-              <input name="host" value="{{.Auth.SMTPHost}}" placeholder="smtp.example.com">
+              <label for="f-host-2">Host</label>
+              <input id="f-host-2" name="host" value="{{.Auth.SMTPHost}}" placeholder="smtp.example.com">
             </div>
             <div class="form-group">
-              <label>Port</label>
-              <input name="port" value="{{if .Auth.SMTPPort}}{{.Auth.SMTPPort}}{{end}}" placeholder="587" inputmode="numeric">
+              <label for="f-port">Port</label>
+              <input id="f-port" name="port" value="{{if .Auth.SMTPPort}}{{.Auth.SMTPPort}}{{end}}" placeholder="587" inputmode="numeric">
             </div>
           </div>
           <div class="form-group mb-3">
-            <label>Transport security</label>
-            <select name="security">
+            <label for="f-security">Transport security</label>
+            <select id="f-security" name="security">
               <option value="starttls" {{if eq .Auth.SMTPSecurity "starttls"}}selected{{end}}>STARTTLS (submission, usually port 587)</option>
               <option value="tls" {{if eq .Auth.SMTPSecurity "tls"}}selected{{end}}>Implicit TLS (usually port 465)</option>
               <option value="none" {{if eq .Auth.SMTPSecurity "none"}}selected{{end}}>None (unencrypted)</option>
@@ -266,20 +277,20 @@
             <p class="field-desc">Leave the port blank to use the default for the selected transport.</p>
           </div>
           <div class="form-group mb-3">
-            <label>From address</label>
-            <input name="from" type="email" value="{{.Auth.SMTPFrom}}" placeholder="llmesh@example.com">
+            <label for="f-from">From address</label>
+            <input id="f-from" name="from" type="email" value="{{.Auth.SMTPFrom}}" placeholder="llmesh@example.com">
           </div>
           <div class="form-group mb-3">
-            <label>Username <span class="muted">(blank for a relay that needs no authentication)</span></label>
-            <input name="username" value="{{.Auth.SMTPUsername}}" autocomplete="off">
+            <label for="f-username">Username <span class="muted">(blank for a relay that needs no authentication)</span></label>
+            <input id="f-username" name="username" value="{{.Auth.SMTPUsername}}" autocomplete="off">
           </div>
           <div class="form-group mb-3">
-            <label>Password</label>
-            <input name="password" type="password" autocomplete="new-password" placeholder="{{if .Auth.SMTPHasPassword}}•••••••• (stored — leave blank to keep){{else}}not set{{end}}">
+            <label for="f-password">Password</label>
+            <input id="f-password" name="password" type="password" autocomplete="new-password" placeholder="{{if .Auth.SMTPHasPassword}}•••••••• (stored — leave blank to keep){{else}}not set{{end}}">
             <p class="field-desc">Leave blank to keep the current one.</p>
           </div>
           <div class="form-group mb-4">
-            <label><input type="checkbox" name="enabled" {{if .Auth.SMTPEnabled}}checked{{end}}> Offer email sign-in on the login page</label>
+            <label class="check"><input type="checkbox" name="enabled" {{if .Auth.SMTPEnabled}}checked{{end}}> Offer email sign-in on the login page</label>
           </div>
           <div class="flex gap-2">
             <button type="submit" class="btn">Save SMTP settings</button>
@@ -297,20 +308,21 @@
 
         {{if .Auth.SMTPHost}}
         <div class="mt-4">
-          <div class="card-title">Send a test message</div>
-          <p class="table-hint mb-3">Uses the saved settings above, so save first. Delivery failures are reported here in the relay&rsquo;s own words.</p>
+          <h3 class="sub-title">Send a test message</h3>
+          <p class="hint mb-3">Uses the saved settings above, so save first. Delivery failures are reported here in the relay&rsquo;s own words.</p>
           <form method="POST" action="/portal/settings/auth/smtp/test#tab-signin">
             <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
             <div class="form-row">
               <div class="form-group">
-                <input name="to" type="email" value="{{.Auth.Email}}" placeholder="you@example.com">
+                <label for="f-to">Send to</label>
+                <input id="f-to" name="to" type="email" value="{{.Auth.Email}}" placeholder="you@example.com">
               </div>
               <button type="submit" class="btn-secondary">Send test</button>
             </div>
           </form>
         </div>
         {{end}}
-      </div>
+      </details>
     </div>
   </div>
 
@@ -318,69 +330,69 @@
   {{if .Can.user_view}}
   {{/* ── Users tab ── */}}
   <div id="tab-users" class="tab-panel">
-    <div class="mt-2">
+    <div>
       <div class="section-header">
-        <div class="section-title">Users</div>
-        {{if .Can.user_manage}}
-        <form method="POST" action="/portal/settings/users#tab-users" class="inline-form">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <input name="username" placeholder="username" class="inline-input">
-          <input name="password" type="password" placeholder="password" class="inline-input">
-          <button type="submit" class="btn">Add user</button>
-        </form>
-        {{end}}
+        <h2 class="section-title">Users</h2>
       </div>
+      {{if .Can.user_manage}}
+      <form method="POST" action="/portal/settings/users#tab-users" class="form-row mb-3">
+        <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+        <div class="form-group"><label for="f-username-2">Username</label><input id="f-username-2" name="username" autocomplete="off"></div>
+        <div class="form-group"><label for="f-password-2">Password</label><input id="f-password-2" name="password" type="password" autocomplete="new-password"></div>
+        <button type="submit" class="btn-secondary">Add user</button>
+      </form>
+      {{end}}
       <div class="table-scroll">
         <table class="data-table">
           <thead><tr><th>Username</th><th>Roles</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {{range $u := .Users}}
             <tr{{if $u.Disabled}} class="row-dim"{{end}}>
-              <td>{{$u.Username}}{{if $u.IsSelf}} <span class="muted">(you)</span>{{end}}{{if $u.ManagedBy}} <span class="badge muted-badge" title="Created by single sign-on; role follows the identity provider">SSO</span>{{end}}
+              <td data-label="Username" class="cell-name">{{$u.Username}}{{if $u.IsSelf}} <span class="muted">(you)</span>{{end}}{{if $u.ManagedBy}} <span class="tag" title="Created by single sign-on; role follows the identity provider">SSO</span>{{end}}
                 {{if or $u.Attrs $.Can.user_manage}}
-                <details class="user-attrs"><summary class="muted text-xs">attributes{{if $u.Attrs}} ✓{{end}}</summary>
+                <details class="user-attrs" id="attrs-{{$u.Username}}"><summary>Attributes{{if $u.Attrs}} <span class="tag">set</span>{{end}}</summary>
                   <form method="POST" action="/portal/settings/users/attrs#tab-users">
                     <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
                     <input type="hidden" name="username" value="{{$u.Username}}">
-                    <textarea name="attrs" rows="3" class="code-input" placeholder="department=finance" spellcheck="false"{{if not $.Can.user_manage}} readonly{{end}}>{{$u.Attrs}}</textarea>
+                    <textarea name="attrs" aria-label="Attributes of {{$u.Username}}, one name=value per line" rows="3" class="code-input" placeholder="department=finance" spellcheck="false"{{if not $.Can.user_manage}} readonly{{end}}>{{$u.Attrs}}</textarea>
                     {{if $.Can.user_manage}}<button type="submit" class="btn-secondary btn-xs">Save</button>{{end}}
                   </form>
                 </details>
                 {{end}}
               </td>
-              <td>
-                <div class="flex gap-1 items-center role-chips">
+              <td data-label="Roles">
+                <div class="role-chips">
                   {{range $u.Roles}}
-                  <span class="badge {{.}}">{{.}}{{if and $.Can.user_manage (eq $u.ManagedBy "")}}{{template "action-button" dict "Action" "/portal/settings/users/roles/remove#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username "role" .) "Confirm" (printf "Remove the %s role from %s?" . $u.Username) "Class" "chip-remove" "Label" "✕" "Title" "Remove role"}}{{end}}</span>
+                  <span class="tag">{{.}}{{if and $.Can.user_manage (eq $u.ManagedBy "")}}{{template "action-button" dict "Action" "/portal/settings/users/roles/remove#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username "role" .) "Confirm" (printf "Remove the %s role from %s?" . $u.Username) "Class" "chip-remove" "Label" "×" "Title" (printf "Remove role %s from %s" . $u.Username) "Done" (printf "Role %s removed from %s." . $u.Username)}}{{end}}</span>
                   {{else}}<span class="muted">none</span>{{end}}
                   {{if and $.Can.user_manage (eq $u.ManagedBy "")}}
-                  <form method="POST" action="/portal/settings/users/roles/add#tab-users" class="inline-flex items-center gap-1">
+                  <form method="POST" action="/portal/settings/users/roles/add#tab-users" class="form-inline save-on-change" data-done="Role added.">
                     <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
                     <input type="hidden" name="username" value="{{$u.Username}}">
-                    <select name="role" class="select-xs" aria-label="Add a role to {{$u.Username}}" required>
+                    <select name="role" class="input-xs" aria-label="Add a role to {{$u.Username}}" required>
                       <option value="" disabled selected>add role…</option>
                       {{range $.Roles}}{{if not .TeamRole}}{{if or (ne .ID "owner") $.Can.owner_manage}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}{{end}}
                     </select>
-                    <button type="submit" class="btn-secondary btn-xs" title="Add role">+</button>
+                    <button type="submit" class="btn-secondary btn-xs">Add</button>
                   </form>
                   {{end}}
                 </div>
               </td>
-              <td>{{if $u.Disabled}}{{template "status-badge" dict "Class" "disabled" "Label" "disabled"}}{{else}}{{template "status-badge" dict "Class" "active" "Label" "active"}}{{end}}</td>
+              <td data-label="Status">{{if $u.Disabled}}{{template "status-badge" dict "Class" "disabled" "Label" "disabled"}}{{else}}{{template "status-badge" dict "Class" "active" "Label" "active"}}{{end}}</td>
               <td class="cell-actions">
                 {{if and $.Can.user_manage (not $u.IsSelf)}}
-                <div class="flex gap-1 justify-end">
+                <div class="actions">
                   {{if $u.Disabled}}
-                    {{template "action-button" dict "Action" "/portal/settings/users/enable#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Class" "btn-success" "Label" "Enable"}}
-                    {{template "action-button" dict "Action" "/portal/settings/users/delete#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Delete %s permanently? Their API keys and client tokens will be revoked. This cannot be undone." $u.Username) "Class" "btn-danger" "Label" "Delete"}}
+                    {{template "action-button" dict "Action" "/portal/settings/users/enable#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Class" "btn-secondary btn-xs" "Label" "Enable" "Done" (printf "%s enabled." $u.Username)}}
+                    {{template "action-button" dict "Action" "/portal/settings/users/delete#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Delete %s permanently? Their API keys and client tokens will be revoked. This cannot be undone." $u.Username) "Class" "btn-danger btn-xs" "Label" "Delete" "Done" (printf "%s deleted." $u.Username)}}
                   {{else}}
                     {{if $u.ManagedBy}}
-                    {{template "action-button" dict "Action" "/portal/settings/users/reset-password#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Set a password for %s? The account stops being managed by single sign-on: its role will no longer follow the identity provider and it can sign in any way. A temporary password will be shown once." $u.Username) "Class" "btn-secondary" "Label" "Take over"}}
+                    {{template "action-button" dict "Action" "/portal/settings/users/reset-password#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Set a password for %s? The account stops being managed by single sign-on: its role will no longer follow the identity provider and it can sign in any way. A temporary password will be shown once." $u.Username) "Class" "btn-quiet" "Label" "Take over"}}
                     {{else}}
-                    {{template "action-button" dict "Action" "/portal/settings/users/reset-password#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Reset the password for %s? A temporary password will be shown once, and they will be signed out everywhere." $u.Username) "Class" "btn-secondary" "Label" "Reset password"}}
+                    {{template "action-button" dict "Action" "/portal/settings/users/reset-password#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Reset the password for %s? A temporary password will be shown once, and they will be signed out everywhere." $u.Username) "Class" "btn-quiet" "Label" "Reset password"}}
                     {{end}}
-                    {{template "action-button" dict "Action" "/portal/settings/users/sign-out#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Sign %s out of every session?" $u.Username) "Class" "btn-secondary" "Label" "Sign out"}}
-                    {{template "action-button" dict "Action" "/portal/settings/users/disable#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Disable %s? They will be signed out, and their keys and clients will stop working." $u.Username) "Class" "btn-danger" "Label" "Disable"}}
+                    {{template "action-button" dict "Action" "/portal/settings/users/sign-out#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Sign %s out of every session?" $u.Username) "Class" "btn-quiet" "Label" "Sign out" "Done" (printf "%s signed out everywhere." $u.Username)}}
+                    {{template "action-button" dict "Action" "/portal/settings/users/disable#tab-users" "CSRF" $.CSRFToken "Fields" (dict "username" $u.Username) "Confirm" (printf "Disable %s? They will be signed out, and their keys and clients will stop working." $u.Username) "Class" "btn-quiet danger" "Label" "Disable" "Done" (printf "%s disabled." $u.Username)}}
                   {{end}}
                 </div>
                 {{end}}
@@ -390,7 +402,8 @@
           </tbody>
         </table>
       </div>
-      <p class="table-hint">Roles are named sets of permissions; see the Roles tab. Only an owner can grant the owner role or change an owner's account. At least one active admin or owner must remain. To keep someone&rsquo;s clients to themselves, set those clients to <em>Private</em> on the Clients page; to keep their requests off other people&rsquo;s hardware, add a deny rule on <code>client.use</code> under Policies.</p>
+      <p class="hint mt-2">Only an owner can grant the owner role or change an owner&rsquo;s account, and at least one active admin or owner must remain. What each role allows is under Roles.</p>
+      <p class="hint">To keep someone&rsquo;s machines to themselves, set those clients to <em>Private</em> on the <a href="/portal/clients">Clients</a> page. To keep their requests off other people&rsquo;s hardware, add a deny rule on <code>client.use</code> under Policies.</p>
     </div>
   </div>
 
@@ -398,46 +411,46 @@
   {{if .Can.user_view}}
   {{/* ── Roles tab ── */}}
   <div id="tab-roles" class="tab-panel">
-    <div class="mt-2">
-      <div class="section-header"><div class="section-title">Roles</div></div>
-      <p class="table-hint mb-3">A role is a named set of permissions. Permissions ending <code>.own</code> reach what a user owns, <code>.team</code> what their teams own, and <code>.any</code> everything. Built-in roles cannot be changed; create a custom role to grant a different set. Which models someone may use is decided by model access rules, not roles.</p>
+    <div>
+      <div class="section-header"><h2 class="section-title">Roles</h2></div>
+      <p class="hint mb-3">A role is a named set of permissions. Permissions ending in <code>.own</code> reach what a user owns, <code>.team</code> what their teams own, and <code>.any</code> everything. Built-in roles cannot be changed; create a custom role to grant a different set. Which models someone may use is decided by model access rules, not roles.</p>
       <div class="table-scroll">
         <table class="data-table">
           <thead><tr><th>Role</th><th>Description</th><th>Permissions</th><th></th></tr></thead>
           <tbody>
             {{range .Roles}}
             <tr>
-              <td><strong>{{.Name}}</strong><br><span class="muted text-mono text-xs">{{.ID}}</span>{{if .Builtin}} <span class="badge muted-badge">built-in</span>{{end}}{{if .TeamRole}} <span class="badge muted-badge">team</span>{{end}}</td>
-              <td class="muted">{{.Description}}</td>
-              <td class="text-xs text-mono">{{range $i, $p := .Permissions}}{{if $i}}, {{end}}{{$p}}{{end}}</td>
-              <td class="cell-actions">{{if and $.Can.role_manage (not .Builtin)}}{{template "action-button" dict "Action" "/portal/settings/roles/delete#tab-roles" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Confirm" (printf "Delete the %s role? Everyone holding it loses its permissions." .ID) "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Delete"}}{{end}}</td>
+              <td data-label="Role" class="cell-name"><span>{{.Name}} <span class="muted text-mono">{{.ID}}</span></span>{{if .Builtin}} <span class="tag">built-in</span>{{end}}{{if .TeamRole}} <span class="tag">team</span>{{end}}</td>
+              <td data-label="Description" class="cell-wrap">{{.Description}}</td>
+              <td data-label="Permissions" class="cell-wrap">{{if .Permissions}}<details id="perms-{{.ID}}"><summary>{{len .Permissions}} permission{{if ne (len .Permissions) 1}}s{{end}}</summary><ul class="perm-list">{{range .Permissions}}<li>{{.}}</li>{{end}}</ul></details>{{else}}<span class="muted">none</span>{{end}}</td>
+              <td class="cell-actions">{{if and $.Can.role_manage (not .Builtin)}}{{template "action-button" dict "Action" "/portal/settings/roles/delete#tab-roles" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Confirm" (printf "Delete the %s role? Everyone holding it loses its permissions." .ID) "Class" "btn-danger btn-xs" "Label" "Delete" "Done" "Role deleted."}}{{end}}</td>
             </tr>
             {{end}}
           </tbody>
         </table>
       </div>
       {{if .Can.role_manage}}
-      <div class="card mt-3">
-        <div class="card-title">Create or replace a custom role</div>
+      <details class="disclosure panel" id="role-editor">
+        <summary>Create or replace a custom role</summary>
         <form method="POST" action="/portal/settings/roles#tab-roles">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="form-row mb-3">
-            <div class="form-group"><label>ID</label><input name="id" placeholder="billing" autocomplete="off"></div>
-            <div class="form-group flex-2"><label>Name</label><input name="name" placeholder="Billing" autocomplete="off"></div>
+            <div class="form-group"><label for="f-id">ID</label><input id="f-id" name="id" placeholder="billing" autocomplete="off"></div>
+            <div class="form-group flex-2"><label for="f-name">Name</label><input id="f-name" name="name" placeholder="Billing" autocomplete="off"></div>
           </div>
-          <div class="form-group mb-3"><label>Description</label><input name="description" autocomplete="off"></div>
+          <div class="form-group mb-3"><label for="f-description">Description</label><input id="f-description" name="description" autocomplete="off"></div>
           <div class="perm-grid mb-3">
             {{range .PermissionGroups}}
             <fieldset class="perm-group">
               <legend>{{.Resource}}</legend>
-              {{range .Permissions}}<label class="perm-item"><input type="checkbox" name="perm" value="{{.}}"> <code>{{.}}</code></label>{{end}}
+              {{range .Permissions}}<label class="check"><input type="checkbox" name="perm" value="{{.}}"> <code>{{.}}</code></label>{{end}}
             </fieldset>
             {{end}}
           </div>
           <p class="field-desc mb-3">You can only grant permissions you hold yourself. Saving an existing custom role's ID replaces it.</p>
           <button type="submit" class="btn">Save role</button>
         </form>
-      </div>
+      </details>
       {{end}}
     </div>
   </div>
@@ -446,49 +459,49 @@
   {{if .Can.policy_view}}
   {{/* ── Model access tab ── */}}
   <div id="tab-models" class="tab-panel">
-    <div class="mt-2">
-      <div class="section-header"><div class="section-title">Model access</div></div>
-      <p class="table-hint mb-3">Who may use which models. A model is usable when some <strong>allow</strong> rule covers it and no <strong>deny</strong> rule does; deny always wins. Patterns match concrete model names (<code>*</code> matches anything); an alias is usable when one of its targets is, and only ever routes to a target the caller may use. Removing every allow rule makes all models unavailable to everyone.</p>
+    <div>
+      <div class="section-header"><h2 class="section-title">Model access</h2></div>
+      <p class="hint mb-3">Who may use which models. A model is usable when some <strong>allow</strong> rule covers it and no <strong>deny</strong> rule does; deny always wins. Patterns match concrete model names (<code>*</code> matches anything); an alias is usable when one of its targets is, and only ever routes to a target the caller may use. Removing every allow rule makes all models unavailable to everyone.</p>
       <div class="table-scroll">
         <table class="data-table">
           <thead><tr><th>Rule</th><th>Effect</th><th>Models</th><th>Who</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {{range .ModelRules}}
-            <tr{{if not .Enabled}} class="row-dim"{{end}}>
-              <td>{{.Name}}<br><span class="muted text-mono text-xs">{{.ID}}</span>{{if .Advanced}} <span class="badge muted-badge" title="Has conditions or covers other actions">advanced</span>{{end}}</td>
-              <td>{{if eq .Effect "deny"}}<span class="badge badge-warning">deny</span>{{else}}<span class="badge active">allow</span>{{end}}</td>
-              <td class="text-mono text-xs">{{range $i, $m := .Models}}{{if $i}}, {{end}}{{$m}}{{else}}any{{end}}</td>
-              <td>{{.Who}}</td>
-              <td>{{if .Enabled}}{{template "status-badge" dict "Class" "active" "Label" "on"}}{{else}}{{template "status-badge" dict "Class" "disabled" "Label" "off"}}{{end}}</td>
+            <tr{{if .Enabled}}{{else}} class="row-dim"{{end}}>
+              <td data-label="Rule" class="cell-name"><span>{{.Name}} <span class="muted text-mono">{{.ID}}</span></span>{{if .Advanced}} <span class="tag" title="Has conditions or covers other actions. Edit it under Policies.">advanced</span>{{end}}</td>
+              <td data-label="Effect">{{if eq .Effect "deny"}}<strong>deny</strong>{{else}}allow{{end}}</td>
+              <td data-label="Models" class="text-mono cell-wrap">{{range $i, $m := .Models}}{{if $i}}, {{end}}{{$m}}{{else}}any{{end}}</td>
+              <td data-label="Who" class="cell-wrap">{{.Who}}</td>
+              <td data-label="Status">{{if .Enabled}}{{template "status-badge" dict "Class" "active" "Label" "on"}}{{else}}{{template "status-badge" dict "Class" "disabled" "Label" "off"}}{{end}}</td>
               <td class="cell-actions">
                 {{if $.Can.policy_manage}}
-                <div class="flex gap-1 justify-end">
-                  {{template "action-button" dict "Action" "/portal/settings/model-access/toggle#tab-models" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Class" "btn-secondary btn-xs" "Label" (printf "%s" (or (and .Enabled "Turn off") "Turn on"))}}
-                  {{template "action-button" dict "Action" "/portal/settings/model-access/delete#tab-models" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Confirm" "Delete this rule?" "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Delete"}}
+                <div class="actions">
+                  {{template "action-button" dict "Action" "/portal/settings/model-access/toggle#tab-models" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Class" "btn-secondary btn-xs" "Label" (or (and .Enabled "Turn off") "Turn on") "Done" (or (and .Enabled "Rule turned off.") "Rule turned on.")}}
+                  {{template "action-button" dict "Action" "/portal/settings/model-access/delete#tab-models" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Confirm" (printf "Delete the rule %s? Turning it off keeps it for later." .Name) "Class" "btn-danger btn-xs" "Label" "Delete" "Done" "Rule deleted."}}
                 </div>
                 {{end}}
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="6" class="muted">No rules: nobody can use any model.</td></tr>
+            <tr class="empty-row"><td colspan="6">No rules, so nobody can use any model.</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
       {{if .Can.policy_manage}}
-      <div class="card mt-3">
-        <div class="card-title">Add a rule</div>
+      <div class="panel">
+        <h2 class="section-title">Add a rule</h2>
         <form method="POST" action="/portal/settings/model-access#tab-models">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="form-row mb-3">
-            <div class="form-group"><label>Effect</label><select name="effect"><option value="allow">allow</option><option value="deny">deny</option></select></div>
-            <div class="form-group flex-2"><label>Models</label><input name="models" placeholder="gpt-4o, claude-*" autocomplete="off"></div>
-            <div class="form-group flex-2"><label>Name <span class="muted">(optional)</span></label><input name="name" autocomplete="off"></div>
+            <div class="form-group"><label for="f-effect">Effect</label><select id="f-effect" name="effect"><option value="allow">allow</option><option value="deny">deny</option></select></div>
+            <div class="form-group flex-2"><label for="f-models">Models</label><input id="f-models" name="models" placeholder="gpt-4o, claude-*" autocomplete="off"></div>
+            <div class="form-group flex-2"><label for="f-name-2">Name <span class="muted">(optional)</span></label><input id="f-name-2" name="name" autocomplete="off"></div>
           </div>
           <div class="form-row mb-3">
-            <div class="form-group"><label>Users</label><input name="users" placeholder="alice, bob" autocomplete="off"></div>
-            <div class="form-group"><label>Teams</label><input name="teams" placeholder="finance" autocomplete="off"></div>
-            <div class="form-group"><label>Roles</label><input name="roles" placeholder="admin" autocomplete="off"></div>
+            <div class="form-group"><label for="f-users">Users</label><input id="f-users" name="users" placeholder="alice, bob" autocomplete="off"></div>
+            <div class="form-group"><label for="f-teams">Teams</label><input id="f-teams" name="teams" placeholder="finance" autocomplete="off"></div>
+            <div class="form-group"><label for="f-roles">Roles</label><input id="f-roles" name="roles" placeholder="admin" autocomplete="off"></div>
           </div>
           <p class="field-desc mb-3">Leave users, teams, and roles empty to cover everyone. Filling more than one narrows the rule to callers matching all of them.</p>
           <button type="submit" class="btn">Add rule</button>
@@ -502,84 +515,95 @@
   {{if .Can.policy_view}}
   {{/* ── Policies tab ── */}}
   <div id="tab-policies" class="tab-panel">
-    <div class="mt-2">
-      <div class="section-header"><div class="section-title">Policies</div></div>
-      <p class="table-hint mb-3">Every access rule, including model access rules and the isolation rules converted from the old per-user switches. A rule applies to a subject, actions, and a resource, optionally with a condition over attributes. <strong>Deny</strong> always wins over allow; with no applicable allow the answer is no. A condition that reads an attribute the request lacks never grants access and never lets anyone past a deny. Attributes: <code>subject.id</code>, <code>subject.roles</code>, <code>subject.teams</code>, <code>subject.attrs.&lt;name&gt;</code>; <code>resource.id</code>, <code>resource.owner</code>, <code>resource.team</code>, and for models <code>resource.context_size</code>, <code>resource.modalities</code>, <code>resource.served_by_kind</code> (<code>llama.cpp</code>, <code>shim</code>, <code>router</code>, <code>mixed</code>) — as the worker reports it, so a rule on it trusts whoever runs the worker, <code>resource.pricing_basis</code>; <code>context.time</code>, <code>context.source_ip</code>, <code>context.endpoint</code>, <code>context.priority</code>, <code>context.credential_kind</code>. Operators: <code>eq ne in not_in has glob cidr lt le gt ge exists time_between</code>, combined with <code>all</code>, <code>any</code>, <code>not</code>.</p>
+    <div>
+      <div class="section-header"><h2 class="section-title">Policies</h2></div>
+      <p class="hint mb-3">Every access rule, including the ones on the Model access page. A policy names who it covers, what they do, and to what, optionally with a condition. <strong>Deny</strong> always wins over allow, and where nothing allows, the answer is no.</p>
+      <details class="mb-3" id="policy-reference">
+        <summary>What a condition can test</summary>
+        <dl class="ref-list">
+          <dt>Who is asking</dt><dd><code>subject.id</code> <code>subject.roles</code> <code>subject.teams</code> <code>subject.attrs.&lt;name&gt;</code></dd>
+          <dt>Any resource</dt><dd><code>resource.id</code> <code>resource.owner</code> <code>resource.team</code></dd>
+          <dt>A model</dt><dd><code>resource.context_size</code> <code>resource.modalities</code> <code>resource.pricing_basis</code> <code>resource.served_by_kind</code> (<code>llama.cpp</code>, <code>shim</code>, <code>router</code> or <code>mixed</code>). The machine reports its own kind, so a rule on it trusts whoever runs the machine.</dd>
+          <dt>The request</dt><dd><code>context.time</code> <code>context.source_ip</code> <code>context.endpoint</code> <code>context.priority</code> <code>context.credential_kind</code></dd>
+          <dt>Operators</dt><dd><code>eq ne in not_in has glob cidr lt le gt ge exists time_between</code>, combined with <code>all</code>, <code>any</code>, <code>not</code></dd>
+        </dl>
+        <p class="hint">A condition on something the request lacks never grants access, and never lets anyone past a deny.</p>
+      </details>
       <div class="table-scroll">
         <table class="data-table">
           <thead><tr><th>Policy</th><th>Effect</th><th>Actions</th><th>Applies to</th><th>Status</th><th></th></tr></thead>
           <tbody>
             {{range .Policies}}
-            <tr{{if not .Enabled}} class="row-dim"{{end}}>
-              <td>{{.Name}}<br><span class="muted text-mono text-xs">{{.ID}}</span></td>
-              <td>{{if eq .Effect "deny"}}<span class="badge badge-warning">deny</span>{{else}}<span class="badge active">allow</span>{{end}}</td>
-              <td class="text-mono text-xs">{{.Actions}}</td>
-              <td class="text-xs">{{.Summary}}
-                <details><summary class="muted">JSON</summary>
+            <tr{{if .Enabled}}{{else}} class="row-dim"{{end}}>
+              <td data-label="Policy" class="cell-name"><span>{{.Name}} <span class="muted text-mono">{{.ID}}</span></span></td>
+              <td data-label="Effect">{{if eq .Effect "deny"}}<strong>deny</strong>{{else}}allow{{end}}</td>
+              <td data-label="Actions" class="text-mono">{{.Actions}}</td>
+              <td data-label="Applies to" class="cell-wrap">{{.Summary}}
+                <details id="policy-{{.ID}}"><summary>{{if $.Can.policy_manage}}Edit{{else}}View{{end}} JSON</summary>
                   <form method="POST" action="/portal/settings/policies#tab-policies">
                     <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-                    <textarea name="policy" rows="12" class="code-input" spellcheck="false"{{if not $.Can.policy_manage}} readonly{{end}}>{{.JSON}}</textarea>
+                    <textarea name="policy" rows="12" aria-label="Policy {{.ID}} as JSON" class="code-input" spellcheck="false"{{if not $.Can.policy_manage}} readonly{{end}}>{{.JSON}}</textarea>
                     {{if $.Can.policy_manage}}<button type="submit" class="btn-secondary btn-xs mt-1">Save</button>{{end}}
                   </form>
                 </details>
               </td>
-              <td>{{if .Enabled}}{{template "status-badge" dict "Class" "active" "Label" "on"}}{{else}}{{template "status-badge" dict "Class" "disabled" "Label" "off"}}{{end}}</td>
+              <td data-label="Status">{{if .Enabled}}{{template "status-badge" dict "Class" "active" "Label" "on"}}{{else}}{{template "status-badge" dict "Class" "disabled" "Label" "off"}}{{end}}</td>
               <td class="cell-actions">
                 {{if $.Can.policy_manage}}
-                <div class="flex gap-1 justify-end">
-                  {{template "action-button" dict "Action" "/portal/settings/policies/toggle#tab-policies" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Class" "btn-secondary btn-xs" "Label" (or (and .Enabled "Turn off") "Turn on")}}
-                  {{template "action-button" dict "Action" "/portal/settings/policies/delete#tab-policies" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Confirm" "Delete this policy?" "Class" "btn-danger btn-xs icon-btn" "Label" "✕" "Title" "Delete"}}
+                <div class="actions">
+                  {{template "action-button" dict "Action" "/portal/settings/policies/toggle#tab-policies" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Class" "btn-secondary btn-xs" "Label" (or (and .Enabled "Turn off") "Turn on") "Done" (or (and .Enabled "Policy turned off.") "Policy turned on.")}}
+                  {{template "action-button" dict "Action" "/portal/settings/policies/delete#tab-policies" "CSRF" $.CSRFToken "Fields" (dict "id" .ID) "Confirm" (printf "Delete the policy %s? Turning it off keeps it for later." .Name) "Class" "btn-danger btn-xs" "Label" "Delete" "Done" "Policy deleted."}}
                 </div>
                 {{end}}
               </td>
             </tr>
             {{else}}
-            <tr><td colspan="6" class="muted">No policies.</td></tr>
+            <tr class="empty-row"><td colspan="6">No policies.</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
 
       {{if .Can.policy_manage}}
-      <div class="card mt-3">
-        <div class="card-title">New policy</div>
+      <details class="disclosure panel" id="new-policy">
+        <summary>New policy</summary>
         <form method="POST" action="/portal/settings/policies#tab-policies">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <textarea name="policy" rows="16" class="code-input" spellcheck="false">{{.PolicyTemplate}}</textarea>
+          <textarea name="policy" rows="16" aria-label="New policy as JSON" class="code-input" spellcheck="false">{{.PolicyTemplate}}</textarea>
           <p class="field-desc mb-2">Saving an existing policy's id replaces it. A policy is checked against all the others before it is stored; one that would not compile is refused. Try it in the simulator first.</p>
           <button type="submit" class="btn">Save policy</button>
         </form>
-      </div>
+      </details>
       {{end}}
 
       {{if .Can.policy_simulate}}
-      <div class="card mt-3" id="simulator">
-        <div class="card-title">Simulator</div>
-        <p class="table-hint mb-3">Ask whether someone may do something, and why. Paste a draft policy to see what it would change, for this question or for every request in the last day.</p>
+      <div class="panel" id="simulator">
+        <h2 class="section-title">Simulator</h2>
+        <p class="hint mb-3">Ask whether someone may do something, and why. Paste a draft policy to see what it would change, for this question or for every request in the last day.</p>
         <form method="POST" action="/portal/settings/simulate#tab-policies">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
           <div class="form-row mb-2">
-            <div class="form-group"><label>Who</label>
-              <select name="subject_kind">
+            <div class="form-group"><label for="f-subject_kind">Who</label>
+              <select id="f-subject_kind" name="subject_kind">
                 <option value="user"{{if eq .SimForm.SubjectKind "user"}} selected{{end}}>user</option>
                 <option value="team"{{if eq .SimForm.SubjectKind "team"}} selected{{end}}>team</option>
                 <option value="key"{{if eq .SimForm.SubjectKind "key"}} selected{{end}}>API key</option>
               </select></div>
-            <div class="form-group flex-2"><label>Name <span class="muted">(username, team id, or full key)</span></label><input name="subject" value="{{.SimForm.Subject}}" autocomplete="off"></div>
-            <div class="form-group flex-2"><label>Action</label>
-              <select name="action">{{range .Actions}}<option value="{{.}}"{{if eq . $.SimForm.Action}} selected{{end}}>{{.}}</option>{{end}}</select></div>
+            <div class="form-group flex-2"><label for="f-subject">Name <span class="muted">(username, team id, or full key)</span></label><input id="f-subject" name="subject" value="{{.SimForm.Subject}}" autocomplete="off"></div>
+            <div class="form-group flex-2"><label for="f-action">Action</label>
+              <select id="f-action" name="action">{{range .Actions}}<option value="{{.}}"{{if eq . $.SimForm.Action}} selected{{end}}>{{.}}</option>{{end}}</select></div>
           </div>
           <div class="form-row mb-2">
-            <div class="form-group"><label>Resource type</label><input name="res_type" value="{{or .SimForm.ResType "model"}}" autocomplete="off"></div>
-            <div class="form-group flex-2"><label>Resource id <span class="muted">(model name, token hash…)</span></label><input name="res_id" value="{{.SimForm.ResID}}" autocomplete="off"></div>
-            <div class="form-group"><label>Owner <span class="muted">(optional)</span></label><input name="res_owner" value="{{.SimForm.ResOwner}}" autocomplete="off"></div>
+            <div class="form-group"><label for="f-res_type">Resource type</label><input id="f-res_type" name="res_type" value="{{or .SimForm.ResType "model"}}" autocomplete="off"></div>
+            <div class="form-group flex-2"><label for="f-res_id">Resource id <span class="muted">(model name, token hash…)</span></label><input id="f-res_id" name="res_id" value="{{.SimForm.ResID}}" autocomplete="off"></div>
+            <div class="form-group"><label for="f-res_owner">Owner <span class="muted">(optional)</span></label><input id="f-res_owner" name="res_owner" value="{{.SimForm.ResOwner}}" autocomplete="off"></div>
           </div>
           <div class="form-row mb-2">
-            <div class="form-group"><label>Time <span class="muted">(default now)</span></label><input type="datetime-local" name="time" value="{{.SimForm.Time}}"></div>
-            <div class="form-group"><label>Source IP</label><input name="source_ip" value="{{.SimForm.SourceIP}}" autocomplete="off"></div>
-            <div class="form-group"><label>Endpoint</label><input name="endpoint" value="{{.SimForm.Endpoint}}" placeholder="/v1/chat/completions" autocomplete="off"></div>
+            <div class="form-group"><label for="f-time">Time <span class="muted">(default now)</span></label><input id="f-time" type="datetime-local" name="time" value="{{.SimForm.Time}}"></div>
+            <div class="form-group"><label for="f-source_ip">Source IP</label><input id="f-source_ip" name="source_ip" value="{{.SimForm.SourceIP}}" autocomplete="off"></div>
+            <div class="form-group"><label for="f-endpoint">Endpoint</label><input id="f-endpoint" name="endpoint" value="{{.SimForm.Endpoint}}" placeholder="/v1/chat/completions" autocomplete="off"></div>
           </div>
-          <div class="form-group mb-2"><label>Draft policy <span class="muted">(optional JSON)</span></label><textarea name="draft" rows="6" class="code-input" spellcheck="false">{{.SimForm.Draft}}</textarea></div>
+          <div class="form-group mb-2"><label for="f-draft">Draft policy <span class="muted">(optional JSON)</span></label><textarea id="f-draft" name="draft" rows="6" class="code-input" spellcheck="false">{{.SimForm.Draft}}</textarea></div>
           <div class="flex gap-2">
             <button type="submit" class="btn">Check</button>
             <button type="submit" name="replay" value="1" class="btn-secondary">Replay last 24h with draft</button>
@@ -592,27 +616,27 @@
             <p><strong>{{.Replay.Requests}}</strong> requests in the last {{.Replay.Window}}: the draft would deny <strong>{{.Replay.NewlyDenied}}</strong> now allowed and allow <strong>{{.Replay.NewlyAllowed}}</strong> now denied.</p>
             {{if .Replay.Changes}}
             <table class="data-table mt-2"><thead><tr><th>Owner</th><th>Model</th><th>Requests</th><th>Now</th><th>With draft</th><th>Decided by</th></tr></thead><tbody>
-              {{range .Replay.Changes}}<tr><td>{{.Owner}}</td><td class="text-mono text-xs">{{.Model}}</td><td>{{.Requests}}</td><td>{{if .Before}}allowed{{else}}denied{{end}}</td><td>{{if .After}}allowed{{else}}denied{{end}}</td><td class="text-mono text-xs">{{.By}}</td></tr>{{end}}
+              {{range .Replay.Changes}}<tr><td data-label="Owner" class="cell-name">{{.Owner}}</td><td data-label="Model" class="text-mono cell-wrap">{{.Model}}</td><td data-label="Requests" class="num">{{.Requests}}</td><td data-label="Now">{{if .Before}}allowed{{else}}denied{{end}}</td><td data-label="With draft">{{if .After}}allowed{{else}}denied{{end}}</td><td data-label="Decided by" class="text-mono cell-wrap">{{.By}}</td></tr>{{end}}
             </tbody></table>
             {{end}}
           {{else}}
-            <p>Now: {{if .Current.Allowed}}<span class="badge active">allowed</span>{{else}}<span class="badge badge-warning">denied</span>{{end}} decided by <code>{{.Current.By}}</code>{{if .Current.Reason}} — {{.Current.Reason}}{{end}}</p>
-            {{with .WithDraft}}<p>With draft: {{if .Allowed}}<span class="badge active">allowed</span>{{else}}<span class="badge badge-warning">denied</span>{{end}} decided by <code>{{.By}}</code>{{if .Reason}} — {{.Reason}}{{end}}</p>{{end}}
+            <p>Now: {{if .Current.Allowed}}<span class="badge active">allowed</span>{{else}}<span class="badge badge-warning">denied</span>{{end}} decided by <code>{{.Current.By}}</code>{{if .Current.Reason}}. {{.Current.Reason}}{{end}}</p>
+            {{with .WithDraft}}<p>With draft: {{if .Allowed}}<span class="badge active">allowed</span>{{else}}<span class="badge badge-warning">denied</span>{{end}} decided by <code>{{.By}}</code>{{if .Reason}}. {{.Reason}}{{end}}</p>{{end}}
           {{end}}
         </div>
         {{end}}
       </div>
       {{end}}
 
-      <div class="card mt-3">
-        <div class="card-title">Recent denials</div>
-        <p class="table-hint mb-2">Requests refused a model since the router started, newest first. The router log keeps the full record.</p>
+      <div class="panel">
+        <h2 class="section-title">Recent denials</h2>
+        <p class="hint mb-2">Requests refused a model since the router started, newest first. The router log keeps the full record.</p>
         <div class="table-scroll">
           <table class="data-table">
             <thead><tr><th>When</th><th>Who</th><th>Models</th><th>Why</th></tr></thead>
             <tbody>
-              {{range .Denials}}<tr><td class="muted">{{.At.Format "2006-01-02 15:04:05"}}</td><td class="text-mono text-xs">{{.Subject}}</td><td class="text-mono text-xs">{{.Resource}}</td><td class="text-xs">{{.Reason}}</td></tr>
-              {{else}}<tr><td colspan="4" class="muted">None.</td></tr>{{end}}
+              {{range .Denials}}<tr><td data-label="When" class="muted num">{{.At.Format "2006-01-02 15:04:05"}}</td><td data-label="Who" class="text-mono">{{.Subject}}</td><td data-label="Models" class="text-mono cell-wrap">{{.Resource}}</td><td data-label="Why" class="cell-wrap">{{.Reason}}</td></tr>
+              {{else}}<tr class="empty-row"><td colspan="4">None.</td></tr>{{end}}
             </tbody>
           </table>
         </div>
@@ -625,35 +649,40 @@
   {{/* ── Optimization tab ── */}}
   <div id="tab-optimization" class="tab-panel">
     <div class="settings-narrow">
-      <div class="card">
-        <div class="card-title">Request optimization</div>
-        <p class="table-hint mb-3">Transformations applied to inbound requests. All default off; each is independent. None change what the model sees beyond the stated effect.</p>
+      <div class="panel">
+        <h2 class="section-title">Request optimization</h2>
+        <p class="hint mb-3">Transformations applied to inbound requests. All default off; each is independent. None change what the model sees beyond the stated effect.</p>
         <form method="POST" action="/portal/settings/optimization#tab-optimization">
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
           <div class="form-group mb-3">
-            <label><input type="checkbox" name="reqopt.coalesce_normalize" {{if .Opt.CoalesceNormalize}}checked{{end}}> Normalize for coalescing</label>
-            <p class="table-hint">Canonicalize JSON (sort keys, drop insignificant whitespace, trim string content) when hashing for dedup, so semantically identical requests coalesce. Affects the dedup hash only; the dispatched request is unchanged.</p>
+            <label class="check"><input type="checkbox" name="reqopt.coalesce" {{if .Opt.Coalesce}}checked{{end}}> Coalesce identical requests</label>
+            <p class="hint">When the same user sends an identical request while the first is still running, answer both from one run. Leave off if anyone samples a prompt several times at once to get varied answers.</p>
+          </div>
+
+          <div class="form-group mb-3 check-sub">
+            <label class="check"><input type="checkbox" name="reqopt.coalesce_normalize" {{if .Opt.CoalesceNormalize}}checked{{end}}> Normalize for coalescing</label>
+            <p class="hint">Canonicalize JSON (sort keys, drop insignificant whitespace, trim string content) when hashing for dedup, so semantically identical requests coalesce. Affects the dedup hash only; the dispatched request is unchanged. Only takes effect when "Coalesce identical requests" is on.</p>
           </div>
 
           <div class="form-group mb-3">
-            <label><input type="checkbox" name="reqopt.prefix_affinity" {{if .Opt.PrefixAffinity}}checked{{end}}> Prefix affinity routing</label>
-            <p class="table-hint">Route follow-up turns of a conversation to the client that served the prefix, keeping the upstream KV cache warm. Falls back to normal load-spreading when the prior client is busy or cold.</p>
+            <label class="check"><input type="checkbox" name="reqopt.prefix_affinity" {{if .Opt.PrefixAffinity}}checked{{end}}> Prefix affinity routing</label>
+            <p class="hint">Route follow-up turns of a conversation to the client that served the prefix, keeping the upstream KV cache warm. Falls back to normal load-spreading when the prior client is busy or cold.</p>
           </div>
 
           <div class="form-group mb-3">
-            <label><input type="checkbox" name="reqopt.clean_requests" {{if .Opt.CleanRequests}}checked{{end}}> Clean requests</label>
-            <p class="table-hint">Trim surrounding whitespace from plain-text messages and drop empty messages. Structured (tool/multimodal) content is left untouched; a request is never emptied entirely.</p>
+            <label class="check"><input type="checkbox" name="reqopt.clean_requests" {{if .Opt.CleanRequests}}checked{{end}}> Clean requests</label>
+            <p class="hint">Trim surrounding whitespace from plain-text messages and drop empty messages. Structured (tool/multimodal) content is left untouched; a request is never emptied entirely.</p>
           </div>
 
-          <div class="form-group mb-3" style="margin-left:1.5rem">
-            <label><input type="checkbox" name="reqopt.clean_aggressive" {{if .Opt.CleanAggressive}}checked{{end}}> Aggressive cleaning</label>
-            <p class="table-hint">Also collapse runs of interior whitespace within each line (newlines preserved). Only takes effect when "Clean requests" is on.</p>
+          <div class="form-group mb-3 check-sub">
+            <label class="check"><input type="checkbox" name="reqopt.clean_aggressive" {{if .Opt.CleanAggressive}}checked{{end}}> Aggressive cleaning</label>
+            <p class="hint">Also collapse runs of interior whitespace within each line (newlines preserved). Only takes effect when "Clean requests" is on.</p>
           </div>
 
           <div class="form-group mb-4">
-            <label><input type="checkbox" name="reqopt.clamp_params" {{if .Opt.ClampParams}}checked{{end}}> Clamp parameters</label>
-            <p class="table-hint">Clamp temperature to [0, 2] and top_p to [0, 1]. A value of 0 is treated as unset and left alone.</p>
+            <label class="check"><input type="checkbox" name="reqopt.clamp_params" {{if .Opt.ClampParams}}checked{{end}}> Clamp parameters</label>
+            <p class="hint">Clamp temperature to [0, 2] and top_p to [0, 1]. A value of 0 is treated as unset and left alone.</p>
           </div>
 
           <button type="submit" class="btn">Save optimization settings</button>
@@ -666,23 +695,17 @@
   {{if .Can.pricing_manage}}
   {{/* ── Pricing tab ── */}}
   <div id="tab-pricing" class="tab-panel">
-    <div class="card">
-      <div class="card-title">Model pricing</div>
-      <p class="table-hint mb-3">
-        Token rates per million tokens, used to price recorded usage on the Dashboard. Rates apply at
-        read time, so setting one prices <strong>all</strong> history for that model, not just future
-        requests &mdash; which is how you put a figure on traffic that ran before you had a rate. Mark a
-        rate <mono>charged</mono> only when a provider actually bills you for it; anything modelled
-        locally should stay <mono>estimated</mono> so the two are never totalled together.
-      </p>
+    <div class="panel">
+      <h2 class="section-title">Model pricing</h2>
+      <p class="hint mb-3">Rates per million tokens, used for the cost figures on the Dashboard. A rate applies to <strong>all</strong> recorded usage of its model, past and future. Mark a rate <em>charged</em> only when a provider bills you for it, and <em>estimated</em> otherwise: the two are never added together.</p>
 
       <form method="POST" action="/portal/settings/currency#tab-pricing" class="inline-form mb-4">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <label for="currency">Currency</label>
-        <input id="currency" name="currency" value="{{.Currency}}" maxlength="8" style="width:90px;"
+        <input id="currency" name="currency" value="{{.Currency}}" maxlength="8" class="input-num"
                title="Display label only — llmesh does no conversion, so use one currency for every rate.">
         <button type="submit" class="btn-secondary btn-xs">Update</button>
-        <span class="table-hint">Label only; no conversion is applied.</span>
+        <span class="hint">Label only; no conversion is applied.</span>
       </form>
 
       <div class="table-scroll">
@@ -690,41 +713,47 @@
           <thead>
             <tr>
               <th>Model</th>
-              <th>Input / Mtok</th>
-              <th>Output / Mtok</th>
+              <th>Input per million</th>
+              <th title="Prompt tokens a backend served from its prompt cache. Blank charges them the input rate.">Cached input per million</th>
+              <th>Output per million</th>
               <th>Basis</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
             {{range .Pricing}}
+            {{/* The fields sit in their own columns, so they join the row's form
+                 by id rather than by being inside it. */}}
             <tr>
-              <td data-label="Model">
-                <mono>{{.Model}}</mono>
-                {{if .Live}}<span class="badge connected" title="A connected client is serving this model now">●</span>{{end}}
-                {{if not .Configured}}<span class="badge muted-badge" title="No rate configured — this model's requests contribute nothing to cost totals">unpriced</span>{{end}}
+              <td data-label="Model" class="cell-name">
+                <span class="text-mono">{{.Model}}</span>
+                {{if .Live}}<span class="badge connected" title="A connected client is serving this model now">&#9679; live</span>{{end}}
+                {{if .Configured}}{{else}}<span class="tag" title="No rate set, so this model's requests are left out of cost totals">no rate</span>{{end}}
               </td>
-              <td colspan="4">
-                <form method="POST" action="/portal/settings/pricing#tab-pricing" class="inline-form">
+              <td data-label="Input"><input form="price-{{.Model}}" name="input_rate" value="{{.InputRate}}" placeholder="0" inputmode="decimal" class="input-num" aria-label="Input rate per million tokens for {{.Model}}"></td>
+              <td data-label="Cached input"><input form="price-{{.Model}}" name="cached_rate" value="{{.CachedRate}}" placeholder="as input" inputmode="decimal" class="input-num" aria-label="Cached input rate per million tokens for {{.Model}}"></td>
+              <td data-label="Output"><input form="price-{{.Model}}" name="output_rate" value="{{.OutputRate}}" placeholder="0" inputmode="decimal" class="input-num" aria-label="Output rate per million tokens for {{.Model}}"></td>
+              <td data-label="Basis">
+                <select form="price-{{.Model}}" name="basis" class="input-xs" aria-label="Pricing basis for {{.Model}}">
+                  <option value="estimated" {{if .IsActual}}{{else}}selected{{end}}>estimated</option>
+                  <option value="actual" {{if .IsActual}}selected{{end}}>charged</option>
+                </select>
+              </td>
+              <td class="cell-actions">
+                <div class="actions">
+                <form id="price-{{.Model}}" method="POST" action="/portal/settings/pricing#tab-pricing" class="form-inline save-on-change" data-done="Rate saved.">
                   <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
                   <input type="hidden" name="model" value="{{.Model}}">
-                  <input name="input_rate" value="{{.InputRate}}" placeholder="0" inputmode="decimal"
-                         style="width:88px;" aria-label="Input rate per million tokens for {{.Model}}">
-                  <input name="output_rate" value="{{.OutputRate}}" placeholder="0" inputmode="decimal"
-                         style="width:88px;" aria-label="Output rate per million tokens for {{.Model}}">
-                  <select name="basis" aria-label="Pricing basis for {{.Model}}">
-                    <option value="estimated" {{if not .IsActual}}selected{{end}}>estimated</option>
-                    <option value="actual" {{if .IsActual}}selected{{end}}>charged</option>
-                  </select>
                   <button type="submit" class="btn-secondary btn-xs">Save</button>
                 </form>
                 {{if .Configured}}
-                {{template "action-button" dict "Action" "/portal/settings/pricing/delete#tab-pricing" "CSRF" $.CSRFToken "Fields" (dict "model" .Model) "Confirm" (printf "Clear pricing for %s? Its usage will stop contributing to cost totals." .Model) "Class" "btn-danger btn-xs" "Label" "Clear" "Title" "Return this model to unpriced"}}
+                {{template "action-button" dict "Action" "/portal/settings/pricing/delete#tab-pricing" "CSRF" $.CSRFToken "Fields" (dict "model" .Model) "Confirm" (printf "Clear the rate for %s? Its usage is then left out of cost totals." .Model) "Class" "btn-quiet danger" "Label" "Clear" "Title" (printf "Clear the rate for %s" .Model) "Done" "Rate cleared."}}
                 {{end}}
+                </div>
               </td>
             </tr>
             {{else}}
-            <tr class="empty-row"><td colspan="5">No models seen yet. Rates can be set once a client has connected, or after usage has been recorded.</td></tr>
+            <tr class="empty-row"><td colspan="6">No models seen yet. Rates can be set once a client has connected, or after usage has been recorded.</td></tr>
             {{end}}
           </tbody>
         </table>
@@ -737,19 +766,20 @@
   {{/* ── Logs tab ── */}}
   <div id="tab-logs" class="tab-panel">
     <div class="logs-toolbar">
-      <div class="tab-bar" id="log-cat-tabs">
-        <button class="tab-btn active" data-log-cat="router">router</button>
-        <button class="tab-btn" data-log-cat="hub">hub</button>
-        <button class="tab-btn" data-log-cat="scheduler">scheduler</button>
-        <button class="tab-btn" data-log-cat="api">api</button>
-        <button class="tab-btn" data-log-cat="admin">admin</button>
+      <div class="seg" id="log-cat-tabs" role="group" aria-label="Log source">
+        <button type="button" class="seg-btn active" data-log-cat="router">router</button>
+        <button type="button" class="seg-btn" data-log-cat="hub">hub</button>
+        <button type="button" class="seg-btn" data-log-cat="scheduler">scheduler</button>
+        <button type="button" class="seg-btn" data-log-cat="api">api</button>
+        <button type="button" class="seg-btn" data-log-cat="admin">admin</button>
       </div>
       <span class="muted log-updated" id="logs-last-updated"></span>
     </div>
-    <div id="logs-container" class="logs-container">
-      <div class="logs-empty">Select a category above to load logs.</div>
+    <div id="logs-container" class="logs-container" tabindex="0" role="log" aria-live="off" aria-label="Router log">
+      <div class="logs-empty">Loading&hellip;</div>
     </div>
   </div>
   {{end}}
+  </div>
 </div>
 {{end}}

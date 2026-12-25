@@ -24,6 +24,7 @@ import (
 
 	clientPkg "llmesh/client"
 	"llmesh/client/internal/stats"
+	"llmesh/pkg/upstream"
 	"llmesh/pkg/wsclient"
 )
 
@@ -36,6 +37,18 @@ type Server struct {
 	cfg  *clientPkg.Config
 	st   *stats.Stats
 	pool *wsclient.SlotPool
+
+	// drainTimeout is how long shutdown lets requests in flight finish;
+	// force ends the wait early.
+	drainTimeout time.Duration
+	force        <-chan struct{}
+}
+
+// SetDrain makes shutdown let requests in flight finish for up to timeout, or
+// until force is closed. Call before Run; without it they are cut off at once.
+func (s *Server) SetDrain(timeout time.Duration, force <-chan struct{}) {
+	s.drainTimeout = timeout
+	s.force = force
 }
 
 // New creates a Server. pool is the shared slot pool from the wsclient connection;
@@ -45,7 +58,8 @@ func New(cfg *clientPkg.Config, st *stats.Stats, pool *wsclient.SlotPool) *Serve
 	return &Server{cfg: cfg, st: st, pool: pool}
 }
 
-// Run starts the HTTP server and blocks until ctx is cancelled.
+// Run starts the HTTP server and blocks until ctx is cancelled and requests
+// in flight have finished or been cut off (see SetDrain).
 func (s *Server) Run(ctx context.Context, addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
@@ -60,17 +74,30 @@ func (s *Server) Run(ctx context.Context, addr string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	drained := make(chan struct{})
 	go func() {
+		defer close(drained)
 		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), s.drainTimeout)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		go func() {
+			select {
+			case <-s.force:
+				cancel()
+			case <-shutCtx.Done():
+			}
+		}()
+		if srv.Shutdown(shutCtx) != nil {
+			_ = srv.Close()
+		}
 	}()
 
 	log.Info("local API listening", "addr", addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return fmt.Errorf("local API: %w", err)
 	}
+	// ListenAndServe returns as soon as shutdown starts, not when it ends.
+	<-drained
 	return nil
 }
 
@@ -118,13 +145,13 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err = withChatTemplate(body, s.cfg.ChatTemplateOverride(envelope.Model))
+	body, err = withChatTemplate(body, s.cfg.ChatTemplateFor(envelope.Model))
 	if err != nil {
 		http.Error(w, `{"error":"invalid JSON"}`, http.StatusBadRequest)
 		return
 	}
 
-	target, err := url.Parse(endpoint)
+	target, err := url.Parse(upstream.JoinURL(endpoint, "/v1/chat/completions"))
 	if err != nil {
 		http.Error(w, `{"error":"invalid backend endpoint"}`, http.StatusInternalServerError)
 		return
@@ -148,7 +175,7 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		Director: func(req *http.Request) {
 			req.URL.Scheme = target.Scheme
 			req.URL.Host = target.Host
-			req.URL.Path = "/v1/chat/completions"
+			req.URL.Path, req.URL.RawPath = target.Path, target.RawPath
 			req.URL.RawQuery = ""
 			req.Host = target.Host
 			req.Body = io.NopCloser(bytes.NewReader(body))

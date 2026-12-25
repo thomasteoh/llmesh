@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"strings"
+	"time"
 
 	"llmesh/router/internal/authz"
 )
@@ -57,7 +59,18 @@ func (a *Admin) can(r *http.Request, action string, res authz.Resource) bool {
 		return false
 	}
 	return e.Can(authz.Request{Subject: a.subject(r), Action: action, Resource: res,
-		Context: authz.Context{CredentialKind: "session"}})
+		Context: a.sessionContext(r)})
+}
+
+// sessionContext is what a portal request tells policies about itself. The
+// lockout check in checkNoLockout must see the same attributes, except the
+// address, which no check made in advance can know.
+func (a *Admin) sessionContext(r *http.Request) authz.Context {
+	ctx := authz.Context{Time: time.Now(), CredentialKind: "session"}
+	if ip, err := netip.ParseAddr(a.clientIP(r)); err == nil {
+		ctx.SourceIP = ip
+	}
+	return ctx
 }
 
 // canDo asks about a router-wide action with no particular resource: the

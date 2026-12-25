@@ -3,7 +3,6 @@ package admin
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -28,9 +27,11 @@ type User struct {
 	// "member"), read by AddUser and the state.json import only. Roles live
 	// in role bindings; this field is not loaded back and changing it does
 	// nothing.
-	Role      string `json:"role"`
-	Disabled  bool   `json:"disabled"`
-	CSRFToken string `json:"csrf_token,omitempty"` // SHA-256 hash of current valid CSRF token
+	Role     string `json:"role"`
+	Disabled bool   `json:"disabled"`
+	// CSRFToken is no longer checked: each session has its own (sessions table).
+	// The column stays so that an older router can still open the database.
+	CSRFToken string `json:"csrf_token,omitempty"`
 
 	// Email is the address this user signs in with when email sign-in is
 	// configured. It is only accepted as an identity once EmailVerified is set,
@@ -111,11 +112,20 @@ func scanAPIKey(sc rowScanner) (APIKey, error) {
 		&created, &expires, &used, &k.CreatedBy, &scope); err != nil {
 		return APIKey{}, err
 	}
-	if scope != "" {
-		_ = json.Unmarshal([]byte(scope), &k.Scope)
+	if scope != "" && json.Unmarshal([]byte(scope), &k.Scope) != nil {
+		// Without its limits the key would reach everything its owner can, so
+		// an unreadable scope expires it, as an unreadable expiry does.
+		expires = "unreadable scope"
 	}
 	k.CreatedAt, _ = time.Parse(time.RFC3339, created)
-	k.ExpiresAt, _ = time.Parse(time.RFC3339, expires)
+	if expires != "" {
+		var err error
+		if k.ExpiresAt, err = time.Parse(time.RFC3339, expires); err != nil {
+			// An unreadable expiry can only come from a bad write, and counts as
+			// passed: that costs a reissued key, not a leak.
+			k.ExpiresAt = time.Unix(0, 0)
+		}
+	}
 	k.LastUsedAt, _ = time.Parse(time.RFC3339, used)
 	return k, nil
 }
@@ -224,28 +234,13 @@ func (sd *stateData) UnmarshalJSON(data []byte) error {
 
 // State is the mutable runtime state, persisted to a SQLite database.
 type State struct {
-	db *sql.DB
+	db *database
 
-	// aliasCache holds an immutable snapshot of alias→ranked targets, ordered by
-	// (priority, model). It is read on every inference request and dispatch cycle,
-	// so we cache it in memory and invalidate (store nil) on any alias mutation
-	// rather than hitting SQLite each call.
-	aliasCache atomic.Pointer[map[string][]types.AliasTarget]
-
-	// aliasNameCache is the tier-stripped view of aliasCache, for the many callers
-	// that only test membership. Derived from the same snapshot so the two can
-	// never disagree, and invalidated alongside it.
-	aliasNameCache atomic.Pointer[map[string][]string]
-
-	// optCache holds the request-optimization toggles. Read on the per-request
-	// hot path and per scheduler drain, so it is cached and invalidated (store
-	// nil) on any settings mutation rather than queried each call.
-	optCache atomic.Pointer[types.RequestOptimization]
+	// cache holds what the request path reads; see store.go.
+	cache atomic.Pointer[stateCache]
 
 	// authzEngine is the compiled access model; see access_store.go.
 	authzEngine atomic.Pointer[authz.Engine]
-	// pairingCache holds the scheduler's pairing inputs; see sharing_store.go.
-	pairingCacheHolder
 	// denials keeps recent refused accesses for the Policies tab.
 	denials denialLog
 
@@ -264,11 +259,35 @@ func dbPath(path string) string {
 	return path
 }
 
+// restrictDBFile makes sure other users of the machine cannot read the
+// database, which holds the OAuth and SMTP secrets. A new file is private to
+// the owner; an existing one keeps its group access, since a backup may use
+// it. SQLite gives the -wal and -shm files the mode of the database.
+func restrictDBFile(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if fi, err := os.Stat(p); err == nil && fi.Mode().Perm()&0o007 != 0 {
+			// Not the owner, or a filesystem without modes: nothing to do.
+			_ = os.Chmod(p, fi.Mode().Perm()&^0o007)
+		}
+	}
+	return nil
+}
+
 // LoadState opens (or creates) the SQLite database at path.
 // If path ends in .json it is converted to .db.
 // On first open, if a legacy state.json exists at the original path, its data is imported.
 func LoadState(path string) (*State, error) {
 	dbfile := dbPath(path)
+	if err := restrictDBFile(dbfile); err != nil {
+		return nil, fmt.Errorf("open state db: %w", err)
+	}
+	// This is the writing connection; reads get their own pool below.
+	//
 	// busy_timeout makes a writer wait for the lock instead of failing instantly
 	// with SQLITE_BUSY. SetMaxOpenConns(1) below already serialises this process's
 	// own writes, so this only matters when something else holds a handle on the
@@ -297,27 +316,33 @@ func LoadState(path string) (*State, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &State{db: db}
-	if err := s.maybeMigrateJSON(path, dbfile); err != nil {
+	reads, err := openReadPool(dbfile)
+	if err != nil {
 		db.Close()
+		return nil, fmt.Errorf("open state db for reading: %w", err)
+	}
+	s := &State{}
+	s.db = &database{w: db, r: reads, changed: s.invalidate}
+	if err := s.maybeMigrateJSON(path, dbfile); err != nil {
+		s.db.Close()
 		return nil, err
 	}
 	if err := s.migrateAccess(); err != nil {
-		db.Close()
+		s.db.Close()
 		return nil, fmt.Errorf("migrate access model: %w", err)
 	}
 	if err := s.pruneRetiredActions(); err != nil {
-		db.Close()
+		s.db.Close()
 		return nil, fmt.Errorf("prune retired permissions: %w", err)
 	}
 	// Fail closed: a router that cannot compile its access policies must not
 	// start and serve without them.
 	if err := s.ReloadAuthz(); err != nil {
-		db.Close()
+		s.db.Close()
 		return nil, err
 	}
 	if err := s.migrateSharing(); err != nil {
-		db.Close()
+		s.db.Close()
 		return nil, fmt.Errorf("migrate capacity sharing: %w", err)
 	}
 	return s, nil
@@ -376,6 +401,7 @@ func createSchema(db *sql.DB) error {
 			model      TEXT PRIMARY KEY,
 			input_ppm  INTEGER NOT NULL DEFAULT 0,
 			output_ppm INTEGER NOT NULL DEFAULT 0,
+			cached_ppm INTEGER, -- NULL: cached prompt tokens cost the input rate
 			basis      TEXT NOT NULL DEFAULT 'estimated',
 			updated_at TEXT NOT NULL DEFAULT ''
 		);
@@ -387,6 +413,7 @@ func createSchema(db *sql.DB) error {
 			requests          INTEGER NOT NULL DEFAULT 0,
 			prompt_tokens     INTEGER NOT NULL DEFAULT 0,
 			completion_tokens INTEGER NOT NULL DEFAULT 0,
+			cached_prompt_tokens INTEGER NOT NULL DEFAULT 0, -- part of prompt_tokens
 			PRIMARY KEY (bucket, owner, key_label, model)
 		);
 		CREATE INDEX IF NOT EXISTS idx_usage_hourly_owner ON usage_hourly(owner, bucket);
@@ -432,6 +459,11 @@ func createSchema(db *sql.DB) error {
 	// the same tier, which is exactly the load-spreading behaviour they had
 	// before preference existed — upgrading changes no routing decision.
 	_, _ = db.Exec(`ALTER TABLE model_aliases ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`)
+	// Prompt-cache accounting. Usage recorded before it counts as uncached, and
+	// a rate without a cached price charges every prompt token the same, so
+	// upgrading moves no figure.
+	_, _ = db.Exec(`ALTER TABLE usage_hourly ADD COLUMN cached_prompt_tokens INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE model_pricing ADD COLUMN cached_ppm INTEGER`)
 	// Per-user request-isolation flags, read once by migrateSharing, which
 	// turns them into policies; nothing reads them after that.
 	_, _ = db.Exec(`ALTER TABLE users ADD COLUMN send_isolation INTEGER NOT NULL DEFAULT 0`)
@@ -481,7 +513,9 @@ func createSchema(db *sql.DB) error {
 }
 
 // tableHasColumn reports whether the named table has the named column.
-func tableHasColumn(db *sql.DB, table, column string) bool {
+func tableHasColumn(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, table, column string) bool {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false
@@ -617,10 +651,19 @@ type AuditEntry struct {
 // RecordAudit appends an entry to the audit log. Errors are silently dropped
 // since audit logging must never break the action that triggered it.
 func (s *State) RecordAudit(actor, action, target, ip string) {
-	_, _ = s.db.Exec(
+	_, _ = s.db.execStat(
 		`INSERT INTO audit_log (at, actor, action, target, ip) VALUES (?, ?, ?, ?, ?)`,
 		time.Now().UTC().Format(time.RFC3339), actor, action, target, ip,
 	)
+}
+
+// auditRetention is how long audit entries are kept.
+const auditRetention = 365 * 24 * time.Hour
+
+// PruneAuditBefore deletes audit entries older than cutoff.
+func (s *State) PruneAuditBefore(cutoff time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM audit_log WHERE at < ?`, cutoff.UTC().Format(time.RFC3339))
+	return err
 }
 
 // GetAuditLog returns up to limit entries from the audit log, newest first.
@@ -663,11 +706,16 @@ func (s *State) maybeMigrateJSON(jsonPath, dbfile string) error {
 		return nil
 	}
 	data, err := os.ReadFile(candidateJSON)
-	if errors.Is(err, os.ErrNotExist) || len(data) == 0 {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	// A file that is there but cannot be read must stop startup: carrying on
+	// would look like a new install and offer setup to the first visitor.
 	if err != nil {
 		return fmt.Errorf("read legacy state: %w", err)
+	}
+	if len(data) == 0 {
+		return nil
 	}
 	var sd stateData
 	if err := json.Unmarshal(data, &sd); err != nil {
@@ -769,12 +817,27 @@ func scanUser(sc rowScanner) (User, error) {
 }
 
 func (s *State) LookupUser(username string) (User, bool) {
-	u, err := scanUser(s.db.QueryRow(
+	u, err := lookupUser(s.db, username)
+	return u, err == nil
+}
+
+// errNotFound tells an account that does not exist from one that could not be
+// read.
+var errNotFound = errors.New("not found")
+
+// lookupUser reads one user from the database or within a transaction.
+func lookupUser(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, username string) (User, error) {
+	u, err := scanUser(q.QueryRow(
 		`SELECT `+userColumns+` FROM users WHERE username = ?`, username))
-	if err != nil {
-		return User{}, false
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return User{}, fmt.Errorf("user %w: %s", errNotFound, username)
+	case err != nil:
+		return User{}, fmt.Errorf("read user %s: %w", username, err)
 	}
-	return u, true
+	return u, nil
 }
 
 // oauthIDColumns maps a provider key to the column holding its account id. It
@@ -914,10 +977,24 @@ func (s *State) AddFirstAdmin(u User) error {
 	return s.bumpAuthz()
 }
 
+// UpdateUser reads a user, applies fn, and writes the result in one
+// transaction, so concurrent updates to different fields all survive. fn runs
+// while the database is held and must not use State.
 func (s *State) UpdateUser(username string, fn func(*User)) error {
-	u, ok := s.LookupUser(username)
-	if !ok {
-		return fmt.Errorf("user not found: %s", username)
+	return s.updateUser(username, nil, fn)
+}
+
+// updateUser is UpdateUser, also recording what disabled the account when
+// disabledBy is not nil.
+func (s *State) updateUser(username string, disabledBy *string, fn func(*User)) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	u, err := lookupUser(tx, username)
+	if err != nil {
+		return err
 	}
 	before := u
 	fn(&u)
@@ -927,7 +1004,7 @@ func (s *State) UpdateUser(username string, fn func(*User)) error {
 		// to have verified, so the flag cannot outlive the address it refers to.
 		u.EmailVerified = false
 	}
-	_, err := s.db.Exec(
+	_, err = tx.Exec(
 		`UPDATE users SET password_hash = ?, disabled = ?, csrf_token = ?,
 		 email = ?, email_verified = ?,
 		 github_user_id = ?, github_login = ?, google_user_id = ?, google_email = ?,
@@ -941,17 +1018,24 @@ func (s *State) UpdateUser(username string, fn func(*User)) error {
 	if err != nil {
 		return identityConflictError(err)
 	}
-	s.invalidateAccess()
 	// Re-enabling clears whatever disabled the account.
-	if !u.Disabled && before.Disabled {
-		_, _ = s.db.Exec(`UPDATE users SET disabled_by = '' WHERE username = ?`, username)
+	if !u.Disabled && before.Disabled && disabledBy == nil {
+		disabledBy = new(string)
+	}
+	if disabledBy != nil {
+		if _, err := tx.Exec(`UPDATE users SET disabled_by = ? WHERE username = ?`, *disabledBy, username); err != nil {
+			return err
+		}
 	}
 	// A disabled account is already refused on every request; ending its
 	// sessions as well means re-enabling it later does not revive them.
 	if u.Disabled && !before.Disabled {
-		if err := s.RevokeSessions(username, ""); err != nil {
+		if _, err := tx.Exec(`DELETE FROM sessions WHERE username = ?`, username); err != nil {
 			return err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1137,11 +1221,11 @@ func (s *State) UpdateAPIKeyMaxConcurrent(keyHash string, limit int) error {
 }
 
 func (s *State) MaxConcurrentFor(key string) int {
-	k, ok := s.LookupAPIKey(key)
-	if !ok {
+	c := s.credentialFor(key)
+	if c == nil {
 		return 0
 	}
-	return k.MaxConcurrent
+	return c.key.MaxConcurrent
 }
 
 // RevokeAPIKey deletes a key identified by its hash.
@@ -1176,19 +1260,14 @@ func (s *State) APIKeyCount() int {
 // router's capacity with nothing in the portal showing why. A key with no
 // owning user row (a legacy key from before accounts existed) is unaffected.
 //
-// Every check goes through PrincipalActive, the same liveness test sessions
+// Every check goes through principalActive, the same liveness test sessions
 // and client tokens use, and a key past its expiry is refused.
 func (s *State) ValidAPIKey(key string) bool {
-	hash := HashSecret(key)
-	var owner, expires string
-	if err := s.db.QueryRow(`SELECT owner, expires_at FROM api_keys WHERE key_hash = ?`, hash).
-		Scan(&owner, &expires); err != nil {
+	c := s.credentialFor(key)
+	if c == nil || !c.usable() {
 		return false
 	}
-	if expired(expires) || !s.PrincipalActive(ownerPrincipal(owner)) {
-		return false
-	}
-	s.touch("api_keys", "key_hash", hash)
+	s.touch("api_keys", "key_hash", c.key.KeyHash)
 	return true
 }
 
@@ -1212,31 +1291,31 @@ func (s *State) touch(table, column, hash string) {
 		return
 	}
 	s.lastTouch.Store(k, now)
-	_, _ = s.db.Exec(`UPDATE `+table+` SET last_used_at = ? WHERE `+column+` = ?`, now.UTC().Format(time.RFC3339), hash)
+	_, _ = s.db.execStat(`UPDATE `+table+` SET last_used_at = ? WHERE `+column+` = ?`, now.UTC().Format(time.RFC3339), hash)
 }
 
 func (s *State) PriorityFor(key string) types.Priority {
-	k, ok := s.LookupAPIKey(key)
-	if !ok {
+	c := s.credentialFor(key)
+	if c == nil {
 		return types.PriorityNormal
 	}
-	return types.PriorityFromString(k.Priority)
+	return types.PriorityFromString(c.key.Priority)
 }
 
 func (s *State) OwnerFor(key string) string {
-	k, ok := s.LookupAPIKey(key)
-	if !ok {
+	c := s.credentialFor(key)
+	if c == nil {
 		return ""
 	}
-	return k.Owner
+	return c.key.Owner
 }
 
 func (s *State) LabelFor(key string) string {
-	k, ok := s.LookupAPIKey(key)
-	if !ok {
+	c := s.credentialFor(key)
+	if c == nil {
 		return ""
 	}
-	return k.Owner + "/" + k.Label
+	return c.key.Owner + "/" + c.key.Label
 }
 
 // --- Clients ---
@@ -1338,22 +1417,17 @@ func (s *State) SetClientReservedSlots(tokenHash, model string, slots int) error
 	if model == "any" {
 		model = "*"
 	}
-	sh := authz.Sharing{Mode: authz.ShareOpen}
-	if cur := s.ClientSharing(tokenHash); cur != nil {
-		sh = *cur
+	sh, err := s.editableSharing(tokenHash)
+	if err != nil {
+		return err
 	}
-	reserved := make(map[string]int, len(sh.ReservedSlots)+1)
-	for m, n := range sh.ReservedSlots {
-		reserved[m] = n
+	if sh.ReservedSlots == nil {
+		sh.ReservedSlots = map[string]int{}
 	}
 	if slots > 0 {
-		reserved[model] = slots
+		sh.ReservedSlots[model] = slots
 	} else {
-		delete(reserved, model)
-	}
-	sh.ReservedSlots = nil
-	if len(reserved) > 0 {
-		sh.ReservedSlots = reserved
+		delete(sh.ReservedSlots, model)
 	}
 	return s.SetClientSharing(tokenHash, sh)
 }
@@ -1444,45 +1518,6 @@ func hashToken(token string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (u User) ValidateCSRF(token string) bool {
-	if u.CSRFToken == "" || token == "" {
-		return false
-	}
-	h := hashToken(token)
-	return subtle.ConstantTimeCompare([]byte(u.CSRFToken), []byte(h)) == 1
-}
-
-// ConsumeCSRF validates a CSRF token for the given user and atomically
-// invalidates it (one-time use). Returns true if valid, false otherwise.
-func (s *State) ConsumeCSRF(username, token string) bool {
-	u, ok := s.LookupUser(username)
-	if !ok || u.CSRFToken == "" || token == "" {
-		return false
-	}
-	h := hashToken(token)
-	if subtle.ConstantTimeCompare([]byte(u.CSRFToken), []byte(h)) != 1 {
-		return false
-	}
-	s.db.Exec(`UPDATE users SET csrf_token = '' WHERE username = ?`, username)
-	return true
-}
-
-// RefreshCSRFToken generates a new CSRF token for the named user and persists it.
-// Returns the plaintext token (to embed in forms).
-func (s *State) RefreshCSRFToken(username string) (string, error) {
-	if _, ok := s.LookupUser(username); !ok {
-		return "", fmt.Errorf("user not found: %s", username)
-	}
-	token, err := generateCSRFToken()
-	if err != nil {
-		return "", err
-	}
-	if _, err := s.db.Exec(`UPDATE users SET csrf_token = ? WHERE username = ?`, hashToken(token), username); err != nil {
-		return "", err
-	}
-	return token, nil
-}
-
 // --- Model Aliases ---
 
 // AliasTargets returns the alias→ranked targets map, each target list ordered
@@ -1491,7 +1526,8 @@ func (s *State) RefreshCSRFToken(username string) (string, error) {
 // callers must not mutate it. The cache is rebuilt lazily after any alias
 // mutation invalidates it.
 func (s *State) AliasTargets() map[string][]types.AliasTarget {
-	if cached := s.aliasCache.Load(); cached != nil {
+	c := s.cached()
+	if cached := c.aliases.Load(); cached != nil {
 		return *cached
 	}
 	rows, err := s.db.Query(`SELECT alias, model, priority FROM model_aliases ORDER BY alias, priority, model`)
@@ -1507,7 +1543,9 @@ func (s *State) AliasTargets() map[string][]types.AliasTarget {
 			out[alias] = append(out[alias], t)
 		}
 	}
-	s.aliasCache.Store(&out)
+	if rows.Err() == nil {
+		c.aliases.Store(&out)
+	}
 	return out
 }
 
@@ -1515,7 +1553,8 @@ func (s *State) AliasTargets() map[string][]types.AliasTarget {
 // preferred-first ordering of AliasTargets. For callers that only need to know
 // which models an alias reaches. Cached and immutable; callers must not mutate it.
 func (s *State) AliasMap() map[string][]string {
-	if cached := s.aliasNameCache.Load(); cached != nil {
+	c := s.cached()
+	if cached := c.aliasNames.Load(); cached != nil {
 		return *cached
 	}
 	targets := s.AliasTargets()
@@ -1527,15 +1566,8 @@ func (s *State) AliasMap() map[string][]string {
 		}
 		out[alias] = models
 	}
-	s.aliasNameCache.Store(&out)
+	c.aliasNames.Store(&out)
 	return out
-}
-
-// invalidateAliases drops both alias caches. Every alias mutation must call this;
-// dropping only one would leave the two views disagreeing about the same alias.
-func (s *State) invalidateAliases() {
-	s.aliasCache.Store(nil)
-	s.aliasNameCache.Store(nil)
 }
 
 // AddAlias adds a target to an alias in the most-preferred tier (0), matching
@@ -1560,7 +1592,6 @@ func (s *State) AddAliasWithPriority(alias, model string, priority int) error {
 		}
 		return err
 	}
-	s.invalidateAliases()
 	return nil
 }
 
@@ -1608,7 +1639,6 @@ func (s *State) MoveAliasTarget(alias, model string, delta int) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.invalidateAliases()
 	return nil
 }
 
@@ -1620,7 +1650,6 @@ func (s *State) DeleteAlias(alias, model string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("alias %q → %q not found", alias, model)
 	}
-	s.invalidateAliases()
 	return nil
 }
 
@@ -1632,7 +1661,6 @@ func (s *State) DeleteAliasGroup(alias string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("alias %q not found", alias)
 	}
-	s.invalidateAliases()
 	return nil
 }
 
@@ -1642,6 +1670,7 @@ func (s *State) DeleteAliasGroup(alias string) error {
 // RequestOptimization struct. It is the single source of truth for which
 // toggles exist, used by both the reader and the validating writer.
 var optKeys = map[string]func(*types.RequestOptimization) *bool{
+	"reqopt.coalesce":           func(o *types.RequestOptimization) *bool { return &o.Coalesce },
 	"reqopt.coalesce_normalize": func(o *types.RequestOptimization) *bool { return &o.CoalesceNormalize },
 	"reqopt.prefix_affinity":    func(o *types.RequestOptimization) *bool { return &o.PrefixAffinity },
 	"reqopt.clean_requests":     func(o *types.RequestOptimization) *bool { return &o.CleanRequests },
@@ -1652,7 +1681,8 @@ var optKeys = map[string]func(*types.RequestOptimization) *bool{
 // RequestOpts returns the request-optimization toggles. The result is a cached
 // snapshot rebuilt lazily after any settings mutation; safe to call on the hot path.
 func (s *State) RequestOpts() types.RequestOptimization {
-	if cached := s.optCache.Load(); cached != nil {
+	c := s.cached()
+	if cached := c.opts.Load(); cached != nil {
 		return *cached
 	}
 	var o types.RequestOptimization
@@ -1670,12 +1700,14 @@ func (s *State) RequestOpts() types.RequestOptimization {
 			*accessor(&o) = value == "1"
 		}
 	}
-	s.optCache.Store(&o)
+	if rows.Err() == nil {
+		c.opts.Store(&o)
+	}
 	return o
 }
 
-// SetRequestOpt persists a single request-optimization toggle and invalidates
-// the cache. The key must be one of the known reqopt.* keys.
+// SetRequestOpt persists a single request-optimization toggle. The key must be
+// one of the known reqopt.* keys.
 func (s *State) SetRequestOpt(key string, enabled bool) error {
 	if _, ok := optKeys[key]; !ok {
 		return fmt.Errorf("unknown setting %q", key)
@@ -1691,7 +1723,6 @@ func (s *State) SetRequestOpt(key string, enabled bool) error {
 	); err != nil {
 		return err
 	}
-	s.optCache.Store(nil)
 	return nil
 }
 

@@ -17,15 +17,14 @@ func (k limitKeys) OwnerFor(string) string            { return "alice" }
 func (k limitKeys) LabelFor(key string) string        { return k.labels[key] }
 func (k limitKeys) MaxConcurrentFor(key string) int   { return 1 }
 
-type inFlightByKey map[string]int
-
-func (m inFlightByKey) KeyInFlight(label string) int { return m[label] }
-
 // The per-key limit counts that key's jobs, not every job its owner has in
 // flight: one busy key must not lock the owner's other keys out.
 func TestPerKeyConcurrencyCountsTheKey(t *testing.T) {
 	keys := limitKeys{labels: map[string]string{"sk-a": "alice/busy", "sk-b": "alice/idle"}}
-	h := &Handler{Keys: keys, Limits: keys, InFlight: inFlightByKey{"alice/busy": 1}}
+	h := &Handler{Keys: keys, Limits: keys}
+	if _, ok := h.active.acquire("alice/busy", 1); !ok {
+		t.Fatal("an idle key was refused")
+	}
 
 	send := func(key string) int {
 		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader("not json"))

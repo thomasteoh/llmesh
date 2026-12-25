@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 	"llmesh/shim/internal/backend"
 	"llmesh/shim/internal/stats"
 )
@@ -53,8 +54,11 @@ func handleBatch(ctx context.Context, req *types.InferenceRequest, spec *backend
 			return nil
 		}
 		log.Error("worker: batch error", "request_id", req.ID, "error", err)
-		_ = send(types.ErrorMsg{Type: "error", RequestID: req.ID, Message: err.Error()})
+		_ = send(upstream.ErrorMsg(req.ID, err))
 		return err
+	}
+	if res.Usage != nil {
+		st.TotalTokens.Add(int64(res.Usage.CompletionTokens))
 	}
 	_ = send(types.ChunkMsg{
 		Type:           "chunk",
@@ -71,11 +75,7 @@ func handleBatch(ctx context.Context, req *types.InferenceRequest, spec *backend
 }
 
 func handleStream(ctx context.Context, req *types.InferenceRequest, spec *backend.Spec, send func(any) error, st *stats.Stats) error {
-	firstToken := true
 	err := backend.RunStream(ctx, spec, req, func(c backend.Chunk) {
-		if firstToken && c.Delta != "" {
-			firstToken = false
-		}
 		if c.Usage != nil {
 			st.TotalTokens.Add(int64(c.Usage.CompletionTokens))
 		}
@@ -101,7 +101,7 @@ func handleStream(ctx context.Context, req *types.InferenceRequest, spec *backen
 			return nil
 		}
 		log.Error("worker: stream error", "request_id", req.ID, "error", err)
-		_ = send(types.ErrorMsg{Type: "error", RequestID: req.ID, Message: err.Error()})
+		_ = send(upstream.ErrorMsg(req.ID, err))
 		return err
 	}
 	return nil

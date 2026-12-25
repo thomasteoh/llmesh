@@ -71,7 +71,7 @@ func (s *sessionStore) lookup(id string) (string, bool) {
 	now := time.Now()
 	if prev, ok := s.lastSeen.Load(h); !ok || now.Sub(prev.(time.Time)) >= time.Minute {
 		s.lastSeen.Store(h, now)
-		_, _ = s.state.db.Exec(`UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?`, now.UTC().Format(time.RFC3339), h)
+		_, _ = s.state.db.execStat(`UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?`, now.UTC().Format(time.RFC3339), h)
 	}
 	return username, true
 }
@@ -102,6 +102,14 @@ func (s *State) RevokeSessions(username, keep string) error {
 	}
 	_, err := s.db.Exec(`DELETE FROM sessions WHERE username = ? AND id_hash <> ?`, username, hashToken(keep))
 	return err
+}
+
+// hasSessionFrom reports whether username has a live session begun at ip.
+func (s *State) hasSessionFrom(username, ip string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM sessions WHERE username = ? AND ip = ? AND expires_at > ?`,
+		username, ip, time.Now().UTC().Format(time.RFC3339)).Scan(&n)
+	return err == nil && n > 0
 }
 
 // SessionInfo describes one active session, for the user's own list.

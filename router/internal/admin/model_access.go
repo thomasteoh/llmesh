@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -24,14 +25,18 @@ import (
 // team row predates accounts and acts as a plain member, which is what every
 // key could do before.
 func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []string, attrs map[string]map[string]any) ([]string, string) {
-	k, ok := s.LookupAPIKey(key)
-	if !ok {
+	c := s.credentialFor(key)
+	if c == nil {
 		return nil, "invalid API key"
 	}
+	k := &c.key
 	if len(k.Scope.Endpoints) > 0 && endpoint != "" && !containsString(k.Scope.Endpoints, endpoint) {
 		return nil, "this API key may not use " + endpoint
 	}
-	subj := s.keySubject(k.Owner)
+	subj, err := s.cachedSubject(k.Owner)
+	if err != nil {
+		return nil, "access could not be checked; try again"
+	}
 	e := s.Authz()
 	if e == nil {
 		return nil, "access policies are not loaded"
@@ -74,25 +79,31 @@ func (s *State) AuthorizeModels(key, endpoint, sourceIP string, candidates []str
 	return allowed, reason
 }
 
-// keySubject builds the subject a key acts as.
-func (s *State) keySubject(owner string) authz.Subject {
+// keySubject builds the subject a key acts as. When the owner cannot be read
+// it returns the error and a subject with no roles, and the answer must not
+// be kept.
+func (s *State) keySubject(owner string) (authz.Subject, error) {
 	if t, ok := strings.CutPrefix(owner, "team:"); ok {
 		if subj, err := s.SubjectForTeam(t); err == nil {
-			return subj
+			return subj, nil
+		} else if !errors.Is(err, errNotFound) {
+			return authz.Subject{ID: owner, Kind: authz.KindTeam}, err
 		}
-		return authz.Subject{ID: owner, Kind: authz.KindTeam}
+		return authz.Subject{ID: owner, Kind: authz.KindTeam}, nil
 	}
 	if subj, err := s.SubjectFor(owner); err == nil {
-		return subj
+		return subj, nil
+	} else if !errors.Is(err, errNotFound) {
+		return authz.Subject{ID: ownerPrincipal(owner), Kind: authz.KindUser}, err
 	}
 	// Only a bare name — a key from before accounts existed — keeps member
 	// rights. A prefix other than team: names no principal here (such as
 	// the upstream: owners of the removed router federation) and gets none.
 	if strings.Contains(owner, ":") {
-		return authz.Subject{ID: owner, Kind: authz.KindUser}
+		return authz.Subject{ID: owner, Kind: authz.KindUser}, nil
 	}
 	return authz.Subject{ID: ownerPrincipal(owner), Kind: authz.KindUser,
-		Bindings: []authz.Binding{{Role: authz.RoleMember}}}
+		Bindings: []authz.Binding{{Role: authz.RoleMember}}}, nil
 }
 
 func containsString(list []string, s string) bool {
@@ -205,6 +216,10 @@ func (a *Admin) handleModelRuleSave(w http.ResponseWriter, r *http.Request) {
 	if p.Name == "" {
 		p.Name = fmt.Sprintf("%s %s for %s", effect, strings.Join(models, ", "), subjectSummary(p.Subject))
 	}
+	if msg := a.storedPolicyRefused(r, p.ID); msg != "" {
+		a.renderSettings(w, r, u, "", msg)
+		return
+	}
 	if err := a.state.SavePolicy(p, u.Username); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
@@ -221,8 +236,12 @@ func (a *Admin) handleModelRuleToggle(w http.ResponseWriter, r *http.Request) {
 		if p.ID != id {
 			continue
 		}
+		msg := a.storedPolicyRefused(r, id)
 		p.Enabled = !p.Enabled
-		if msg := a.policyRefused(r, p); msg != "" {
+		if msg == "" {
+			msg = a.policyRefused(r, p)
+		}
+		if msg != "" {
 			a.renderSettings(w, r, u, "", msg)
 			return
 		}
@@ -240,6 +259,10 @@ func (a *Admin) handleModelRuleToggle(w http.ResponseWriter, r *http.Request) {
 func (a *Admin) handleModelRuleDelete(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	id := r.FormValue("id")
+	if msg := a.storedPolicyRefused(r, id); msg != "" {
+		a.renderSettings(w, r, u, "", msg)
+		return
+	}
 	if err := a.state.DeletePolicy(id); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
@@ -251,11 +274,22 @@ func (a *Admin) handleModelRuleDelete(w http.ResponseWriter, r *http.Request) {
 // ModelAttrs describes a model for access policies from what the router
 // stores about it: pricing_basis is "actual" when an admin recorded that a
 // provider bills for it (a paid API) and "estimated" otherwise. A model with
-// no pricing row has no pricing_basis.
+// no pricing row has no pricing_basis. The caller must not modify the result.
 func (s *State) ModelAttrs(model string) map[string]any {
-	var basis string
-	if err := s.db.QueryRow(`SELECT basis FROM model_pricing WHERE model = ?`, model).Scan(&basis); err != nil || basis == "" {
+	c := s.cached()
+	if m := c.modelAttrs.Load(); m != nil {
+		return (*m)[model]
+	}
+	pricing, err := s.ModelPricingAll()
+	if err != nil {
 		return nil
 	}
-	return map[string]any{"pricing_basis": basis}
+	attrs := make(map[string]map[string]any, len(pricing))
+	for m, p := range pricing {
+		if p.Basis != "" {
+			attrs[m] = map[string]any{"pricing_basis": p.Basis}
+		}
+	}
+	c.modelAttrs.Store(&attrs)
+	return attrs[model]
 }

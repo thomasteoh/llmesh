@@ -8,10 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
+	"llmesh/pkg/wsclient"
 	shimPkg "llmesh/shim"
 	"llmesh/shim/internal/stats"
 	"llmesh/shim/internal/ws"
@@ -33,6 +32,7 @@ Config file fields (YAML):
   router_url      wss:// URL of the llmesh router         (required)
   router_token    client token from the admin UI           (required)
   max_concurrent  parallel jobs limit                      (default: 4)
+  shutdown_drain  wait for jobs in flight at shutdown      (default: 60s)
   models:
     - name:       model identifier (e.g. gpt-4o)
       context_size: 128000                                 (optional)
@@ -42,7 +42,9 @@ Config file fields (YAML):
         format:   "openai" or "anthropic" for type=http
         auth_type:  "bearer", "header", or "none"
         auth_value: token (${VAR} expanded from environment)
-        command:  shell command for type=command (${VAR} expanded)
+        command:  shell command for type=command (the shell expands ${VAR})
+        timeout, idle_timeout, max_tokens_field, extra_params,
+        default_max_tokens, native: see llmesh-shim(1)     (optional)
 `)
 	}
 	flag.Parse()
@@ -75,14 +77,16 @@ Config file fields (YAML):
 		}()
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
+	// The first signal starts a graceful shutdown, which lets jobs in flight
+	// finish for up to shutdown_drain; a second one stops without waiting.
+	ctx, force := wsclient.ShutdownSignals()
 
 	if isTerminal(os.Stderr) {
 		go runStatusLine(ctx, st, cfg.MaxConcurrent)
 	}
 
 	conn := ws.New(cfg, version, st)
+	conn.SetDrain(cfg.ShutdownDrainTimeout(), force)
 	conn.Run(ctx)
 	log.Info("llmesh-shim: shut down")
 }

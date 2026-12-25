@@ -26,7 +26,7 @@ func fakeBackend(t *testing.T, healthy *atomic.Bool) string {
 		case "/v1/models":
 			json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "fake-7b"}}})
 		case "/props":
-			w.Write([]byte(`{"n_ctx":8192,"total_slots":2}`))
+			w.Write([]byte(`{"default_generation_settings":{"n_ctx":8192},"total_slots":2}`))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -47,7 +47,7 @@ func TestProviderTracksBackendHealth(t *testing.T) {
 	url := fakeBackend(t, &healthy)
 	br := health.NewBreaker(nil)
 	p := &clientModelProvider{cfg: &clientPkg.Config{Models: []clientPkg.ModelConfig{{Endpoint: url}}},
-		breaker: br, backends: map[string]*backendState{}}
+		breaker: br, backends: map[int]*backendState{}}
 
 	if got := names(p); len(got) != 0 {
 		t.Fatalf("a backend still loading was advertised: %v", got)
@@ -89,5 +89,76 @@ func TestProviderTracksBackendHealth(t *testing.T) {
 	}
 	if got := names(p); len(got) != 0 {
 		t.Fatalf("a tripped model was advertised: %v", got)
+	}
+}
+
+func provider(models ...clientPkg.ModelConfig) *clientModelProvider {
+	return &clientModelProvider{cfg: &clientPkg.Config{Models: models},
+		breaker: health.NewBreaker(nil), backends: map[int]*backendState{}}
+}
+
+func TestProviderReportsContextSize(t *testing.T) {
+	var healthy atomic.Bool
+	healthy.Store(true)
+	url := fakeBackend(t, &healthy)
+
+	if ms, _ := provider(clientPkg.ModelConfig{Endpoint: url}).Models(context.Background()); ms[0].ContextSize != 8192 {
+		t.Errorf("detected context size = %d, want 8192", ms[0].ContextSize)
+	}
+	if ms, _ := provider(clientPkg.ModelConfig{Endpoint: url, ContextSize: 4096}).Models(context.Background()); ms[0].ContextSize != 4096 {
+		t.Errorf("configured context size = %d, want 4096", ms[0].ContextSize)
+	}
+
+	// No /props, and the context size only in /v1/models.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Write([]byte(`{"data":[{"id":"org/m","max_model_len":40960}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	if ms, _ := provider(clientPkg.ModelConfig{Name: "mine", Endpoint: srv.URL}).Models(context.Background()); ms[0].ContextSize != 40960 {
+		t.Errorf("context size from /v1/models = %d, want 40960", ms[0].ContextSize)
+	}
+}
+
+func TestTwoModelsOnOneEndpoint(t *testing.T) {
+	var healthy atomic.Bool
+	healthy.Store(true)
+	url := fakeBackend(t, &healthy)
+	p := provider(clientPkg.ModelConfig{Name: "a", Endpoint: url}, clientPkg.ModelConfig{Name: "b", Endpoint: url})
+	if _, slots := p.Models(context.Background()); slots != 2 {
+		t.Errorf("slots = %d, want the backend's 2", slots)
+	}
+	healthy.Store(false)
+	if got := names(p); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("after one missed check: %v, want [a b]", got)
+	}
+}
+
+// A backend that is up but fails to describe itself once keeps what was
+// known, rather than being registered with one slot and no context size.
+func TestUnansweredPropsKeepsLast(t *testing.T) {
+	var broken atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if broken.Load() && r.URL.Path != "/health" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Write([]byte(`{"data":[{"id":"m"}]}`))
+		case "/props":
+			w.Write([]byte(`{"default_generation_settings":{"n_ctx":8192},"total_slots":3}`))
+		}
+	}))
+	defer srv.Close()
+	p := provider(clientPkg.ModelConfig{Endpoint: srv.URL})
+	p.Models(context.Background())
+	broken.Store(true)
+	ms, slots := p.Models(context.Background())
+	if len(ms) != 1 || ms[0].ContextSize != 8192 || slots != 3 {
+		t.Errorf("after an unanswered probe: %+v, %d slots", ms, slots)
 	}
 }

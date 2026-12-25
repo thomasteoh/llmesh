@@ -16,6 +16,7 @@ func newMailTestAdmin(t *testing.T) (*Admin, *fakeSMTP) {
 	t.Helper()
 	a := newTestAdmin(t)
 	f := startFakeSMTP(t)
+	a.host = "llm.example.com"
 	if err := a.state.SetSMTP(f.config()); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +143,7 @@ func TestLoginPageOffersOnlyConfiguredMethods(t *testing.T) {
 	}
 
 	f := startFakeSMTP(t)
+	a.host = "llm.example.com"
 	if err := a.state.SetSMTP(f.config()); err != nil {
 		t.Fatal(err)
 	}

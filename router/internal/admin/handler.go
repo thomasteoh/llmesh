@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"llmesh/router/internal/hub"
@@ -40,12 +41,19 @@ type Admin struct {
 	// appended to asset URLs (?v=) so a redeploy that changes the CSS/JS forces
 	// browsers to fetch the new file instead of serving a stale cached copy.
 	assetVersion string
-	// trustProxy enables honouring X-Forwarded-For/Proto. Off by default so a
+	// proxyHops is how many trusted proxies add to X-Forwarded-For; warnXFF
+	// makes the note about a longer header appear once.
+	proxyHops int
+	warnXFF   sync.Once
+	// trustProxy enables honouring X-Forwarded-Proto/Host. Off by default so a
 	// direct client cannot spoof its IP to bypass rate limiting.
 	trustProxy bool
 
 	// authTokens holds outstanding email sign-in and address-verification links.
 	authTokens *authTokenStore
+
+	// failRequest ends a request that is still waiting, telling its caller why.
+	failRequest func(requestID, reason string)
 
 	// oauthOverrides replaces a provider's endpoints, and httpClient the client
 	// used to reach them. Both are empty/nil in production, where the real
@@ -55,9 +63,13 @@ type Admin struct {
 	httpClient     *http.Client
 }
 
-// SetTrustProxy configures whether proxy headers (X-Forwarded-For/Proto) are
-// honoured. Enable only when the router is behind a trusted reverse proxy.
-func (a *Admin) SetTrustProxy(v bool) { a.trustProxy = v }
+// SetProxyHops configures how many trusted reverse proxies are in front of the
+// router. 0 means none: proxy headers (X-Forwarded-*) are ignored.
+func (a *Admin) SetProxyHops(n int) { a.proxyHops, a.trustProxy = n, n > 0 }
+
+// SetRequestFailer wires how a request cancelled in the portal is reported to
+// its waiting caller.
+func (a *Admin) SetRequestFailer(fn func(requestID, reason string)) { a.failRequest = fn }
 
 // defaultConfiguredHost mirrors the fallback assigned in router/config.go when
 // no host is set in the config file. When a.host still equals this sentinel the
@@ -72,17 +84,36 @@ const defaultConfiguredHost = "llmesh.example.com"
 //  3. the host the browser actually used to reach the portal (auto-detection),
 //  4. the configured value as a last resort (the placeholder).
 func (a *Admin) effectiveHost(r *http.Request) string {
-	if h := a.state.PortalHost(); h != "" {
+	if h := a.configuredHost(); h != "" {
 		return h
-	}
-	if a.host != "" && a.host != defaultConfiguredHost {
-		return a.host
 	}
 	if h := requestHost(r, a.trustProxy); h != "" {
 		return h
 	}
 	return a.host
 }
+
+// configuredHost is the public hostname an operator set, in the portal or the
+// config file, or "" when neither has one.
+func (a *Admin) configuredHost() string {
+	if h := a.state.PortalHost(); h != "" {
+		return h
+	}
+	if a.host != defaultConfiguredHost {
+		return a.host
+	}
+	return ""
+}
+
+// mailBaseURL is the origin links in email point at. It is never taken from
+// the request: whoever asks for a sign-in link chooses the Host header, and
+// the link goes to somebody else's inbox. ok is false until a public address
+// is configured.
+func (a *Admin) mailBaseURL(r *http.Request) (base string, ok bool) {
+	return a.portalBaseURL(r), a.configuredHost() != ""
+}
+
+const noMailHost = "Email links need this router's public address, which is not set. An administrator can set it under Settings, General."
 
 // requestHost returns the host the client used to reach the router: the
 // X-Forwarded-Host set by a trusted proxy when trustProxy is enabled, otherwise
@@ -133,6 +164,9 @@ func New(statePath string, h *hub.Hub, q *queue.Queue, reqCount func() int64, s 
 	a.registerRoutes()
 	if names := state.unscopedOIDCAccounts(); len(names) > 0 {
 		a.log.Warn("admin: review accounts an earlier release created through token sign-in, as admins; disable any you do not recognise", "users", strings.Join(names, ", "))
+	}
+	if state.SMTP().Configured() && a.configuredHost() == "" {
+		a.log.Warn("admin: email sign-in is on but will not send links until the public address is set, in the portal under Settings, General or as host in config.yaml")
 	}
 	return a, nil
 }
@@ -238,8 +272,8 @@ func (a *Admin) registerRoutes() {
 	}))
 
 	// Auth (no session required)
-	mux.HandleFunc("/portal/login", a.requireRateLimit(a.handleLogin, 5))
-	mux.HandleFunc("/portal/setup", a.requireRateLimit(a.handleSetup, 5))
+	mux.HandleFunc("/portal/login", a.limitPosts(a.handleLogin, 5))
+	mux.HandleFunc("/portal/setup", a.limitPosts(a.handleSetup, 5))
 
 	// Alternative sign-in methods. Each route is registered unconditionally and
 	// each handler refuses when its method is not configured, so turning one off
@@ -308,20 +342,10 @@ func (a *Admin) registerRoutes() {
 	}))
 	mux.HandleFunc("/portal/clients/revoke", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleClientTokenRevoke)), 20))
 	mux.HandleFunc("/portal/clients/owner-slots", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleClientTokenOwnerSlots)), 20))
-	mux.HandleFunc("/portal/clients/config", a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		a.handleClientTokenConfig(w, r)
-	}))
-	mux.HandleFunc("/portal/clients/shim-config", a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		a.handleShimConfig(w, r)
-	}))
+	// These take the token in the body: a URL ends up in proxy logs and
+	// browser history.
+	mux.HandleFunc("/portal/clients/config", a.requireAuth(a.postWithCSRF(a.handleClientTokenConfig)))
+	mux.HandleFunc("/portal/clients/shim-config", a.requireAuth(a.postWithCSRF(a.handleShimConfig)))
 
 	mux.HandleFunc("/portal/model-aliases", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasCreate)), 20))
 	mux.HandleFunc("/portal/model-aliases/delete", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasDelete)), 20))

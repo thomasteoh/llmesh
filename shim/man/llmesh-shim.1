@@ -76,6 +76,16 @@ Must be a positive integer; defaults to
 .B 4
 if unset or zero.
 .TP
+.B shutdown_drain
+How long a SIGTERM or interrupt lets jobs in flight finish before the rest are
+handed back to the router to run elsewhere (default
+.BR 60s ).
+The router sends no new jobs meanwhile.
+A second signal stops at once;
+.B 0s
+hands jobs back without waiting.
+Needs a router that supports draining.
+.TP
 .B metrics_addr
 Optional address for the expvar HTTP metrics endpoint (e.g.\~\fI:9092\fR).
 If unset, the endpoint is not started.
@@ -102,6 +112,17 @@ See
 .B BACKENDS
 below.
 .SH BACKENDS
+Any backend can set:
+.TP
+.B timeout
+Limit on a whole request (default
+.BR 30m ).
+.TP
+.B idle_timeout
+Limit on silence from the backend while streaming, including the wait for the
+first output (default
+.BR 5m ).
+Raise it for a server that takes longer to start answering.
 .SS HTTP Backend (\fItype: http\fR)
 Routes requests to any HTTP API that speaks OpenAI or Anthropic protocol.
 .PP
@@ -164,6 +185,41 @@ Token or key value.
 Supports
 .I ${VAR}
 syntax; the value is expanded from the environment at startup.
+Any other
+.B $
+is left as it is.
+.TP
+.B max_tokens_field
+.RI ( format=openai
+only.)
+Name to send the token limit under,
+.I max_tokens
+or
+.IR max_completion_tokens .
+Defaults to
+.I max_completion_tokens
+for OpenAI's own API, whose reasoning models refuse the older name, and
+.I max_tokens
+for any other server.
+.TP
+.B extra_params
+.RI ( format=openai
+only.)
+Whether to send settings that OpenAI's API does not have, such as
+.BR top_k ,
+.B grammar
+and
+.BR chat_template_kwargs .
+Defaults to false for OpenAI's own API, which refuses requests that have them,
+and true for any other server.
+Set it to false for another server that refuses them.
+.TP
+.B default_max_tokens
+.RI ( format=anthropic
+only.)
+The
+.B max_tokens
+to send when the caller set none, since Anthropic requires one (default 4096).
 .TP
 .B native
 .RI ( format=anthropic
@@ -199,9 +255,11 @@ backend:
 .B command
 Shell command to run (passed to
 .IR sh\ \-c ).
-Supports
+The shell expands
 .I ${VAR}
-syntax expanded from the environment at startup.
+from the shim's environment when it runs the command.
+If the job is cancelled or times out, the command and everything it started
+are killed.
 .PP
 .SS Command Adapter Protocol
 .B Batch output
@@ -225,7 +283,9 @@ syntax expanded from the environment at startup.
 .fi
 .RE
 .PP
-Usage counts are optional on the final
+Any line may carry thinking in
+.BR reasoning_content .
+Usage counts are optional on the batch line and the final
 .I done=true
 line:
 .PP
@@ -257,10 +317,10 @@ fields that contain
 Any environment variable may be referenced with
 .I ${VAR}
 in
-.B auth_value
-and
-.B command
-fields.
+.BR auth_value ,
+where the shim expands it, and in
+.BR command ,
+where the shell does.
 .SH EXAMPLES
 .SS Run with a custom config file
 .nf

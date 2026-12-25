@@ -17,6 +17,11 @@ type Config struct {
 		// reverse proxy that sets them — otherwise a client can spoof its IP and
 		// bypass per-IP rate limiting. Default: false.
 		TrustProxyHeaders bool `yaml:"trust_proxy_headers"`
+		// TrustedProxyHops is how many proxies in front of the router add to
+		// X-Forwarded-For. The client address is that many entries from the
+		// right; entries further left are whatever the client sent. Used only
+		// with TrustProxyHeaders. Default: 1.
+		TrustedProxyHops int `yaml:"trusted_proxy_hops"`
 		// MaxRequestMB caps the inbound API request body size, in mebibytes.
 		// Raise it to accept multimodal requests (base64 images/audio), which
 		// easily exceed a text-only budget. Default: 8. Clamped to 15 so a body
@@ -32,7 +37,9 @@ type Config struct {
 		// ActivityMinutes is the maximum silence between tokens before a stream is aborted.
 		// Default: 5.
 		ActivityMinutes int `yaml:"activity_minutes"`
-		// BatchMinutes is the total timeout for non-streaming requests per attempt. Default: 10.
+		// BatchMinutes caps how long a worker may take over one non-streaming
+		// request, counted from its first sign of life. A worker that goes silent
+		// is caught sooner, by ActivityMinutes. Default: 60.
 		BatchMinutes int `yaml:"batch_minutes"`
 		// KeepAliveSeconds is the SSE keep-alive comment interval. Default: 15.
 		KeepAliveSeconds int `yaml:"keep_alive_seconds"`
@@ -50,7 +57,7 @@ func (c *Config) ResolvedTimeouts() Timeouts {
 	t := Timeouts{
 		TTFT:          15 * time.Minute,
 		Activity:      5 * time.Minute,
-		Batch:         10 * time.Minute,
+		Batch:         60 * time.Minute,
 		KeepAlive:     15 * time.Second,
 		Lease:         20 * time.Minute,
 		QueueMaxDepth: 0,
@@ -84,6 +91,15 @@ type Timeouts struct {
 	KeepAlive     time.Duration
 	Lease         time.Duration
 	QueueMaxDepth int
+}
+
+// ProxyHops is how many trusted proxies set X-Forwarded-For: 0 when proxy
+// headers are not trusted.
+func (c *Config) ProxyHops() int {
+	if !c.Server.TrustProxyHeaders {
+		return 0
+	}
+	return max(c.Server.TrustedProxyHops, 1)
 }
 
 // MaxRequestBytes returns the resolved inbound request body limit in bytes,

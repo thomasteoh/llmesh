@@ -171,3 +171,50 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return b
 }
+
+// A non-streaming job shows no output until it is finished, so keep-alives have
+// to be enough to keep its slot.
+func TestLeaseReaper_KeepAliveRenewsNonStreamingJob(t *testing.T) {
+	h := New(slog.Default())
+	c := trackExpiring(t, h, "c1", "req-batch")
+	h.mu.Lock()
+	rec := h.jobs["req-batch"]
+	rec.Req.Stream = false
+	h.jobs["req-batch"] = rec
+	h.mu.Unlock()
+
+	h.dispatch(c, mustJSON(t, map[string]any{"type": "chunk", "request_id": "req-batch", "delta": ""}))
+	h.handleExpiredLeases()
+	if !tracked(h, "req-batch") {
+		t.Error("a non-streaming job whose worker is reporting in was reaped")
+	}
+}
+
+// The caller of a reaped job is told, rather than left to time out.
+func TestLeaseReaper_ReportsTheFailure(t *testing.T) {
+	h := New(slog.Default())
+	var got []types.ErrorMsg
+	h.OnError = func(m types.ErrorMsg) { got = append(got, m) }
+	trackExpiring(t, h, "c1", "req-stuck")
+	h.handleExpiredLeases()
+	if len(got) != 1 || got[0].RequestID != "req-stuck" || !got[0].Final {
+		t.Errorf("errors = %+v, want one final error for req-stuck", got)
+	}
+}
+
+// Only the client holding a job may answer it.
+func TestDispatch_DropsChunksFromAClientNotHoldingTheJob(t *testing.T) {
+	h := New(slog.Default())
+	var got []string
+	h.OnChunk = func(m types.ChunkMsg) { got = append(got, m.Delta) }
+	a, b := &Client{ID: "a"}, &Client{ID: "b"}
+	h.clients["a"], h.clients["b"] = a, b
+	h.TrackJob("a", types.InferenceRequest{ID: "r"})
+
+	h.dispatch(b, mustJSON(t, map[string]any{"type": "chunk", "request_id": "r", "delta": "forged", "done": true}))
+	h.dispatch(a, mustJSON(t, map[string]any{"type": "chunk", "request_id": "r", "delta": "real", "done": true}))
+	h.dispatch(a, mustJSON(t, map[string]any{"type": "chunk", "request_id": "r", "delta": "late"}))
+	if len(got) != 1 || got[0] != "real" {
+		t.Errorf("delivered %q, want only the holder's answer", got)
+	}
+}

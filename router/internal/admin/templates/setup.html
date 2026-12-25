@@ -1,17 +1,15 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>llmesh &mdash; Setup</title>
-  <link rel="stylesheet" href="{{asset "admin.css"}}">
-  <script>(function(){var t;try{t=localStorage.getItem('llmesh-theme');}catch(e){}if(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:light)').matches)t='light';if(t)document.documentElement.setAttribute('data-theme',t);})();</script>
+  <title>Setup &middot; llmesh</title>
+  {{template "head-common"}}
 </head>
 <body class="auth-body">
-<div class="auth-card">
+<main class="auth-card">
   <div class="brand">llmesh</div>
-  <h1>First-run setup &mdash; create the initial admin account</h1>
-  {{if .Error}}<div class="form-error">{{.Error}}</div>{{end}}
+  <h1>Create the first account</h1>
+  <p class="auth-hint mb-3">This account owns the router: it can change every setting and add everyone else.</p>
+  {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
   <form method="POST" action="/portal/setup">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     <div class="form-group">
@@ -26,8 +24,8 @@
       <label for="confirm">Confirm password</label>
       <input id="confirm" name="confirm" type="password" autocomplete="new-password">
     </div>
-    <button type="submit">Create account</button>
+    <button type="submit" class="btn">Create account</button>
   </form>
-</div>
+</main>
 </body>
 </html>

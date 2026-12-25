@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -61,37 +64,6 @@ func (a *Admin) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		r = r.WithContext(context.WithValue(r.Context(), ctxUser, u))
 		next(w, a.withSubject(r, u))
-	}
-}
-
-// requireCSRF wraps a handler, validating the CSRF token on POST requests.
-// Token is extracted from the "csrf_token" form value or "X-CSRF-Token" header.
-// Returns 403 if the token is missing or invalid, then short-circuits.
-func (a *Admin) requireCSRF(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			next(w, r)
-			return
-		}
-		u := ctxGetUser(r)
-		// Extract token from form value or header
-		token := r.Header.Get("X-CSRF-Token")
-		if token == "" {
-			_ = r.ParseForm()
-			token = r.FormValue("csrf_token")
-		}
-		if !a.state.ConsumeCSRF(u.Username, token) {
-			// Refresh a new token so the page can re-render with a fresh one.
-			newToken, err := a.state.RefreshCSRFToken(u.Username)
-			if err == nil && newToken != "" {
-				if c, err := r.Cookie(sessionCookie); err == nil {
-					a.sessions.setCSRF(c.Value, newToken)
-				}
-			}
-			http.Error(w, "forbidden: invalid CSRF token", http.StatusForbidden)
-			return
-		}
-		next(w, r)
 	}
 }
 
@@ -194,28 +166,45 @@ func (a *Admin) handleLogin(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	username := r.FormValue("username")
 	password := r.FormValue("password")
-	u, ok := a.state.LookupUser(username)
-	if !ok {
-		// Run a dummy comparison so a missing user takes the same time as a
-		// wrong password, and return the same message — no user enumeration.
-		bcrypt.CompareHashAndPassword([]byte(dummyHash), []byte(password))
-		a.renderLogin(w, r, "", "Invalid credentials.")
+	ip := a.clientIP(r)
+	if a.passwordBlocked(username, ip) {
+		a.renderLogin(w, r, "", "Too many failed sign-ins for this account. Wait a few minutes and try again.")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
+	u, ok := a.state.LookupUser(username)
+	hash := u.PasswordHash
+	if hash == "" {
+		// No such user, or one that signs in some other way. Compare against
+		// a dummy so both take as long as a wrong password, and return the
+		// same message: no user enumeration.
+		hash = dummyHash
+		ok = false
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)); err != nil || !ok {
+		a.passwordFailed(username)
+		target := "unknown user"
+		if u.Username != "" {
+			target = u.Username
+		}
+		// An unknown name is not recorded: it is sometimes a password typed
+		// into the wrong field.
+		a.state.RecordAudit("", "auth.login.password.failed", target, ip)
 		a.renderLogin(w, r, "", "Invalid credentials.")
 		return
 	}
 	// "Account disabled" is only revealed to someone who supplied the correct
 	// password, so it does not leak account existence to an attacker.
 	if u.Disabled {
+		a.state.RecordAudit(username, "auth.login.password.refused", "account disabled", ip)
 		a.renderLogin(w, r, "", "Account disabled.")
 		return
 	}
 	if msg := managedElsewhere(u, "password"); msg != "" {
+		a.state.RecordAudit(username, "auth.login.password.refused", "managed by "+u.ManagedBy, ip)
 		a.renderLogin(w, r, "", msg)
 		return
 	}
+	a.state.RecordAudit(username, "auth.login.password", "", ip)
 	a.startSession(w, r, username)
 	http.Redirect(w, r, "/portal/", http.StatusFound)
 }
@@ -225,14 +214,8 @@ func (a *Admin) handleLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// Look up username BEFORE deleting the session.
-	var username string
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		username, _ = a.sessions.lookup(c.Value)
 		a.sessions.delete(c.Value)
-	}
-	if username != "" {
-		a.state.UpdateUser(username, func(user *User) { user.CSRFToken = "" })
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/portal", MaxAge: -1})
 	http.Redirect(w, r, "/portal/login", http.StatusFound)
@@ -263,20 +246,40 @@ func (a *Admin) handleSetupPost(w http.ResponseWriter, r *http.Request) {
 		a.renderStandalone(w, "setup", map[string]string{"Error": "Passwords do not match."})
 		return
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
+	if err := checkNewPassword(password); err != nil {
+		a.renderStandalone(w, "setup", map[string]string{"Error": err.Error()})
+		return
+	}
+	hash, err := HashPassword(password)
 	if err != nil {
 		a.renderStandalone(w, "setup", map[string]string{"Error": "Internal error."})
 		return
 	}
 	if err := a.state.AddFirstAdmin(User{
 		Username:     username,
-		PasswordHash: string(hash),
+		PasswordHash: hash,
 		Role:         "admin",
 	}); err != nil {
 		a.renderStandalone(w, "setup", map[string]string{"Error": err.Error()})
 		return
 	}
 	http.Redirect(w, r, "/portal/login", http.StatusFound)
+}
+
+// minPasswordLen applies to passwords as they are set. Existing ones keep
+// working whatever their length.
+const minPasswordLen = 8
+
+// checkNewPassword returns why a password may not be set, in words fit to
+// show the user.
+func checkNewPassword(pw string) error {
+	switch {
+	case utf8.RuneCountInString(pw) < minPasswordLen:
+		return fmt.Errorf("Password must be at least %d characters.", minPasswordLen) //nolint:staticcheck // shown to the user
+	case len(pw) > 72:
+		return errors.New("Password must be at most 72 bytes.") //nolint:staticcheck // bcrypt's limit; shown to the user
+	}
+	return nil
 }
 
 // HashPassword hashes a plaintext password using bcrypt.

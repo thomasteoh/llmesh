@@ -200,9 +200,11 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 			ActiveClients: 2,
 			APIKeyCount:   3,
 			TokenCount:    4,
-			ActiveModels:  []string{"llama3", "qwen"},
-			ActiveAliases: map[string][]string{"fast": {"llama3"}},
-			ModelAliases:  map[string][]string{"llama3": {"fast"}},
+			Models: []ModelViewRow{
+				{Name: "llama3", Context: contextWindow{Size: "32,768", Min: "8,192", Trained: "131,072"},
+					Modalities: []string{"text", "vision"}, Aliases: []string{"fast"}, State: "ready", Free: 1, Slots: 2},
+				{Name: "qwen", State: "busy", Slots: 1}, {Name: "mine", State: "unshared"}, {Name: "gpt", State: "denied"},
+			},
 			AliasChains: []AliasChainRow{{
 				Alias: "fast",
 				Targets: []AliasTargetRow{
@@ -216,7 +218,6 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 				{Name: "alice/mini", StatusClass: "offline", StatusLabel: "○ offline", LastSeen: "3m ago"},
 			},
 			StatsByModel: []StatRow{{Name: "llama3", Requests: 40, PromptTokens: 100, CompletionTokens: 200}},
-			StatsByUser:  []StatRow{{Name: "alice", Requests: 40, PromptTokens: 100, CompletionTokens: 200}},
 			QueueLen:     1,
 			QueueItems: []QueuedJobRow{{
 				ID: "q-1", Model: "llama3", Owner: "alice", APIKeyLabel: "prod",

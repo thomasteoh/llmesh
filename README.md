@@ -90,11 +90,13 @@ Affinity is a soft preference: by default any client can serve any user's reques
 - To keep a client serving only its owner, set its sharing to **Private** on the **Clients** page.
 - To keep someone's requests on their own hardware, add a deny policy on `client.use` for clients they do not own.
 
-A request that no client may serve waits (and eventually times out) rather than spilling onto hardware it is kept off — that is the intended trade-off. The per-user send and receive isolation switches of earlier releases were converted to exactly these policies on upgrade.
+A request that no connected client may serve is refused with a 503 rather than spilling onto hardware it is kept off, and `/v1/models` lists only what the calling key can reach. If the client goes offline while the request is queued, the request waits for it until it times out. The per-user send and receive isolation switches of earlier releases were converted to exactly these policies on upgrade.
 
 Model aliases allow multiple clients serving different implementations of the same model to be addressed by a single logical name (e.g., `gpt-4o` → `unsloth/qwen3-30b` or `llama3.1:70b`).
 
-An alias pointing at several *different* models is also a **fallback chain**. Each target carries a preference tier, ordered from the Dashboard under "Alias fallback order": a request goes to the most-preferred tier that has a free slot at that moment, and spills to the next while the one above is busy or has no worker online. That is how local hardware overflows to a paid API only under load. Targets sharing a tier are load-spread rather than ordered — the behaviour every alias had before tiers existed, and new targets land in tier 0, so upgrading changes no routing decision. Retries re-resolve the alias, so a failing model cannot trap a request on itself.
+To send a request to one particular client, ask for `model@owner/client`, for example `qwen3@thomas/gpu-box`, where `client` is the name of its client token. The owner can be left out when the client is your own or no other client you can use has that name. This works with aliases and `any` as well. The request goes to that client or nowhere: it waits if the client is busy, gets a `503` if the client is offline, and retries stay on it. Sharing rules, reserved slots and model access apply as usual. These names are not listed by `/v1/models`.
+
+An alias pointing at several *different* models is also a **fallback chain**. Each target carries a preference tier, ordered from the Dashboard under **Aliases**: a request goes to the most-preferred tier that has a free slot at that moment, and spills to the next while the one above is busy or has no worker online. That is how local hardware overflows to a paid API only under load. Targets sharing a tier are load-spread rather than ordered — the behaviour every alias had before tiers existed, and new targets land in tier 0, so upgrading changes no routing decision. Retries re-resolve the alias, so a failing model cannot trap a request on itself.
 
 ---
 
@@ -118,7 +120,7 @@ In short: an **API key (`sk-`)** lets someone ask llmesh for an answer; a **clie
 https://<your-router-host>/v1
 ```
 
-That host resolves in this order: an admin override set in the portal (**Settings → General → Public address**), then the `host` value from the router's `config.yaml`, then the address your browser used to reach the portal (auto-detected, honouring `X-Forwarded-Host` when the router runs behind a trusted proxy). Set it explicitly in the portal when the portal is reached over a different hostname than clients use. The portal shows the exact URL at the top of the **API Keys** page, and the WebSocket URL workers use (`wss://<host>/ws/client`) at the top of the **Clients** page. Everything else hangs off the base URL — `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/models`.
+That host resolves in this order: an admin override set in the portal (**Settings → General → Public address**), then the `host` value from the router's `config.yaml`, then the address your browser used to reach the portal (auto-detected, honouring `X-Forwarded-Host` when the router runs behind a trusted proxy). Set it explicitly in the portal when the portal is reached over a different hostname than clients use. The portal shows the exact URL at the top of the **API Keys** page, and the WebSocket URL workers use (`wss://<host>/ws/client`) under **Add a client** on the **Clients** page. (Links in email use only the first two.) Everything else hangs off the base URL — `/v1/chat/completions`, `/v1/messages`, `/v1/responses`, `/v1/models`.
 
 ```bash
 curl https://<your-router-host>/v1/chat/completions \
@@ -158,6 +160,14 @@ server:
 | `host` | No | auto-detected | Public hostname shown in the portal and written into generated client configs. Optional: when unset it is auto-detected from the request, and an admin can override it in the portal (Settings → General). |
 | `server.port` | No | `53002` | Port the router listens on |
 | `server.max_request_mb` | No | `8` | Max inbound request body size in MiB. Raise to accept multimodal requests (base64 images/audio); clamped to 15 so a body that clears ingress still fits the client WebSocket frame limit. |
+| `server.trust_proxy_headers` | No | `false` | Believe `X-Forwarded-For`, `-Proto` and `-Host`. Set only when a reverse proxy in front of the router sets them. |
+| `server.trusted_proxy_hops` | No | `1` | With `trust_proxy_headers`, how many proxies in a row add to `X-Forwarded-For`. The caller's address is that many entries from the right; anything further left was sent by the caller and is ignored. Set `2` for a CDN in front of nginx, for example, or every caller appears to be the CDN. |
+| `timeouts.ttft_minutes` | No | `15` | How long a request may wait for a worker to first report in, queueing included. |
+| `timeouts.activity_minutes` | No | `5` | How long a worker may go silent before its request is given up on (or, for a non-streaming request, retried). Workers report in at least once a minute while they work. |
+| `timeouts.batch_minutes` | No | `60` | The longest one non-streaming answer may take, counted from the worker's first report. The request then fails and is not retried. |
+| `timeouts.lease_minutes` | No | `20` | When a dispatched job's slot is reclaimed. Keep it at or above `ttft_minutes` + `activity_minutes`. |
+| `timeouts.keep_alive_seconds` | No | `15` | Interval of keep-alive comments to streaming callers. |
+| `timeouts.queue_max_depth` | No | `0` | Queued requests allowed before new ones get a 429. `0` is no limit. |
 
 **Start**
 
@@ -165,7 +175,7 @@ server:
 docker compose up -d
 ```
 
-The state database (admin users, API keys, client tokens, aliases, sign-in settings, audit log) is an embedded SQLite file created automatically on first run. It is mounted as a volume and persists across container restarts. A legacy `state.json` from older releases is imported automatically on first startup.
+The state database (admin users, API keys, client tokens, aliases, sign-in settings, audit log) is an embedded SQLite file created automatically on first run. It is mounted as a volume and persists across container restarts. Audit log entries are kept for a year. The file is readable only by its owner (and its group, for a file an earlier release created). A legacy `state.json` from older releases is imported automatically on first startup.
 
 **First-run setup**
 
@@ -213,6 +223,10 @@ Username and password always works. Four alternatives can be added under **Setti
 | **OpenID Connect** | An issuer URL, display name, client ID and secret, and token authentication method for any OIDC provider (Zitadel, Keycloak, Authentik, Entra ID). The provider's endpoints are read from its discovery document when you save. Same callback URL treatment. | Links their own account under **Settings → Account**, then signs in with **Continue with** *display name*. |
 | **Email link** | An SMTP relay (host, port, transport security, From address, optional credentials), with a **Send test** button that reports the relay's own error. | Adds an address under **Settings → Account** and confirms it by following the link sent to it, then requests a sign-in link from the login page. |
 
+New passwords must be 8 to 72 characters; shorter ones set earlier keep working. After 15 failed password attempts on one account, further attempts are held to one a minute, except from an address where that account is already signed in. Sign-ins and failed attempts are recorded in the audit log.
+
+Email links always use the address set under **Settings → General → Public address**, or `host` in `config.yaml`. With neither set, no links are sent and the page says so.
+
 All four are ways to reach an existing account, and by default never a way to obtain one (OpenID Connect can be set to create accounts; see below). A provider account nobody has linked and an address nobody has verified are both refused, and neither creates a user — accounts are still made by an admin under **Settings → Users**. Each identity belongs to one account: a second claim on the same provider account or the same verified address is rejected. A user may link several providers; any of them then signs them in.
 
 Each provider is matched on its immutable account id — GitHub's numeric user id, Google's OpenID Connect subject — and never on a handle or an address. Both of those can change, and once changed someone else can take them; a Google address in particular can be reassigned by a Workspace admin, and matching on it would hand over the llmesh account along with the mailbox. The handle or address is stored only to display, and is refreshed on each sign-in.
@@ -258,6 +272,8 @@ llmesh records prompt and completion tokens per hour, keyed by user, API key, an
 
 Rates are entered per million tokens, input and output separately, and are applied **at read time**. Setting a rate therefore prices that model's whole history, not just its future requests — so you can put a figure on traffic that ran long before anyone thought about billing. The trade-off is that editing a rate moves historical totals; there is no frozen ledger.
 
+When a backend reports how many prompt tokens it served from a prompt cache, that count is kept too, and an optional **cached input** rate prices those tokens separately, as most providers do. Left blank, cached tokens cost the input rate. Usage recorded before this existed counts as uncached.
+
 Each rate is tagged with a **basis**, and this is the part that matters:
 
 | Basis | Meaning |
@@ -294,7 +310,8 @@ models:
   - endpoint: "http://host.docker.internal:8080"    # name auto-detected from this endpoint
   - name: "unsloth/qwen3-30b-a3b"                    # or set the name explicitly
     endpoint: "http://host.docker.internal:8081"
-    # chat_template: "qwen2.5"                      # optional: override model's built-in Jinja template
+    # context_size: 32768                           # optional: context window, for backends that report none
+    # chat_template: "..."                          # optional: sent per request; llama.cpp ignores it
     # api_key: "sk-backend-key"                     # optional: sent as Authorization: Bearer to this endpoint
     # headers:                                      # optional: extra headers sent to this endpoint
     #   x-api-key: "gateway-token"
@@ -306,12 +323,13 @@ models:
 |-------|----------|---------|-------------|
 | `router_url` | Yes | — | WebSocket URL of the router (`wss://` for TLS, `ws://` for plain). An `https://` or `http://` address works too, and one with no path gets `/ws/client`, so the router's own address is enough |
 | `router_token` | Yes | — | Client token created in the router admin UI |
-| `max_concurrent` | No | auto | Max simultaneous inference jobs across router and local requests combined. When omitted, auto-detected from llama.cpp's reported slot count (falls back to 1). Set explicitly to override. |
-| `local_api_addr` | No | — | Bind address for a local OpenAI-compatible HTTP endpoint. When set, the client listens on this address and accepts `POST /v1/chat/completions` and `GET /v1/models` directly, routing to the appropriate llama.cpp backend without going through the router. Local requests share the same concurrency pool as router-dispatched jobs and take priority when slots are contested. The client tells the router how many slots local requests are using, so the router sends jobs to other clients meanwhile, and hands back any job that local requests leave no slot for so it runs elsewhere rather than waiting (routers from before this change do not support it, and there the job waits for the slot). Useful for other processes on the same host that want low-latency direct access. Browser requests (any `Origin` header) are refused, chat completions must be sent as `application/json`, and without `local_api_token` the endpoint only answers to a `Host` of localhost or an IP address. Example: `":8089"` |
-| `shutdown_drain` | No | `60s` | On SIGTERM or Ctrl-C, how long to let jobs in flight finish before handing the rest back to the router to run elsewhere. The router sends no new jobs meanwhile. A second signal stops at once; `0s` hands jobs back immediately. Give the process manager at least this long before it kills the client (Docker's default is 10s; the compose file allows 90s). Needs a router that supports draining; with an older one jobs are handed back at once. |
+| `max_concurrent` | No | auto | Max simultaneous inference jobs across router and local requests combined. When omitted, auto-detected from llama.cpp's reported slot count (falls back to 1; models on the same endpoint share its slots). Set explicitly to override. |
+| `local_api_addr` | No | — | Bind address for a local OpenAI-compatible HTTP endpoint. When set, the client listens on this address and accepts `POST /v1/chat/completions` and `GET /v1/models` directly, routing to the appropriate llama.cpp backend without going through the router. Local requests share the same concurrency pool as router-dispatched jobs and take priority when slots are contested. The client tells the router how many slots local requests are using, so the router sends jobs to other clients meanwhile, and hands back any job that local requests leave no slot for so it runs elsewhere rather than waiting (routers from before this change do not support it, and there the job waits for the slot). It works whether or not the router can be reached. Useful for other processes on the same host that want low-latency direct access. Browser requests (any `Origin` header) are refused, chat completions must be sent as `application/json`, and without `local_api_token` the endpoint only answers to a `Host` of localhost or an IP address. Example: `":8089"` |
+| `shutdown_drain` | No | `60s` | On SIGTERM or Ctrl-C, how long to let jobs in flight, and requests to the local API, finish before handing the rest back to the router to run elsewhere. The router sends no new jobs meanwhile. A second signal stops at once; `0s` hands jobs back immediately. Give the process manager at least this long before it kills the client (Docker's default is 10s; the compose file allows 90s). Needs a router that supports draining; with an older one jobs are handed back at once. |
 | `models[].name` | No | auto | Model name as callers will request it. When omitted, auto-detected from the endpoint's `/v1/models` and re-checked while connected. |
-| `models[].endpoint` | Yes | — | HTTP base URL of the llama.cpp server for this model. The client checks it every 15 seconds while connected: a backend that is not ready is not offered to the router, one that misses three checks in a row (while it has no requests running) is withdrawn, and it is offered again as soon as it answers. A model whose requests fail three times in a row is also withdrawn, for 30 seconds at first and doubling up to 10 minutes while it keeps failing. |
-| `models[].chat_template` | No | — | Override the model's built-in Jinja chat template (e.g. `"qwen2.5"`) |
+| `models[].endpoint` | Yes | — | HTTP base URL of the llama.cpp server for this model. A path prefix is kept, and a trailing slash or `/v1` makes no difference. The client checks it every 15 seconds while connected: a backend that is not ready is not offered to the router, one that misses three checks in a row (while it has no requests running) is withdrawn, and it is offered again as soon as it answers. A model whose requests fail three times in a row is also withdrawn, for 30 seconds at first and doubling up to 10 minutes while it keeps failing. |
+| `models[].context_size` | No | auto | Context window in tokens, advertised to the router. When omitted, read from llama.cpp's `/props`, or from `/v1/models` where a server reports it there (vLLM's `max_model_len`). Set it for backends that report none, such as MLX's server, or to advertise a different limit. The router shows it for the model and refuses a prompt it estimates to be longer than every client's window. |
+| `models[].chat_template` | No | — | Jinja chat template sent as `chat_template` with each request, for backends that accept one per request (vLLM with `--trust-request-chat-template`). llama.cpp ignores it: start `llama-server` with `--chat-template` or `--chat-template-file` instead. |
 | `models[].api_key` | No | — | Sent to the endpoint as `Authorization: Bearer <key>` on every request. Use for backends that require authentication (vLLM, LM Studio, llama.cpp `--api-key`, hosted OpenAI-compatible servers). |
 | `models[].headers` | No | — | Map of extra HTTP headers sent to the endpoint on every request (e.g. a gateway needing `x-api-key` or tenant routing). A header set here overrides one llmesh would otherwise send, including `Authorization`. |
 | `models[].modalities` | No | auto | Non-text input types this backend accepts, e.g. `["vision"]` or `["vision", "audio"]`. Auto-detected from llama.cpp `/props` when omitted. Set explicitly for backends that don't report capability (vLLM, hosted servers) so the router routes image/audio requests here. |
@@ -396,7 +414,7 @@ Where the numbers come from, in order of preference:
 
 The portal marks a figure as approximate when some of its samples came from the second path.
 
-**In the portal.** The **Dashboard** carries a summary row (generation speed, prompt eval speed, average TTFT, average queue wait) and adds *Gen tok/s*, *Prompt tok/s*, and *TTFT* to the chart's metric selector, grouped by model, user, or key over 24h/7d/30d/90d. The **Clients** page breaks the last 24 hours down per machine and per model on that machine, which is how you spot a box that has thermally throttled or loaded the wrong quantisation. Members see only their own requests; admins see everything.
+**In the portal.** The **Dashboard** carries a summary row (generation speed, prompt eval speed, average TTFT, average queue wait) and adds *Generation speed*, *Prompt speed*, and *First token* to the chart's metric selector, grouped by model, user, or key over 24h/7d/30d/90d. The **Clients** page breaks the last 24 hours down per machine and per model on that machine, which is how you spot a box that has thermally throttled or loaded the wrong quantisation. Members see only their own requests; admins see everything.
 
 Speeds are aggregated as total tokens ÷ total time rather than as a mean of per-request rates, so a three-token reply cannot weigh as heavily as a 4k-token one.
 
@@ -610,7 +628,7 @@ Replace `[HOST]` and `[PORT]` with your router's address (port default: `53002`)
 | `GET /v1/models` | List available models (OpenAI-compatible) |
 | `GET /v1/models/slots` | llmesh-specific: models the key can currently get a slot on, with available slot counts |
 | `GET /health` | Health check, with per-model activity and throughput (no auth) |
-| `GET /metrics` | Prometheus metrics, including inference speed percentiles (no auth) |
+| `GET /metrics` | Prometheus metrics, including inference speed percentiles; per model, never per user (no auth) |
 | `GET /` | Redirects to the portal |
 | `GET /portal` | Portal: sign-in, then the admin dashboard |
 | `POST /portal/api/token-login` | Portal session for an allowlisted machine account (off by default; needs a provider access token) |
@@ -665,6 +683,19 @@ All `/v1/*` endpoints require `Authorization: Bearer <api-key>`.
 - `totals` is cumulative since the router started; `recent` covers the rolling `window_seconds` only, the same 10-minute window `/metrics` reports percentiles over.
 - The percentile blocks are omitted rather than zeroed when nothing was measured: batch requests never observe `ttft_ms`, and throughput needs a backend that reports timings.
 
+### Errors from the model's backend
+
+Errors come in the shape of the API you called. If output has already been streamed, the 200 has been sent, so the error arrives as an event in the stream.
+
+| Backend's answer | What the caller gets | Retried by the router |
+|------------------|----------------------|-----------------------|
+| 400, 413, 422 | The same status, with the backend's reason | No |
+| 429, 529 | The same status, and its `Retry-After` if it sent one | On another client that can serve it, if there is one. Otherwise no, so the caller can back off |
+| 503 | 503, after the retries | Up to 3 attempts |
+| Anything else, including 401 and 403 | 502 without details. The key refused was the worker's, not the caller's. | Up to 3 attempts |
+
+Workers from before this was added send no status. Their errors are reported as 502.
+
 ---
 
 ## Project Structure
@@ -696,6 +727,7 @@ llmesh/
 │   └── internal/                 # Backends (http, command) + WebSocket connection
 ├── pkg/
 │   ├── types/                    # Shared message types
+│   ├── upstream/                 # Shared HTTP model-server code (used by client + shim)
 │   └── wsclient/                 # Shared WebSocket client (used by client + shim)
 ├── docker-compose.yml            # Router service (build from source)
 ├── docker-compose.client.yml     # Client service (build from source)

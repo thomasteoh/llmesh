@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"llmesh/pkg/types"
@@ -56,6 +57,21 @@ func TestAnalyzeMessages(t *testing.T) {
 			t.Errorf("modalities = %v, want [audio vision]", mods)
 		}
 	})
+}
+
+func TestTextWords(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		min, max   int // in tokens
+	}{
+		{"prose", strings.Repeat("the quick brown fox ", 100), 400, 600},
+		{"japanese", strings.Repeat("日本語", 1000), 1000, 2500},
+		{"minified code", strings.Repeat("a.b(c,d);", 1000), 1200, 6000},
+	} {
+		if got := types.EstimateTokens(textWords(tc.text), 0); got < tc.min || got > tc.max {
+			t.Errorf("%s: %d tokens, want %d to %d", tc.name, got, tc.min, tc.max)
+		}
+	}
 }
 
 func TestMaxRequestBytes(t *testing.T) {

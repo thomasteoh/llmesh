@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"llmesh/pkg/types"
+	"llmesh/pkg/upstream"
 )
 
 func TestBackendErrorCarriesReason(t *testing.T) {
@@ -32,9 +33,9 @@ func TestBackendErrorCarriesReason(t *testing.T) {
 		}))
 		err := New(srv.URL, nil).Infer(context.Background(), types.InferenceRequest{Model: "m"}, "", func(Chunk) {})
 		srv.Close()
-		var be *BackendError
+		var be *upstream.Error
 		if !errors.As(err, &be) {
-			t.Fatalf("%d: error %v is not a BackendError", tc.status, err)
+			t.Fatalf("%d: error %v is not an upstream.Error", tc.status, err)
 		}
 		if be.Status != tc.status || be.Message != tc.want || be.Final() != tc.final {
 			t.Errorf("%d: got status %d message %q final %v; want %q final %v", tc.status, be.Status, be.Message, be.Final(), tc.want, tc.final)
