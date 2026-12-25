@@ -1,0 +1,32 @@
+name: Vulnerabilities
+
+# Reports known vulnerabilities that llmesh's own code can reach, in its
+# dependencies and in the Go release it is built with. Separate from the tests
+# so that a newly published advisory does not hold up a release. Runs weekly
+# because advisories appear without anything here changing.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache: true
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
