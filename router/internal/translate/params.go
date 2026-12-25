@@ -49,3 +49,6 @@ func setParam(params *map[string]json.RawMessage, key string, v json.RawMessage)
 func isNull(v json.RawMessage) bool {
 	return len(v) == 0 || string(v) == "null"
 }
+
+// ForwardsParam reports whether ingress carries a setting to workers.
+func ForwardsParam(name string) bool { return forwardedParams[name] }

@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"llmesh/pkg/types"
+	"llmesh/router/internal/behaviour"
 	"llmesh/router/internal/clientip"
 	"llmesh/router/internal/dedup"
 	"llmesh/router/internal/reqopt"
@@ -76,7 +78,12 @@ type Canceller interface {
 // *admin.State. It returns the subset of candidates permitted at endpoint and,
 // when none are, a reason fit for the caller.
 type ModelAuthorizer interface {
-	AuthorizeModels(key, endpoint, sourceIP string, candidates []string, attrs map[string]map[string]any) ([]string, string)
+	//
+	// asked is the name the request used. A key scoped to an alias by name may
+	// use the alias's targets through it, and only through it.
+	AuthorizeModels(key, endpoint, sourceIP, asked string, candidates []string, attrs map[string]map[string]any) ([]string, string)
+	// ScopeAliases lists the aliases a key is scoped to by name.
+	ScopeAliases(key string) []string
 }
 
 // ModelAttrSource describes a model for access policies. *hub.Hub supplies
@@ -124,7 +131,8 @@ type Handler struct {
 	Fleet       FleetSource   // connected clients; nil = none
 	Pairing     PairingPolicy // optional; nil = every client serves everyone
 	Aliases     AliasStore
-	Opts        OptStore // optional; nil = no request optimization
+	Rules       AliasRules // optional; nil = aliases only choose models
+	Opts        OptStore   // optional; nil = no request optimization
 	Stats       StatsRecorder
 	Usage       UsageRecorder
 	Queue       Enqueuer
@@ -374,7 +382,7 @@ func (h *Handler) enqueue(
 	// any candidate is permitted, and the request carries the permitted set
 	// so dispatch never resolves it to one that is not.
 	if h.Access != nil {
-		allowed, reason := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), candidates, h.modelAttrs(candidates))
+		allowed, reason := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), model, candidates, h.modelAttrs(candidates))
 		if len(allowed) == 0 {
 			apiLogger().Warn("api: model access denied", "model", req.Model, "key", maskKey(key), "reason", reason, "ip", h.policyIP(r))
 			writeError(w, http.StatusForbidden, "permission_error", "", fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
@@ -407,6 +415,19 @@ func (h *Handler) enqueue(
 			req.AllowedModels = allowed
 			candidates = allowed
 		}
+	}
+
+	// What the alias does to its requests, before anything measures, compares
+	// or sends the prompt.
+	rules, err := h.rulesFor(model)
+	if err != nil {
+		apiLogger().Error("api: alias behaviour could not be read", "error", err, "model", req.Model)
+		serviceUnavailable(w, fmt.Sprintf("model %q is not set up correctly; ask whoever runs this router", req.Model))
+		return
+	}
+	if err := rules.Apply(req); err != nil {
+		badRequest(w, err.Error())
+		return
 	}
 
 	// A request with the caller's own body attached goes natively only to a
@@ -484,6 +505,9 @@ func (h *Handler) enqueue(
 	// Answers are kept per user, and only repeated for a request that may use
 	// the same models by the same names.
 	scope := owner + "|" + strings.Join(req.AllowedModels, ",")
+	if rules.Checks() {
+		scope += "|checked"
+	}
 	var plan cachePlan
 	cacheKey := ""
 	if h.Cache != nil {
@@ -559,6 +583,23 @@ func (h *Handler) enqueue(
 	// coalesced onto. When followers remain, a pump takes over the stream, and
 	// this handler leaves the request and its cleanup to it.
 	also := &tap{dedup: h.Dedup, hash: hash}
+	also.again = func() {
+		queued.Attempts = req.Attempts
+		h.Queue.Push(queued)
+		h.Scheduler.Wake()
+	}
+	if rules.Checks() {
+		also.check = &checker{h: h, req: req, rules: rules, messages: req.Messages,
+			push: func(messages []types.Message, models []string) {
+				queued.ID, queued.Messages, queued.EnqueuedAt = req.ID, messages, time.Now()
+				if models != nil {
+					queued.AllowedModels = models
+				}
+				also.again()
+			},
+			others: func(served string) []string { return h.otherModels(req, candidates, served) },
+		}
+	}
 	if plan.store {
 		also.rec = h.Cache.Record(cacheKey)
 		w.Header().Set("X-Cache", "MISS")
@@ -673,7 +714,7 @@ func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, 
 func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-chan types.ChunkMsg, partial partialAnswer) {
 	hash := also.hash
 	defer h.Dedup.Unregister(hash)
-	defer h.Correlation.Delete(req.ID)
+	defer func() { h.Correlation.Delete(req.ID) }() // the ID may change
 
 	// The followers' own handlers count no tokens, so this has to. partial
 	// starts with what the original caller had received.
@@ -692,9 +733,14 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-
 				apiLogger().Warn("api: coalesced stream ended without completion", "request_id", req.ID)
 				return
 			}
+			raw := chunk
+			chunk, next := also.receive(raw)
+			if next != nil {
+				ch, partial = next, partialAnswer{} // counted already
+			}
 			also.forward(chunk)
 			if !chunk.Requeued {
-				partial.add(chunk)
+				partial.add(raw)
 			}
 			if chunk.Done {
 				h.recordDone(req, chunk, partial)
@@ -810,6 +856,11 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				streamError("response ended unexpectedly")
 				return
 			}
+			raw := chunk
+			chunk, next := also.receive(raw)
+			if next != nil {
+				ch, partial = next, partialAnswer{} // counted already
+			}
 			if chunk.Requeued {
 				also.forward(chunk)
 				started = false
@@ -827,7 +878,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				}
 			}
 			resetActivity()
-			partial.add(chunk)
+			partial.add(raw)
 			if chunk.Delta != "" && firstTokenAt.IsZero() {
 				firstTokenAt = time.Now()
 			}
@@ -999,6 +1050,11 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				serviceUnavailable(w, "response ended unexpectedly")
 				return
 			}
+			raw := chunk
+			chunk, next := also.receive(raw)
+			if next != nil {
+				ch, partial = next, partialAnswer{} // counted already
+			}
 			if chunk.Requeued {
 				also.forward(chunk)
 				started = false
@@ -1011,7 +1067,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				overall.Reset(batch)
 			}
 			idle.Reset(activity)
-			partial.add(chunk)
+			partial.add(raw)
 			also.forward(chunk)
 			if chunk.Model != "" {
 				servedModel = chunk.Model
@@ -1090,8 +1146,10 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				// output as it arrived; drop it so the retry's response does
 				// not arrive appended to it.
 				also.reset()
-				h.Queue.Push(*req)
-				h.Scheduler.Wake()
+				partial = partialAnswer{}
+				if also != nil {
+					also.again()
+				}
 				started = false
 				overall.Stop()
 				idle.Reset(h.ttftTimeout())
@@ -1280,23 +1338,23 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 	}
 	// Counting is part of the messages API, so a key scoped away from
 	// /v1/messages, or from this model, may not count either.
+	var aliases map[string][]string
+	if h.Aliases != nil {
+		aliases = h.Aliases.AliasMap()
+	}
+	model, fl, _, err := h.fleetFor(h.Keys.OwnerFor(key)).target(req.Model, aliases)
+	if err != nil {
+		badRequest(w, err.Error())
+		return
+	}
 	if h.Access != nil {
-		var aliases map[string][]string
-		if h.Aliases != nil {
-			aliases = h.Aliases.AliasMap()
-		}
-		model, fl, _, err := h.fleetFor(h.Keys.OwnerFor(key)).target(req.Model, aliases)
-		if err != nil {
-			badRequest(w, err.Error())
-			return
-		}
 		candidates := fl.candidates(model, aliases)
 		if len(candidates) == 0 {
 			// No worker serves it right now. Counting needs none, so
 			// judge the name as asked rather than refuse outright.
 			candidates = []string{model}
 		}
-		if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
+		if allowed, reason := h.Access.AuthorizeModels(key, "/v1/messages", h.policyIP(r), model, candidates, h.modelAttrs(candidates)); len(allowed) == 0 {
 			b, _ := json.Marshal(fmt.Sprintf("access to model %q denied: %s", req.Model, reason))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
@@ -1304,9 +1362,14 @@ func (h *Handler) countTokens(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// What the alias adds is part of the prompt. One that would refuse the
+	// request does so when it is sent.
+	if rules, err := h.rulesFor(model); err == nil {
+		rules.Apply(req)
+	}
 	wordCount, _ := analyzeMessages(req)
 	tokens := types.EstimateTokens(wordCount, 0)
-	if req.Native.Required {
+	if req.Native != nil && req.Native.Required {
 		// Nothing was converted to count words in; fall back to the body's
 		// size at about four bytes a token.
 		tokens = len(body) / 4
@@ -1338,7 +1401,8 @@ func (h *Handler) ModelList() http.HandlerFunc {
 		if h.Aliases != nil {
 			aliasMap = h.Aliases.AliasMap()
 		}
-		permitted := h.permittedModels(key, r, models)
+		permitted := h.permittedModels(key, r, "", models)
+		throughAlias := h.scopedAliases(key, r, aliasMap)
 
 		type modelEntry struct {
 			ID            string `json:"id"`
@@ -1378,6 +1442,10 @@ func (h *Handler) ModelList() http.HandlerFunc {
 			usable := false
 			for _, t := range targets {
 				ctx, ok := ctxByModel[t]
+				if !ok && throughAlias[alias][t] && fl.serves([]string{t}) {
+					ctx, _ = fl.contextLimit([]string{t})
+					ok = true
+				}
 				if !ok {
 					continue
 				}
@@ -1426,12 +1494,15 @@ func (h *Handler) ModelSlots() http.HandlerFunc {
 		for _, s := range slots {
 			names = append(names, s.Model)
 		}
-		permitted := h.permittedModels(key, r, names)
+		permitted := h.permittedModels(key, r, "", names)
+		var throughAlias map[string]map[string]bool
 
 		// Invert alias→targets into model→[]aliases.
 		aliasesByModel := make(map[string][]string)
 		if h.Aliases != nil {
-			for alias, targets := range h.Aliases.AliasMap() {
+			aliases := h.Aliases.AliasMap()
+			throughAlias = h.scopedAliases(key, r, aliases)
+			for alias, targets := range aliases {
 				for _, t := range targets {
 					aliasesByModel[t] = append(aliasesByModel[t], alias)
 				}
@@ -1460,6 +1531,19 @@ func (h *Handler) ModelSlots() http.HandlerFunc {
 				ContextWindow:  s.ContextSize,
 				Aliases:        al,
 			})
+		}
+		// A key scoped to an alias knows its models only by that name. They may
+		// share the same slots, so the alias has those of its best one.
+		for alias, models := range throughAlias {
+			best := slotEntry{Model: alias}
+			for _, s := range slots {
+				if models[s.Model] && !permitted[s.Model] && s.AvailableSlots > best.AvailableSlots {
+					best.AvailableSlots, best.TotalSlots, best.ContextWindow = s.AvailableSlots, s.TotalSlots, s.ContextSize
+				}
+			}
+			if best.AvailableSlots > 0 {
+				entries = append(entries, best)
+			}
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Model < entries[j].Model })
 
@@ -1605,17 +1689,61 @@ func (h *Handler) modelAttrs(models []string) map[string]map[string]any {
 }
 
 // permittedModels returns the subset of models the key may use, as a set, or
-// nil when no authorizer is configured (everything is permitted).
-func (h *Handler) permittedModels(key string, r *http.Request, models []string) map[string]bool {
+// nil when no authorizer is configured (everything is permitted). asked is the
+// alias they are reached by, if any.
+func (h *Handler) permittedModels(key string, r *http.Request, asked string, models []string) map[string]bool {
 	if h.Access == nil {
 		return nil
 	}
-	allowed, _ := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), models, h.modelAttrs(models))
+	allowed, _ := h.Access.AuthorizeModels(key, r.URL.Path, h.policyIP(r), asked, models, h.modelAttrs(models))
 	set := make(map[string]bool, len(allowed))
 	for _, m := range allowed {
 		set[m] = true
 	}
 	return set
+}
+
+// scopedAliases returns, for each alias the key is scoped to by name, the
+// targets it may reach that way.
+func (h *Handler) scopedAliases(key string, r *http.Request, aliases map[string][]string) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	if h.Access == nil {
+		return out
+	}
+	for _, alias := range h.Access.ScopeAliases(key) {
+		if targets := aliases[alias]; len(targets) > 0 {
+			out[alias] = h.permittedModels(key, r, alias, targets)
+		}
+	}
+	return out
+}
+
+func (h *Handler) rulesFor(alias string) (*behaviour.Rules, error) {
+	if h.Rules == nil {
+		return nil, nil
+	}
+	return h.Rules.AliasRules(alias)
+}
+
+// otherModels lists the candidates for a request, without the one named, that
+// can take it now; nil if there are none.
+func (h *Handler) otherModels(req *types.InferenceRequest, candidates []string, not string) []string {
+	fl := h.fleetFor(req.Owner)
+	if req.TargetClient != "" {
+		fl.clients = slices.DeleteFunc(fl.clients, func(c fleetClient) bool { return c.Token != req.TargetClient })
+	}
+	var out []string
+	for _, m := range candidates {
+		one := []string{m}
+		if m == not || !fl.serves(one) || !fl.takesInput(one, req.Modalities) {
+			continue
+		}
+		if largest, unknown := fl.contextLimit(one); largest > 0 && !unknown && largest < req.ContextTokens {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // policyIP is the caller's address, for access policies and the log.

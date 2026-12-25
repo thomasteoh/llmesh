@@ -108,6 +108,7 @@ type stateCache struct {
 
 	aliases    atomic.Pointer[map[string][]types.AliasTarget]
 	aliasNames atomic.Pointer[map[string][]string] // aliases without tiers
+	aliasRules atomic.Pointer[map[string]aliasRules]
 	opts       atomic.Pointer[types.RequestOptimization]
 	modelAttrs atomic.Pointer[map[string]map[string]any]
 	pricing    atomic.Pointer[map[string]ModelPricing]

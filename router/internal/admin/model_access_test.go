@@ -18,23 +18,23 @@ func TestAuthorizeModels(t *testing.T) {
 	s.AddAPIKey(testAPIKey("v", "vic", "sk-vic-1", "normal"))
 
 	models := []string{"gpt-4o", "qwen3-30b", "llama3"}
-	got, _ := s.AuthorizeModels("sk-ann-1", "/v1/chat/completions", "10.0.0.1", models, nil)
+	got, _ := s.AuthorizeModels("sk-ann-1", "/v1/chat/completions", "10.0.0.1", "", models, nil)
 	if len(got) != 3 {
 		t.Fatalf("default grant: %v", got)
 	}
 	// A viewer holds no model.use at all.
-	if got, reason := s.AuthorizeModels("sk-vic-1", "", "", models, nil); len(got) != 0 || reason == "" {
+	if got, reason := s.AuthorizeModels("sk-vic-1", "", "", "", models, nil); len(got) != 0 || reason == "" {
 		t.Errorf("viewer: %v (%q)", got, reason)
 	}
 
 	// A deny rule narrows everyone.
 	s.SavePolicy(authz.Policy{ID: "no-gpt", Effect: authz.Deny, Enabled: true, Actions: []string{"model.use"},
 		Resource: authz.ResourceMatcher{Type: "model", IDs: []string{"gpt-*"}}}, "root")
-	got, _ = s.AuthorizeModels("sk-ann-1", "", "", models, nil)
+	got, _ = s.AuthorizeModels("sk-ann-1", "", "", "", models, nil)
 	if strings.Join(got, ",") != "qwen3-30b,llama3" {
 		t.Errorf("after deny: %v", got)
 	}
-	got, reason := s.AuthorizeModels("sk-ann-1", "", "", []string{"gpt-4o"}, nil)
+	got, reason := s.AuthorizeModels("sk-ann-1", "", "", "", []string{"gpt-4o"}, nil)
 	if len(got) != 0 || !strings.Contains(reason, "denied by policy") {
 		t.Errorf("single denied model: %v (%q)", got, reason)
 	}
@@ -43,11 +43,11 @@ func TestAuthorizeModels(t *testing.T) {
 	k := testAPIKey("scoped", "ann", "sk-ann-2", "normal")
 	k.Scope = KeyScope{Models: []string{"qwen*", "gpt-*"}, Endpoints: []string{"/v1/messages"}}
 	s.AddAPIKey(k)
-	got, _ = s.AuthorizeModels("sk-ann-2", "/v1/messages", "", models, nil)
+	got, _ = s.AuthorizeModels("sk-ann-2", "/v1/messages", "", "", models, nil)
 	if strings.Join(got, ",") != "qwen3-30b" {
 		t.Errorf("scoped key: %v (the scope's gpt-* must not undo the deny)", got)
 	}
-	if got, reason := s.AuthorizeModels("sk-ann-2", "/v1/chat/completions", "", models, nil); len(got) != 0 || !strings.Contains(reason, "may not use") {
+	if got, reason := s.AuthorizeModels("sk-ann-2", "/v1/chat/completions", "", "", models, nil); len(got) != 0 || !strings.Contains(reason, "may not use") {
 		t.Errorf("scoped key, wrong endpoint: %v (%q)", got, reason)
 	}
 	stored, _ := s.LookupAPIKey("sk-ann-2")
@@ -67,16 +67,16 @@ func TestTeamKeyActsAsTeam(t *testing.T) {
 	s.SavePolicy(authz.Policy{ID: "big-nobody-else", Effect: authz.Deny, Enabled: true, Actions: []string{"model.use"},
 		Resource:  authz.ResourceMatcher{Type: "model", IDs: []string{"big-*"}},
 		Condition: mustCond(t, `{"not": {"has": ["subject.teams", "research"]}}`)}, "root")
-	if got, _ := s.AuthorizeModels("sk-team-1", "", "", []string{"big-model"}, nil); len(got) != 1 {
+	if got, _ := s.AuthorizeModels("sk-team-1", "", "", "", []string{"big-model"}, nil); len(got) != 1 {
 		t.Errorf("a team key could not use the team's model: %v", got)
 	}
 	s.AddAPIKey(testAPIKey("m", "mia", "sk-mia-1", "normal"))
 	s.AddUser(User{Username: "eve", Role: "member"})
 	s.AddAPIKey(testAPIKey("e", "eve", "sk-eve-1", "normal"))
-	if got, _ := s.AuthorizeModels("sk-eve-1", "", "", []string{"big-model"}, nil); len(got) != 0 {
+	if got, _ := s.AuthorizeModels("sk-eve-1", "", "", "", []string{"big-model"}, nil); len(got) != 0 {
 		t.Errorf("an outsider used the team's model: %v", got)
 	}
-	if got, _ := s.AuthorizeModels("sk-mia-1", "", "", []string{"big-model"}, nil); len(got) != 1 {
+	if got, _ := s.AuthorizeModels("sk-mia-1", "", "", "", []string{"big-model"}, nil); len(got) != 1 {
 		t.Errorf("a team member's own key could not use the team's model: %v", got)
 	}
 }

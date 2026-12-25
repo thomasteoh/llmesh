@@ -83,6 +83,7 @@ type DashboardPage struct {
 type AliasChainRow struct {
 	Alias   string
 	Targets []AliasTargetRow
+	Tags    []string // what it does besides choosing a model
 }
 
 // AliasTargetRow is one model in an alias's chain, decorated for display.

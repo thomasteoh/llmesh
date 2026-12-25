@@ -110,6 +110,7 @@ func TestPortalToken_EachEndpoint(t *testing.T) {
 		"/portal/queue/cancel":            {"request_id": {"none"}},
 		"/portal/model-aliases":           {"alias": {"al"}, "model": {"m"}},
 		"/portal/model-aliases/reorder":   {"alias": {"al"}, "model": {"m"}, "dir": {"up"}},
+		"/portal/model-aliases/behaviour": {"alias": {"al"}, "instructions": {"Be brief."}},
 		"/portal/model-aliases/delete":    {"alias": {"al"}, "model": {"m"}},
 		"/portal/settings/pricing":        {"model": {"m"}, "input_rate": {"1"}, "output_rate": {"2"}},
 		"/portal/settings/pricing/delete": {"model": {"m"}},

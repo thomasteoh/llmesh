@@ -197,7 +197,7 @@ func TestTemplatesRender(t *testing.T) {
 		// A chain covering every decorated state: a tied pair (shared tier, one
 		// reachable and one not) plus a lone fallback at the end.
 		d["AliasChains"] = []any{map[string]any{
-			"Alias": "chat",
+			"Alias": "chat", "Tags": []string{"instructions", "labels, checked"},
 			"Targets": []any{
 				map[string]any{"Model": "llama3", "Tier": 0, "Live": true, "Shared": true, "CanUp": false, "CanDown": true},
 				map[string]any{"Model": "mistral", "Tier": 0, "Live": false, "Shared": true, "CanUp": true, "CanDown": true},

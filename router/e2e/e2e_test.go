@@ -177,6 +177,7 @@ func setupTestStack(t *testing.T) *testStack {
 		Opts:        adminHandler.State(),
 		Dedup:       dedup.New(slog.Default()),
 		Aliases:     adminHandler.State(),
+		Rules:       adminHandler.State(),
 		Stats:       reqStats,
 		Queue:       q,
 		Correlation: store,

@@ -94,6 +94,15 @@ A request that no connected client may serve is refused with a 503 rather than s
 
 Model aliases allow multiple clients serving different implementations of the same model to be addressed by a single logical name (e.g., `gpt-4o` → `unsloth/qwen3-30b` or `llama3.1:70b`).
 
+An alias can also shape the requests sent to it. From the Dashboard, open **Behaviour** next to an alias to set:
+
+- **Instructions**, sent before the caller's own system prompt.
+- **Settings** such as `temperature`, as defaults or fixed. A fixed setting replaces what the caller sends; a fixed `max_tokens` is a ceiling.
+- **An answer format**: one label from a list, or JSON that follows a JSON Schema. Requests with tools are refused.
+- **Checking**: answers are held back until they pass the format, with up to three more tries, on another of the alias's models if one is online. If none passes, the caller gets a 502.
+
+A key created with an alias's exact name under *Only these models* can reach the alias's models only through it. The Help page has the details.
+
 To send a request to one particular client, ask for `model@owner/client`, for example `qwen3@thomas/gpu-box`, where `client` is the name of its client token. The owner can be left out when the client is your own or no other client you can use has that name. This works with aliases and `any` as well. The request goes to that client or nowhere: it waits if the client is busy, gets a `503` if the client is offline, and retries stay on it. Sharing rules, reserved slots and model access apply as usual. These names are not listed by `/v1/models`.
 
 An alias pointing at several *different* models is also a **fallback chain**. Each target carries a preference tier, ordered from the Dashboard under **Aliases**: a request goes to the most-preferred tier that has a free slot at that moment, and spills to the next while the one above is busy or has no worker online. That is how local hardware overflows to a paid API only under load. Targets sharing a tier are load-spread rather than ordered — the behaviour every alias had before tiers existed, and new targets land in tier 0, so upgrading changes no routing decision. Retries re-resolve the alias, so a failing model cannot trap a request on itself.
@@ -351,6 +360,7 @@ Tokens work on these endpoints only. **Help → Portal tokens** also lists their
 | `POST /portal/queue/cancel` | `queue.cancel` |
 | `POST /portal/model-aliases` | `alias.manage` |
 | `POST /portal/model-aliases/reorder` | `alias.manage` |
+| `POST /portal/model-aliases/behaviour` | `alias.manage` |
 | `POST /portal/model-aliases/delete` | `alias.manage` |
 | `POST /portal/settings/pricing` | `pricing.manage` |
 | `POST /portal/settings/pricing/delete` | `pricing.manage` |

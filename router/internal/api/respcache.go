@@ -17,6 +17,19 @@ type tap struct {
 	dedup *dedup.Registry
 	hash  string // the request's registry entry; "" if it has none
 	rec   *respcache.Recording
+	// check holds the answer back until it is known to be good; nil does not.
+	check *checker
+	// again queues the request once more, as it was first queued.
+	again func()
+}
+
+// receive returns the chunk to handle in place of c, and where the ones after
+// it come from if that has changed. See checker.
+func (t *tap) receive(c types.ChunkMsg) (types.ChunkMsg, <-chan types.ChunkMsg) {
+	if t == nil || t.check == nil {
+		return c, nil
+	}
+	return t.check.receive(c)
 }
 
 func (t *tap) forward(c types.ChunkMsg) {
@@ -41,6 +54,9 @@ func (t *tap) reset() {
 	}
 	if t.rec != nil {
 		t.rec.Reset()
+	}
+	if t.check != nil {
+		t.check.reset()
 	}
 }
 

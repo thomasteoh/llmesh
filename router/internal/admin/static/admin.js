@@ -1213,6 +1213,7 @@ function refillForm(main, key, values) {
     if (f.name !== v.name || f.type === 'hidden' || f.type === 'password' || f.type === 'submit') return;
     if (f.type === 'checkbox' || f.type === 'radio') f.checked = v.checked;
     else f.value = v.value;
+    if (f.type === 'select-one') f.dispatchEvent(new Event('change'));
   });
   form.classList.add('dirty');
   for (var d = form.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
@@ -1418,6 +1419,7 @@ document.addEventListener('submit', function(e) {
    same handlers and pollers the server-rendered markup got.
    hash selects a settings tab or docs section, and defaults to the URL's. */
 function initPage(hash) {
+  initDependentFields();
   initDashboard();
   initUsage();
   initClientGroups();
@@ -1448,6 +1450,24 @@ function initPage(hash) {
 }
 
 document.addEventListener('DOMContentLoaded', function() { initPage(); });
+
+/* ─── Fields that depend on a choice ───────────────────────────
+   <select data-shows="x-"> shows the element with id x-<value> and hides its
+   other choices; [data-shown-with=<select id>] shows for any value but "". */
+
+function initDependentFields() {
+  document.querySelectorAll('select[data-shows]').forEach(function(sel) {
+    function update() {
+      Array.prototype.forEach.call(sel.options, function(o) {
+        var el = document.getElementById(sel.getAttribute('data-shows') + o.value);
+        if (el) el.hidden = o.value !== sel.value;
+      });
+      document.querySelectorAll('[data-shown-with="' + sel.id + '"]').forEach(function(el) { el.hidden = !sel.value; });
+    }
+    sel.addEventListener('change', update);
+    update();
+  });
+}
 
 /* ─── Elapsed time display ───────────────────────────────────── */
 
