@@ -142,6 +142,21 @@ func TestWarm_HeadStartIsBounded(t *testing.T) {
 	}
 }
 
+// With every conversation opening with the same system prompt, a client still
+// takes the one it has been serving before one that belongs elsewhere.
+func TestWarm_SharedStartGivesNoEdge(t *testing.T) {
+	r := newRig(1)
+	r.s.warm.record(servedKey{"A", "m"}, chain(1, 10, 60), time.Now())
+	r.client("A").InFlight = 1
+	r.push("elsewhere", chain(2, 10, 60), 5*time.Second)
+	r.push("here", chain(1, 10, 60), 0)
+	r.client("A").InFlight = 0
+	r.s.drainQueue()
+	if r.ran["here"] != "A" {
+		t.Errorf("ran %v, want the client's own conversation first", r.ran)
+	}
+}
+
 func TestWarm_PriorityStillLeads(t *testing.T) {
 	r := newRig(1)
 	r.s.warm.record(servedKey{"A", "m"}, chain(1, 0, 60), time.Now())
