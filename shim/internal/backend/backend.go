@@ -27,9 +27,6 @@ func init() {
 	_log.Store(l)
 }
 
-// SetLogger replaces the package logger. Safe to call before serving.
-func SetLogger(l *slog.Logger) { _log.Store(l) }
-
 func logger() *slog.Logger { return _log.Load() }
 
 // Spec is the resolved backend descriptor for a single model.
