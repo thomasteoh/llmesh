@@ -431,6 +431,16 @@ Prompt caching is handled at the backend, not the router, and it already works w
 
 Anthropic-style `cache_control` markers on message blocks pass through to the backend untouched, but the router does not interpret them; caching is driven by the backend's own prefix matching.
 
+### Shortening tool results
+
+Agents resend their whole history with every request, and most of it is tool output. Three options under **Settings → Optimization** shorten it, all off by default because they change what the model sees:
+
+- **Clear the oldest near the context limit:** past 80% of the largest window that could serve the request, the oldest results become a short note. The newest five always stay.
+- **Replace repeats with a reference:** a result identical to an earlier one in the same request becomes a note naming that call.
+- **Remove whitespace from JSON:** only for results that are JSON as a whole.
+
+All three give the same text for the same history, so backends can keep reusing a prompt. Only clearing changes earlier text, in steps of a fifth of the window. The settings page shows what each would have saved on a sample of your own requests, so check there before switching one on.
+
 ### Response cache
 
 Off by default, under **Settings → Optimization**. When a user sends exactly the same request again within the time set there (10 minutes at first), the router returns the earlier answer without running it. It suits scripts and tests that repeat themselves. Leave it off while comparing models or measuring speed.

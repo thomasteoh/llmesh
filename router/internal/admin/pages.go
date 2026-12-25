@@ -509,8 +509,9 @@ func newClientPerfRow(p PerfStats, byModel map[string]PerfStats) *ClientPerfRow 
 
 type SettingsPage struct {
 	basePage
-	Users []UserRow
-	Opt   types.RequestOptimization
+	Users   []UserRow
+	Opt     types.RequestOptimization
+	Context ContextReport
 	// PortalHost is the admin-set host override (empty when unset). The resolved
 	// value in effect is basePage.Host; this is the raw stored override so the
 	// form shows blank when the host is auto-detected rather than pinned.
@@ -1430,6 +1431,7 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 		basePage:   bp,
 		Users:      rows,
 		Opt:        a.state.RequestOpts(),
+		Context:    a.contextReport(),
 		PortalHost: a.state.PortalHost(),
 		Pricing:    modelPricingRows(pricing, activeModels, usageModels),
 		Currency:   a.state.CostCurrency(),
@@ -1609,6 +1611,27 @@ func (a *Admin) handleCostCurrencyUpdate(w http.ResponseWriter, r *http.Request)
 	a.renderSettings(w, r, u, "Currency updated.", "")
 }
 
+// ContextReport is what the context options would save, or do, on the requests
+// this router has seen, as shares of their prompt tokens.
+type ContextReport struct {
+	Requests                  int64
+	Cleared, Repeated, Spaces string
+}
+
+func (a *Admin) contextReport() ContextReport {
+	if a.ContextSample == nil {
+		return ContextReport{}
+	}
+	n, prompt, s := a.ContextSample()
+	share := func(tokens int64) string {
+		if p := formatPct(100 * float64(tokens) / float64(max(1, prompt))); p != "" {
+			return p
+		}
+		return "0%"
+	}
+	return ContextReport{Requests: n, Cleared: share(s[0]), Repeated: share(s[1]), Spaces: share(s[2])}
+}
+
 // optFormKeys lists the request-optimization settings keys in the order they
 // appear on the form. Each maps to a checkbox whose form field name is the key.
 var optFormKeys = []string{
@@ -1617,6 +1640,9 @@ var optFormKeys = []string{
 	"reqopt.prefix_affinity",
 	"reqopt.prefix_wait",
 	"reqopt.response_cache",
+	"reqopt.clear_old_results",
+	"reqopt.dedup_results",
+	"reqopt.compact_json",
 	"reqopt.clean_requests",
 	"reqopt.clean_aggressive",
 	"reqopt.clamp_params",

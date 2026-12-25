@@ -23,10 +23,13 @@ var adminFS embed.FS
 
 // Admin is the management console HTTP handler.
 type Admin struct {
-	state         *State
-	hub           *hub.Hub
-	queue         *queue.Queue
-	reqCount      func() int64
+	state    *State
+	hub      *hub.Hub
+	queue    *queue.Queue
+	reqCount func() int64
+	// ContextSample is what the context options would have saved (see
+	// api.Handler.ContextSample); nil hides the figures. Set before serving.
+	ContextSample func() (requests, prompt int64, saved [3]int64)
 	stats         *stats.Stats
 	routerVersion string
 	name          string

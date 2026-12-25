@@ -740,6 +740,26 @@
             <input id="response-cache-minutes" type="number" min="1" max="1440" name="response_cache_minutes" value="{{printf "%.0f" .Opt.ResponseCacheTTL.Minutes}}" class="input-num">
           </div>
 
+          <h3 class="sub-title">Tool results in long conversations</h3>
+          <p class="hint mb-3">These shorten what the model sees, so they can change its answers. In published tests, agents given shortened history often took more steps, and some cost more overall. Requests passed on in the caller's own API format are not changed.
+            {{if .Context.Requests}}Over {{.Context.Requests}} sampled request{{if ne .Context.Requests 1}}s{{end}} since the router started, the options would remove these shares of prompt tokens: old results {{.Context.Cleared}}, repeats {{.Context.Repeated}}, JSON whitespace {{.Context.Spaces}}.{{else}}Once requests with tool results come in, this page shows what each option would remove.{{end}}</p>
+
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.clear_old_results" {{if .Opt.ClearOldResults}}checked{{end}}> Clear the oldest near the context limit</label>
+            <p class="hint">When a prompt passes 80% of the largest context window that could serve it, replace the oldest tool results with a note. The newest five always stay. Works in large steps, because each one makes the backend read the prompt again.</p>
+          </div>
+
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.dedup_results" {{if .Opt.DedupResults}}checked{{end}}> Replace repeats with a reference</label>
+            <p class="hint">When a tool returns exactly what an earlier call in the same conversation did, send a short note naming that call instead. The first copy stays, so backends can still reuse the prompt.</p>
+          </div>
+
+          <div class="form-group mb-3">
+            <label class="check"><input type="checkbox" name="reqopt.compact_json" {{if .Opt.CompactJSON}}checked{{end}}> Remove whitespace from JSON</label>
+            <p class="hint">Only for results that are JSON as a whole. Leave it off if agents edit JSON files, because the text they read would no longer match the file.</p>
+          </div>
+
+          <h3 class="sub-title">Other request changes</h3>
           <div class="form-group mb-3">
             <label for="drop-system-lines">Drop system prompt lines starting with</label>
             <textarea id="drop-system-lines" name="drop_system_lines" rows="3" class="code-input" spellcheck="false">{{range $i, $l := .Opt.DropSystemLines}}{{if $i}}&#10;{{end}}{{$l}}{{end}}</textarea>

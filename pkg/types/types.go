@@ -257,6 +257,15 @@ type RequestOptimization struct {
 	// ClampParams clamps out-of-range sampling parameters (temperature, top_p)
 	// into their valid ranges rather than forwarding invalid values.
 	ClampParams bool `json:"clamp_params"`
+	// ClearOldResults removes the oldest tool results from a prompt that comes
+	// near the context window.
+	ClearOldResults bool `json:"clear_old_results"`
+	// DedupResults replaces a tool result with a reference when an earlier
+	// one in the same request is identical.
+	DedupResults bool `json:"dedup_results"`
+	// CompactJSON removes insignificant whitespace from tool results that are
+	// JSON as a whole.
+	CompactJSON bool `json:"compact_json"`
 	// ResponseCache repeats a stored answer to a user who sends exactly the
 	// same request again within ResponseCacheTTL, if it has temperature 0 or
 	// the caller accepts it.

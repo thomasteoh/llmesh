@@ -166,6 +166,7 @@ func main() {
 		KeepAliveInterval: timeouts.KeepAlive,
 	}
 
+	adminHandler.ContextSample = apiHandler.ContextSample
 	go expireAnswers(ctx, apiHandler.Cache, adminHandler.State())
 
 	mux := http.NewServeMux()

@@ -157,6 +157,7 @@ type Handler struct {
 	active            keyCounter
 	requestCount      atomic.Int64
 	oversizeCount     atomic.Int64 // requests rejected for exceeding MaxRequestBytes
+	contextSample     contextSample
 	multimodalCount   atomic.Int64 // requests carrying non-text input modalities
 }
 
@@ -441,8 +442,9 @@ func (h *Handler) enqueue(
 	// end of the window. So it steers the request to a client with room for
 	// both where there is one, and never rules out the largest.
 	if req.WordCount > 0 {
-		prompt := types.EstimateTokens(req.WordCount, 0)
 		largest, unknown := fl.contextLimit(candidates)
+		h.trimContext(req, opts, largest)
+		prompt := types.EstimateTokens(req.WordCount, 0)
 		if largest > 0 && prompt > largest && !unknown {
 			apiLogger().Warn("api: context too large for model",
 				"model", req.Model, "estimated_tokens", prompt, "max_context", largest, "ip", h.policyIP(r))
