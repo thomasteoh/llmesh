@@ -131,6 +131,9 @@ func New(statePath string, h *hub.Hub, q *queue.Queue, reqCount func() int64, s 
 		return nil, err
 	}
 	a.registerRoutes()
+	if names := state.unscopedOIDCAccounts(); len(names) > 0 {
+		a.log.Warn("admin: review accounts an earlier release created through token sign-in, as admins; disable any you do not recognise", "users", strings.Join(names, ", "))
+	}
 	return a, nil
 }
 

@@ -162,6 +162,20 @@ func (a *Admin) oidcFromForm(r *http.Request, enabling bool) (OIDCConfig, error)
 			return OIDCConfig{}, fmt.Errorf("revalidation interval must be a number of minutes")
 		}
 	}
+	machines := strings.Fields(r.FormValue("machine_subjects"))
+	oc.MachineSubjects = machines
+	oc.MachineRole = r.FormValue("machine_role")
+	if oc.MachineRole != "" {
+		if !a.state.roleExists(oc.MachineRole) {
+			return OIDCConfig{}, fmt.Errorf("machine accounts: unknown role %q", oc.MachineRole)
+		}
+		if !a.canGrantRole(r, oc.MachineRole) {
+			return OIDCConfig{}, fmt.Errorf("machine accounts: you cannot give them %q, which carries permissions you do not hold", oc.MachineRole)
+		}
+		if oc.MachineRole == authz.RoleTeamMaintainer || oc.MachineRole == authz.RoleTeamMember {
+			return OIDCConfig{}, fmt.Errorf("machine accounts: a team role cannot be given router-wide")
+		}
+	}
 	// Checked before discovery, so a policy mistake is reported without a
 	// round trip to the provider.
 	if err := oc.validateAccess(); err != nil {
@@ -172,6 +186,9 @@ func (a *Admin) oidcFromForm(r *http.Request, enabling bool) (OIDCConfig, error)
 		if enabling {
 			return OIDCConfig{}, fmt.Errorf("an issuer URL is required to enable %s sign-in", oc.DisplayName())
 		}
+		if len(machines) > 0 {
+			return OIDCConfig{}, fmt.Errorf("an issuer URL is required to allow machine accounts")
+		}
 		return oc, nil
 	}
 	d, err := a.discoverOIDC(r.Context(), issuer)
@@ -179,6 +196,7 @@ func (a *Admin) oidcFromForm(r *http.Request, enabling bool) (OIDCConfig, error)
 		return OIDCConfig{}, fmt.Errorf("could not use issuer %s: %v", issuer, err)
 	}
 	oc.Issuer, oc.AuthorizeURL, oc.TokenURL, oc.UserInfoURL = d.Issuer, d.AuthorizeURL, d.TokenURL, d.UserInfoURL
+	oc.MachineSubjects = pinSubjects(oc.Issuer, machines)
 	return oc, nil
 }
 

@@ -53,6 +53,18 @@ llmesh is self-hosted and its security depends on how it is deployed:
   provider stops their next sign-in. Turn on revalidation to have llmesh
   also disable the account — ending sessions and stopping keys — within
   the interval; otherwise disable the user here when access must end now.
+- **Allow token sign-in only for machine accounts.** With OpenID Connect on,
+  subjects listed under *Machine accounts allowed to sign in with a token* can
+  get a portal session with an access token. The list is empty by default,
+  which refuses everyone. llmesh identifies the token through the provider's
+  userinfo endpoint, which does not reveal the token's audience, so a listed
+  subject's token from any application at the provider is accepted: do not list
+  people, and give machine accounts the smallest role that works.
+- **Review accounts made by early token sign-in.** The first release of token
+  sign-in had no allowlist and created admins. Any such account is named in the
+  router log at startup and on the OpenID Connect settings card. It cannot sign
+  in unless allowlisted, but API keys and client tokens it made keep working
+  until you disable it.
 - **Access rules that match on source address trust the socket peer** unless
   `trust_proxy_headers` is on. Turn it on only behind a proxy that sets
   `X-Forwarded-For` itself; otherwise any caller could claim any address.
