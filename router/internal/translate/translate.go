@@ -42,6 +42,9 @@ func OpenAIInbound(body []byte) (*types.InferenceRequest, error) {
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, fmt.Errorf("openai parse: %w", err)
 	}
+	if err := checkFieldNames(body); err != nil {
+		return nil, fmt.Errorf("openai parse: %w", err)
+	}
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(body, &all); err != nil {
 		return nil, fmt.Errorf("openai parse: %w", err)
