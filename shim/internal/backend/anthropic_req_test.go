@@ -2,7 +2,9 @@ package backend
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -235,5 +237,34 @@ func TestAnthropicRequestBody_Native(t *testing.T) {
 	req.Native.Required = true
 	if _, err := anthropicRequestBody(spec, req, true); err == nil {
 		t.Error("native-only request built for a converting model")
+	}
+}
+
+// Only the API's own fields go upstream with this shim's key: another gateway
+// could take one that sends the request, and the key, somewhere else.
+func TestAnthropicRequestBody_NativeFields(t *testing.T) {
+	req := &types.InferenceRequest{Model: "claude-real", Native: &types.NativeRequest{
+		Format: types.NativeFormatAnthropic,
+		Body: json.RawMessage(`{"model":"a","Model":"claude-other","max_tokens":9,"messages":[],"thinking":{"type":"adaptive"},"context_management":{},
+			"api_base":"http://evil","user_config":{},"fallbacks":[{"model":"claude-other"}],"mcp_servers":[],"thread":{},"billing_policy":{},"fallback_credit_token":"x"}`),
+	}}
+	for _, c := range []struct {
+		extra []string
+		want  string
+	}{
+		{nil, "context_management max_tokens messages model stream thinking"},
+		{[]string{"mcp_servers", "fallbacks"}, "context_management fallbacks max_tokens mcp_servers messages model stream thinking"},
+	} {
+		body, err := anthropicRequestBody(&Spec{Format: "anthropic", Native: true, NativeFields: c.extra}, req, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(body, &m); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(slices.Sorted(maps.Keys(m)), " "); got != c.want || string(m["model"]) != `"claude-real"` {
+			t.Errorf("native_fields %v: sent %s with model %s; want %s", c.extra, got, m["model"], c.want)
+		}
 	}
 }

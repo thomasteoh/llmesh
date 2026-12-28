@@ -227,8 +227,10 @@ to send when the caller set none, since Anthropic requires one (default 4096).
 .B native
 .RI ( format=anthropic
 only; default false.)
-Send requests from Anthropic-format callers to the upstream exactly as the
-caller sent them, with only
+Send requests from Anthropic-format callers to the upstream as the caller sent
+them, less any top-level field not listed (see
+.BR native_fields ),
+with
 .B model
 and
 .B stream
@@ -240,7 +242,29 @@ This keeps what converting through the router's chat format loses:
 thinking signatures, document blocks, server tools and citations.
 It also lets callers use server tools such as web search, which the upstream
 bills to this shim's key.
+The router cannot count the length of a request that has server tools or
+document blocks, so it does not check one against
+.BR context_size ;
+the upstream applies its own limit.
 Requests in other formats are converted as usual.
+.TP
+.B native_fields
+(Needs
+.BR "native: true" .)
+A list of top-level request fields to send upstream besides the usual Messages
+API ones.
+Any other field is left out of the request.
+The API's own fields that are left out unless listed here are
+.B fallbacks
+(names models that the router has not checked the caller may use),
+.B mcp_servers
+(connects to servers of the caller's choosing),
+.B thread
+(keeps conversations upstream under the key that all callers share), and
+.B billing_policy
+and
+.B fallback_credit_token
+(decide who pays).
 .SS Command Adapter Backend (\fItype: command\fR)
 Runs an arbitrary shell command for each inference request.
 The shim writes a JSON-encoded

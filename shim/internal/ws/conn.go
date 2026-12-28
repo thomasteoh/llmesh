@@ -103,6 +103,7 @@ func specFromBackend(bc *shimPkg.BackendConfig) *backend.Spec {
 		Command:    bc.Command,
 		Native:     bc.Native,
 
+		NativeFields:     bc.NativeFields,
 		Timeout:          bc.Timeout,
 		IdleTimeout:      bc.IdleTimeout,
 		MaxTokensField:   bc.MaxTokensField,

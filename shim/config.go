@@ -48,6 +48,9 @@ type BackendConfig struct {
 	// anthropic-beta features), and also lets callers use server tools such
 	// as web search, which the upstream bills to this shim's key.
 	Native bool `yaml:"native"`
+	// NativeFields are request fields to send upstream with native besides
+	// the ones backend.nativeFields lists. Any other is left out.
+	NativeFields []string `yaml:"native_fields"`
 
 	// Timeout limits a whole request (default 30m), and IdleTimeout the
 	// silence between two pieces of a stream (default 5m).
@@ -150,6 +153,9 @@ func (c *Config) validate() error {
 			}
 			if m.Backend.Native && m.Backend.Format != "anthropic" {
 				return fmt.Errorf("config: model %q: backend.native needs format \"anthropic\"", m.Name)
+			}
+			if len(m.Backend.NativeFields) > 0 && !m.Backend.Native {
+				return fmt.Errorf("config: model %q: backend.native_fields needs native: true", m.Name)
 			}
 			switch m.Backend.AuthType {
 			case "", "none", "bearer":

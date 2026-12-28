@@ -47,6 +47,11 @@ models:
       # signatures, documents and server tools. Server tools such as web
       # search are billed to this key.
       # native: true
+      # Top-level request fields to send with native besides the usual ones.
+      # Left out unless listed: fallbacks (names models the router has not
+      # checked the caller may use), mcp_servers, thread, billing_policy,
+      # fallback_credit_token, and anything the shim does not know.
+      # native_fields: ["mcp_servers"]
       # max_tokens to send when the caller set none (Anthropic requires one).
       # default_max_tokens: 4096
 
