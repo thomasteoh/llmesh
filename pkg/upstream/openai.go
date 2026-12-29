@@ -3,6 +3,7 @@ package upstream
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 
@@ -37,6 +38,43 @@ type OpenAIDelta struct {
 	// model leaves Content empty until it starts answering, so a reader that
 	// watches only Content sees nothing for what can be minutes of work.
 	ReasoningContent string `json:"reasoning_content"`
+}
+
+// UnmarshalJSON also takes content sent as a list of parts, and reads an
+// empty tool_calls as none: some servers send null or [] with every chunk,
+// and a call is output, after which a failed request is not retried.
+func (d *OpenAIDelta) UnmarshalJSON(b []byte) error {
+	var in struct {
+		Content          json.RawMessage `json:"content"`
+		ToolCalls        json.RawMessage `json:"tool_calls"`
+		ReasoningContent string          `json:"reasoning_content"`
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return fmt.Errorf("message: %v", err)
+	}
+	*d = OpenAIDelta{ReasoningContent: in.ReasoningContent}
+	if !types.NoToolCalls(in.ToolCalls) {
+		d.ToolCalls = in.ToolCalls
+	}
+	if len(in.Content) == 0 || in.Content[0] != '[' {
+		if len(in.Content) == 0 {
+			return nil
+		}
+		if err := json.Unmarshal(in.Content, &d.Content); err != nil {
+			return fmt.Errorf("message content: %v", err)
+		}
+		return nil
+	}
+	var parts []struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(in.Content, &parts); err != nil {
+		return fmt.Errorf("message content: %v", err)
+	}
+	for _, p := range parts {
+		d.Content += p.Text
+	}
+	return nil
 }
 
 // OpenAIChunk is one event of a chat completion stream.

@@ -91,7 +91,7 @@ func Handle(ctx context.Context, job types.JobMsg, cfg *clientPkg.Config, send S
 		_ = send(msg)
 		// A final error is the request's fault; the backend answered it, so
 		// it says nothing against the model.
-		if br != nil && !msg.Final && br.Failure(req.Model) {
+		if br != nil && !msg.Final && br.Failure(req.Model, req.ID) {
 			log.Warn("worker: model failing repeatedly, withdrawing it from the router for a while",
 				"model", req.Model, "until", br.OpenUntil(req.Model).Format(time.TimeOnly))
 		}

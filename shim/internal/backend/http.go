@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -73,12 +74,9 @@ func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) 
 		return BatchResult{}, lim.explain(err)
 	}
 	defer resp.Body.Close()
-	out, err := io.ReadAll(io.LimitReader(resp.Body, maxBatchOutput+1))
+	out, err := readBatchBody(resp.Body)
 	if err != nil {
-		return BatchResult{}, lim.explain(fmt.Errorf("read upstream response: %w", err))
-	}
-	if len(out) > maxBatchOutput {
-		return BatchResult{}, fmt.Errorf("upstream response is over %d MiB", maxBatchOutput>>20)
+		return BatchResult{}, lim.explain(err)
 	}
 	if spec.Format == "anthropic" {
 		res, err := parseAnthropicBatch(out)
@@ -90,6 +88,17 @@ func runHTTPBatch(ctx context.Context, spec *Spec, req *types.InferenceRequest) 
 	return parseOpenAIBatch(out)
 }
 
+func readBatchBody(body io.Reader) ([]byte, error) {
+	out, err := io.ReadAll(io.LimitReader(body, maxBatchOutput+1))
+	if err != nil {
+		return nil, fmt.Errorf("read upstream response: %w", err)
+	}
+	if len(out) > maxBatchOutput {
+		return nil, fmt.Errorf("upstream response is over %d MiB", maxBatchOutput>>20)
+	}
+	return out, nil
+}
+
 func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest, fn ChunkFunc) error {
 	lim := newLimit(ctx, spec, true)
 	defer lim.cancel()
@@ -99,11 +108,39 @@ func runHTTPStream(ctx context.Context, spec *Spec, req *types.InferenceRequest,
 		return lim.explain(err)
 	}
 	defer resp.Body.Close()
-	body := lim.reader(resp.Body)
-	if spec.Format == "anthropic" {
-		return lim.explain(readAnthropicStream(body, native, fn))
+	body := bufio.NewReader(lim.reader(resp.Body))
+	if upstream.HoldsJSON(body) {
+		return lim.explain(readWhole(body, spec, fn))
 	}
-	return lim.explain(readOpenAIStream(body, fn))
+	if spec.Format == "anthropic" {
+		err = readAnthropicStream(body, native, fn)
+	} else {
+		err = readOpenAIStream(body, fn)
+	}
+	if err != nil {
+		return lim.explain(err)
+	}
+	upstream.Linger(body, lim.cancel)
+	return nil
+}
+
+// readWhole passes on an answer an upstream sent in one piece though it was
+// asked to stream, or the error it sent with a 200.
+func readWhole(body io.Reader, spec *Spec, fn ChunkFunc) error {
+	out, err := readBatchBody(body)
+	if err != nil {
+		return err
+	}
+	parse := parseOpenAIBatch
+	if spec.Format == "anthropic" {
+		parse = parseAnthropicBatch
+	}
+	res, err := parse(out)
+	if err != nil {
+		return err
+	}
+	fn(Chunk{Delta: res.Content, Reasoning: res.Reasoning, ToolCalls: res.ToolCalls, FinishReason: res.FinishReason, Usage: res.Usage, Done: true})
+	return nil
 }
 
 // ─── Request builders ─────────────────────────────────────────────────────────
@@ -251,9 +288,13 @@ func parseAnthropicBatch(out []byte) (BatchResult, error) {
 		} `json:"content"`
 		StopReason string          `json:"stop_reason"`
 		Usage      *anthropicUsage `json:"usage"`
+		Error      json.RawMessage `json:"error"`
 	}
 	if err := json.Unmarshal(out, &r); err != nil {
 		return BatchResult{}, fmt.Errorf("parse anthropic response: %w", err)
+	}
+	if err := upstream.BodyError(serverName, r.Error); err != nil {
+		return BatchResult{}, err
 	}
 	var parts, thinking []string
 	var tools []openAIToolCall
@@ -332,7 +373,9 @@ func readOpenAIStream(body io.Reader, fn ChunkFunc) error {
 			return nil
 		}
 		var chunk upstream.OpenAIChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		if ok, err := upstream.DecodeEvent(serverName, data, &chunk, "choices"); err != nil {
+			return err
+		} else if !ok {
 			continue
 		}
 		if err := upstream.BodyError(serverName, chunk.Error); err != nil {
@@ -384,7 +427,6 @@ type anthropicUsage struct {
 // router can hand an Anthropic caller the stream exactly as sent.
 func readAnthropicStream(body io.Reader, native bool, fn ChunkFunc) error {
 	finishReason := "stop"
-	doneEmitted := false
 	// Anthropic counts uncached, cache-read and cache-written input apart;
 	// UsageInfo's PromptTokens is all three, with the cached parts broken out.
 	var inputTokens, cacheRead, cacheCreation int
@@ -434,7 +476,9 @@ func readAnthropicStream(body io.Reader, native bool, fn ChunkFunc) error {
 			Usage *anthropicUsage `json:"usage"`
 			Error json.RawMessage `json:"error"`
 		}
-		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+		if ok, err := upstream.DecodeEvent(serverName, data, &ev, "delta"); err != nil {
+			return err
+		} else if !ok {
 			continue
 		}
 		if err := upstream.BodyError(serverName, ev.Error); err != nil {
@@ -502,17 +546,16 @@ func readAnthropicStream(body io.Reader, native bool, fn ChunkFunc) error {
 					CacheReadInputTokens: cacheRead, CacheCreationInputTokens: cacheCreation}).info()
 			}
 		case "message_stop":
+			// This ends the answer, whether or not the upstream ends the
+			// response with it.
 			emit(Chunk{FinishReason: finishReason, Done: true, Usage: usage})
-			doneEmitted = true
+			return nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("read upstream stream: %w", err)
 	}
-	if !doneEmitted {
-		return fmt.Errorf("anthropic stream ended before message_stop")
-	}
-	return nil
+	return fmt.Errorf("anthropic stream ended before message_stop")
 }
 
 // info converts Anthropic usage, whose input counts exclude the cached

@@ -5,6 +5,7 @@
 package health
 
 import (
+	"slices"
 	"sync"
 	"time"
 )
@@ -20,6 +21,7 @@ const (
 
 type modelState struct {
 	failures  int       // in a row, since the last success
+	failed    []string  // the requests behind them
 	openUntil time.Time // withdrawn until then; zero when closed
 	cooldown  time.Duration
 	active    int // requests running now
@@ -63,17 +65,27 @@ func (b *Breaker) Success(model string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.state(model)
-	s.failures = 0
+	s.failures, s.failed = 0, nil
 	s.openUntil = time.Time{}
 	s.cooldown = 0
 }
 
 // Failure records a request the backend failed. It returns true when this
 // failure withdrew the model.
-func (b *Breaker) Failure(model string) bool {
+//
+// The attempts of one request count once: the router retries it, often here,
+// and a request that can't work is not a model that doesn't. Nor does a
+// failure count while the model is already withdrawn. One crash fails every
+// request in flight, and is still one crash.
+func (b *Breaker) Failure(model, requestID string) bool {
 	b.mu.Lock()
 	s := b.state(model)
+	if b.now().Before(s.openUntil) || requestID != "" && slices.Contains(s.failed, requestID) {
+		b.mu.Unlock()
+		return false
+	}
 	s.failures++
+	s.failed = append(s.failed, requestID)
 	// A failure while being offered again after a cooldown reopens at once;
 	// otherwise it takes TripAfter in a row.
 	halfOpen := s.cooldown > 0
@@ -90,6 +102,7 @@ func (b *Breaker) Failure(model string) bool {
 		}
 	}
 	s.openUntil = b.now().Add(s.cooldown)
+	s.failed = nil
 	fn := b.onChange
 	b.mu.Unlock()
 	if fn != nil {
