@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"llmesh/router/internal/authz"
 )
 
@@ -272,6 +274,11 @@ func TestAccountSignInLimit(t *testing.T) {
 
 // An account with no password must answer as slowly as a wrong password.
 func TestSignInTimingWithoutPassword(t *testing.T) {
+	// Dear enough for the hash to stand out from the rest of a sign-in.
+	was := dummyHash
+	bcryptCost = 10
+	dummyHash = newDummyHash()
+	defer func() { bcryptCost, dummyHash = bcrypt.MinCost, was }()
 	a := newTestAdmin(t)
 	if err := a.state.AddUser(User{Username: "sso", Role: "member"}); err != nil {
 		t.Fatal(err)
