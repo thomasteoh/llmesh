@@ -933,6 +933,7 @@ func (s *State) AddUser(u User) error {
 		}
 		return err
 	}
+	s.ledger.forget(u.Username)
 	return s.bindInitialRole(u.Username, u.Role)
 }
 
@@ -967,6 +968,7 @@ func (s *State) ProvisionOIDCUser(base, role string, ident oauthIdentity) (User,
 			username, role, token, ident.ID, ident.Label, providerOIDC,
 		)
 		if err == nil {
+			s.ledger.forget(username)
 			if err := s.bindInitialRole(username, role); err != nil {
 				return User{}, err
 			}
@@ -1125,7 +1127,8 @@ func (s *State) Users() []User {
 // removed out from under a live session; the account must be disabled first.
 // The user's API keys and client tokens are deleted in the same transaction,
 // otherwise those secrets would keep authenticating after the owner is gone.
-// Historical usage rows and audit records are intentionally retained.
+// Historical usage rows and audit records are intentionally retained; a new
+// account of the same name does not see them (history_start.go).
 func (s *State) DeleteUser(actor, target string) error {
 	if actor == target {
 		return fmt.Errorf("cannot delete yourself")

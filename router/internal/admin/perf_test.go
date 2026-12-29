@@ -449,6 +449,7 @@ func perfRequest(t *testing.T, u User, query string, seed func(*State)) perfResp
 	if err != nil {
 		t.Fatal(err)
 	}
+	must(t, s.AddUser(u)) // before their history, which a later account would not see
 	seed(s)
 	a := &Admin{state: s, log: slog.Default()}
 

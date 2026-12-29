@@ -402,7 +402,7 @@ func (s *State) QueryPerf(since, until time.Time, groupBy string, daily bool, ow
 	q := `SELECT ` + bucketExpr + ` AS b, ` + nameCol + `, ` + perfSumColumns + `
 		FROM perf_hourly WHERE bucket >= ? AND bucket < ?`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
-	q, args = ownerClause(q, args, "owner", owners)
+	q, args = ownerClause(q, args, "owner", "bucket", "bucket", owners)
 	q += ` GROUP BY b, ` + nameCol + ` ORDER BY b, ` + nameCol
 	rows, err := s.db.Report(q, args...)
 	if err != nil {
@@ -426,7 +426,7 @@ func (s *State) QueryPerf(since, until time.Time, groupBy string, daily bool, ow
 func (s *State) PerfTotals(since, until time.Time, owners []string) (PerfStats, error) {
 	q := `SELECT ` + perfSumColumns + ` FROM perf_hourly WHERE bucket >= ? AND bucket < ?`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
-	q, args = ownerClause(q, args, "owner", owners)
+	q, args = ownerClause(q, args, "owner", "bucket", "bucket", owners)
 	var p PerfStats
 	err := s.db.ReportRow(q, args...).Scan(perfStatsTargets(&p)...)
 	return p, err
@@ -439,7 +439,7 @@ func (s *State) PerfByClient(since, until time.Time, owners []string) (map[strin
 	q := `SELECT client, ` + perfSumColumns + ` FROM perf_hourly
 		WHERE bucket >= ? AND bucket < ? AND client <> ''`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
-	q, args = ownerClause(q, args, "owner", owners)
+	q, args = ownerClause(q, args, "owner", "bucket", "bucket", owners)
 	q += ` GROUP BY client`
 	rows, err := s.db.Report(q, args...)
 	if err != nil {
@@ -466,7 +466,7 @@ func (s *State) PerfByClientModel(since, until time.Time, owners []string) (map[
 	q := `SELECT client, model, ` + perfSumColumns + ` FROM perf_hourly
 		WHERE bucket >= ? AND bucket < ? AND client <> ''`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
-	q, args = ownerClause(q, args, "owner", owners)
+	q, args = ownerClause(q, args, "owner", "bucket", "bucket", owners)
 	q += ` GROUP BY client, model`
 	rows, err := s.db.Report(q, args...)
 	if err != nil {
