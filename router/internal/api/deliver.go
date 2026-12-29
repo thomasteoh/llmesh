@@ -2,6 +2,7 @@ package api
 
 import (
 	"log/slog"
+	"net/http"
 
 	"llmesh/pkg/types"
 	"llmesh/router/internal/correlation"
@@ -19,6 +20,19 @@ func Requeue(store *correlation.Store, q Enqueuer, sched Waker) func(types.Infer
 			return
 		}
 		sched.Wake()
+	}
+}
+
+// RefuseWithdrawn returns the scheduler's last check on a request: it ends one
+// whose API key has been withdrawn while it waited.
+func RefuseWithdrawn(store *correlation.Store, withdrawn func(keyHash string) bool) func(types.InferenceRequest) bool {
+	return func(req types.InferenceRequest) bool {
+		if !withdrawn(req.KeyHash) {
+			return false
+		}
+		store.Send(types.ChunkMsg{Type: "chunk", RequestID: req.ID, Done: true, FinishReason: "error",
+			Error: "the API key was revoked, disabled or expired before the request could run", ErrorStatus: http.StatusUnauthorized})
+		return true
 	}
 }
 

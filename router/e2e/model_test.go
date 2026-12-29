@@ -88,6 +88,7 @@ type simPolicy struct {
 func (p *simPolicy) ValidAPIKey(string) bool  { return true }
 func (p *simPolicy) OwnerFor(k string) string { return k }
 func (p *simPolicy) LabelFor(k string) string { return k }
+func (p *simPolicy) KeyHash(k string) string  { return k }
 func (p *simPolicy) PriorityFor(k string) types.Priority {
 	if k == "carol" {
 		return types.PriorityHigh

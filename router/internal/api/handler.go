@@ -44,6 +44,7 @@ type APIKeyStore interface {
 	PriorityFor(key string) types.Priority
 	OwnerFor(key string) string
 	LabelFor(key string) string
+	KeyHash(key string) string
 }
 
 // AliasStore is satisfied by *admin.State (duck typing — no import needed).
@@ -505,6 +506,7 @@ func (h *Handler) enqueue(
 	req.ID = uuid.New().String()
 	req.Owner = owner
 	req.APIKeyLabel = label
+	req.KeyHash = h.Keys.KeyHash(key)
 	req.Priority = h.Keys.PriorityFor(key)
 
 	// The key's slot is held from here until the answer is done, queueing

@@ -1317,6 +1317,24 @@ func (s *State) ValidAPIKey(key string) bool {
 	return true
 }
 
+// KeyHash is what identifies key where the key itself should not be kept.
+func (s *State) KeyHash(key string) string { return HashSecret(key) }
+
+// KeyWithdrawn reports whether a key that was accepted no longer would be: it
+// was revoked or has expired, or its owner is gone or disabled. False when that
+// can't be read, since the key was good when its request came in.
+func (s *State) KeyWithdrawn(hash string) bool {
+	if v, ok := s.cached().credentials.Load(hash); ok {
+		return !v.(*credential).usable()
+	}
+	k, err := scanAPIKey(s.db.QueryRow(`SELECT `+apiKeyColumns+` FROM api_keys WHERE key_hash = ?`, hash))
+	if err != nil {
+		return errors.Is(err, sql.ErrNoRows)
+	}
+	active, err := s.principalActive(ownerPrincipal(k.Owner))
+	return err == nil && !(&credential{key: k, active: active}).usable()
+}
+
 // expired reports whether an RFC 3339 expiry has passed. Empty means never.
 func expired(at string) bool {
 	if at == "" {

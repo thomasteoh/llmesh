@@ -162,6 +162,7 @@ func setupTestStack(t *testing.T) *testStack {
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
 	sched.SetOptProvider(adminHandler.State())
 	sched.SetWanted(store.Has)
+	sched.SetRefuse(api.RefuseWithdrawn(store, adminHandler.State().KeyWithdrawn))
 	sched.Start()
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
