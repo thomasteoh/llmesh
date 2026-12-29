@@ -109,6 +109,9 @@ func ResponsesInbound(body []byte) (*types.InferenceRequest, error) {
 		req.Messages = append(req.Messages, types.Message{Role: "system", Content: mustMarshal(r.Instructions)})
 	}
 
+	if isNull(r.Input) {
+		return nil, fmt.Errorf("input is required")
+	}
 	var s string
 	if json.Unmarshal(r.Input, &s) == nil {
 		req.Messages = append(req.Messages, types.Message{Role: "user", Content: r.Input})
@@ -117,24 +120,52 @@ func ResponsesInbound(body []byte) (*types.InferenceRequest, error) {
 		if err := json.Unmarshal(r.Input, &items); err != nil {
 			return nil, fmt.Errorf("input must be a string or an array of items")
 		}
-		// A reasoning item precedes the message or call it led to.
-		reasoning := ""
+		// Calls and reasoning are gathered and written once, when the turn
+		// they belong to ends: a turn may have thousands.
+		var calls []any
+		var thoughts []string // of the turn so far
+		waiting := 0          // how many of them nothing has followed yet
+		endTurn := func() {
+			if last := len(req.Messages) - 1; last >= 0 && req.Messages[last].Role == "assistant" {
+				if len(calls) > 0 {
+					req.Messages[last].ToolCalls = mustMarshal(calls)
+				}
+				req.Messages[last].ReasoningContent = strings.Join(thoughts[:len(thoughts)-waiting], "\n")
+			}
+			calls, thoughts = nil, thoughts[len(thoughts)-waiting:]
+		}
 		for i, it := range items {
 			if it.Type == "reasoning" {
-				reasoning = it.reasoningText()
+				// It precedes the message or call it led to.
+				if s := it.reasoningText(); s != "" {
+					thoughts = append(thoughts, s)
+					waiting++
+				}
 				continue
 			}
+			if it.Type == "function_call" {
+				if n := len(req.Messages); n == 0 || req.Messages[n-1].Role != "assistant" {
+					endTurn()
+					req.Messages = append(req.Messages, types.Message{Role: "assistant"})
+				}
+				calls = append(calls, map[string]any{
+					"id":       it.CallID,
+					"type":     "function",
+					"function": map[string]any{"name": it.Name, "arguments": it.Arguments},
+				})
+				waiting = 0
+				continue
+			}
+			endTurn()
 			if err := appendResponsesItem(req, it); err != nil {
 				return nil, fmt.Errorf("input[%d]: %w", i, err)
 			}
-			if last := &req.Messages[len(req.Messages)-1]; reasoning != "" && last.Role == "assistant" {
-				if last.ReasoningContent != "" {
-					reasoning = last.ReasoningContent + "\n" + reasoning
-				}
-				last.ReasoningContent = reasoning
+			if req.Messages[len(req.Messages)-1].Role != "assistant" {
+				thoughts = nil // they led to nothing of the assistant's
 			}
-			reasoning = ""
+			waiting = 0
 		}
+		endTurn()
 	}
 	mergeLeadingSystem(req)
 
@@ -212,9 +243,9 @@ func mergeLeadingSystem(req *types.InferenceRequest) {
 	req.Messages = append([]types.Message{merged}, req.Messages[len(texts):]...)
 }
 
-// appendResponsesItem adds one input item to req.Messages. Consecutive
-// function_call items join the assistant message before them, which is how
-// chat completions represents a turn that called several tools.
+// appendResponsesItem adds one input item to req.Messages, other than a
+// function_call: those join the assistant message before them, which is how chat
+// completions represents a turn that called several tools.
 func appendResponsesItem(req *types.InferenceRequest, it responsesItem) error {
 	switch it.Type {
 	case "", "message":
@@ -231,23 +262,6 @@ func appendResponsesItem(req *types.InferenceRequest, it responsesItem) error {
 			return err
 		}
 		req.Messages = append(req.Messages, types.Message{Role: role, Content: content})
-	case "function_call":
-		call := map[string]any{
-			"id":       it.CallID,
-			"type":     "function",
-			"function": map[string]any{"name": it.Name, "arguments": it.Arguments},
-		}
-		n := len(req.Messages)
-		if n > 0 && req.Messages[n-1].Role == "assistant" {
-			last := &req.Messages[n-1]
-			var calls []any
-			if len(last.ToolCalls) > 0 {
-				_ = json.Unmarshal(last.ToolCalls, &calls)
-			}
-			last.ToolCalls = mustMarshal(append(calls, call))
-		} else {
-			req.Messages = append(req.Messages, types.Message{Role: "assistant", ToolCalls: mustMarshal([]any{call})})
-		}
 	case "function_call_output":
 		text, err := responsesOutputText(it.Output)
 		if err != nil {

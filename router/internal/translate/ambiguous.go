@@ -22,6 +22,9 @@ import (
 // tools, except what is the caller's own data, where names that differ by case
 // are legitimate. body must be valid JSON.
 func checkFieldNames(body []byte) error {
+	if tooDeep(body) {
+		return fmt.Errorf("the request is nested more than %d levels deep", maxDepth)
+	}
 	s := fieldScanner{b: body}
 	s.space()
 	if s.i >= len(s.b) || s.b[s.i] != '{' {
@@ -34,6 +37,33 @@ func checkFieldNames(body []byte) error {
 		}
 		return false
 	})
+}
+
+// maxDepth is how deeply a request may nest: far beyond any real one, and well
+// inside what encoding/json will write once it is wrapped for a client.
+const maxDepth = 1000
+
+func tooDeep(body []byte) bool {
+	depth, inString := 0, false
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case inString:
+			if c == '\\' {
+				i++
+			} else if c == '"' {
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '{' || c == '[':
+			if depth++; depth > maxDepth {
+				return true
+			}
+		case c == '}' || c == ']':
+			depth--
+		}
+	}
+	return false
 }
 
 // callersData are the fields within messages and tools that hold tool inputs
