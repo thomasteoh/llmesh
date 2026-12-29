@@ -49,6 +49,8 @@ var closeWait = 2 * time.Second
 // tests.
 var reprobeInterval = 15 * time.Second
 
+var errFrameTooLarge = errors.New("message too large to send")
+
 // jitter returns d perturbed by ±20% to avoid a thundering herd of workers all
 // reconnecting in lockstep after a router restart.
 func jitter(d time.Duration) time.Duration {
@@ -312,7 +314,7 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	conn.SetReadLimit(16 << 20) // 16 MiB — prevents OOM from oversized router frames
+	conn.SetReadLimit(types.MaxFrame)
 
 	// connCtx is cancelled when this connection closes or graceful shutdown completes.
 	// Intentionally not derived from outerCtx so we control when job goroutines are cancelled.
@@ -334,9 +336,22 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 	// goroutine from the old connection would otherwise write stale frames onto
 	// the new socket; the c.ws == conn check drops those writes.
 	send := func(msg any) error {
-		data, err := json.Marshal(msg)
+		tooLarge := false
+		data, err := types.Frame(msg)
 		if err != nil {
 			return err
+		}
+		if len(data) > types.MaxFrame {
+			// The router would end the connection over it, and every job here
+			// with it. Fail the one job.
+			c.log.Error("ws: answer too large to send", "bytes", len(data))
+			chunk, ok := msg.(types.ChunkMsg)
+			if !ok {
+				return errFrameTooLarge
+			}
+			data, _ = types.Frame(types.ErrorMsg{Type: "error", RequestID: chunk.RequestID, Final: true,
+				Message: "the answer is too large to pass on"})
+			tooLarge = true
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -347,7 +362,16 @@ func (c *Conn) connect(outerCtx context.Context) (registered bool, err error) {
 		// forever holding both c.mu and gorilla's write mutex, silently starving
 		// the keepalive ping and the router's pong replies.
 		conn.SetWriteDeadline(time.Now().Add(writeWait))
-		return conn.WriteMessage(websocket.TextMessage, data)
+		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
+			// No write works after one has failed, but reads still would: the
+			// router would go on sending jobs whose answers can't go back.
+			conn.Close()
+			return err
+		}
+		if tooLarge {
+			return errFrameTooLarge
+		}
+		return nil
 	}
 
 	// Nothing is known about this router's features until it acknowledges
@@ -665,6 +689,11 @@ func (c *Conn) watchModels(ctx context.Context, models []types.ModelInfo, maxCon
 		nextConc := c.maxConc
 		if nextConc <= 0 {
 			nextConc = slots
+		}
+		if len(next) == 0 {
+			// No model is up to say how many slots there are. Local requests
+			// still use the pool, so it keeps its size.
+			nextConc = maxConc
 		}
 		if nextConc < 1 {
 			nextConc = 1

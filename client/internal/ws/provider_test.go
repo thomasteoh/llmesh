@@ -85,7 +85,7 @@ func TestProviderTracksBackendHealth(t *testing.T) {
 
 	// A model the breaker has tripped is not advertised.
 	for i := 0; i < health.TripAfter; i++ {
-		br.Failure("fake-7b")
+		br.Failure("fake-7b", "")
 	}
 	if got := names(p); len(got) != 0 {
 		t.Fatalf("a tripped model was advertised: %v", got)
