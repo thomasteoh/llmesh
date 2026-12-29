@@ -379,14 +379,21 @@ func (w *Webhooks) queue(h Webhook, event, text string, data map[string]any, sta
 	if d.Body, err = json.Marshal(webhookBody{d.EventID, event, now.UTC().Truncate(time.Millisecond), w.router, text, data}); err != nil {
 		return d, err
 	}
+	// Clients and models come and go at the word of whoever runs them, so
+	// those events may not take the last of the room from the others.
+	room := maxPendingDeliveries
+	switch event {
+	case EventClientOnline, EventClientOffline, EventModelAvailable, EventModelUnavailable:
+		room = room * 3 / 4
+	}
 	res, err := w.state.db.execStat(`INSERT INTO webhook_deliveries (webhook_id, event_id, type, body, created_at, next_at, state)
 		SELECT ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM webhook_deliveries WHERE webhook_id = ? AND state = 'pending') < ?`,
-		h.ID, d.EventID, event, d.Body, now.UnixMilli(), now.UnixMilli(), state, h.ID, maxPendingDeliveries)
+		h.ID, d.EventID, event, d.Body, now.UnixMilli(), now.UnixMilli(), state, h.ID, room)
 	if err != nil {
 		return d, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return d, fmt.Errorf("%d events are waiting for it already", maxPendingDeliveries)
+		return d, fmt.Errorf("%d events are waiting for it already", room)
 	}
 	d.ID, err = res.LastInsertId()
 	return d, err

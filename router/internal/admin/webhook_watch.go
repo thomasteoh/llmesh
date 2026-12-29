@@ -67,6 +67,10 @@ func (a *announced) fill() {
 	if a.Models == nil {
 		a.Models = map[string]bool{}
 	}
+	// Earlier releases kept the names of what had gone.
+	for _, m := range []map[string]bool{a.Clients, a.Models} {
+		maps.DeleteFunc(m, func(_ string, there bool) bool { return !there })
+	}
 	if a.Failing == nil {
 		a.Failing = map[string]bool{}
 	}
@@ -152,7 +156,7 @@ func (w *webhookWatcher) compare(kind string, said map[string]bool, present []st
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(said)) {
-		if !said[name] || slices.Contains(present, name) {
+		if slices.Contains(present, name) {
 			continue
 		}
 		since, ok := w.missing[kind+name]
@@ -160,7 +164,8 @@ func (w *webhookWatcher) compare(kind string, said map[string]bool, present []st
 			w.missing[kind+name] = w.hooks.now()
 		} else if w.hooks.now().Sub(since) >= goneAfter {
 			delete(w.missing, kind+name)
-			said[name], changed = false, true
+			changed = true
+			delete(said, name)
 			went(name)
 		}
 	}
