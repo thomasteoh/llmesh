@@ -234,14 +234,27 @@ func (h *Handler) Count() int64 {
 // cancelRequest removes a request from the queue (if not yet dispatched) and
 // sends a cancel message to the client (if already dispatched). Both are no-ops
 // if the request has already completed.
+//
+// Its answer channel goes first. A request on its way between the queue and a
+// client is in neither, so the cancel misses it; whoever is moving it looks for
+// the channel once it has arrived, and drops it if there is none.
 func (h *Handler) cancelRequest(reqID string) {
+	h.Correlation.Delete(reqID)
 	h.Queue.PopByID(reqID) // no-op if already dispatched
 	if h.Canceller != nil {
 		h.Canceller.CancelRequest(reqID)
 	}
 }
 
-// timeoutRequest is cancelRequest for a request whose worker ran out of time.
+// giveUp is timeoutRequest when the caller is told so rather than the request
+// queued again. The channel goes first, as in cancelRequest.
+func (h *Handler) giveUp(reqID string) {
+	h.Correlation.Delete(reqID)
+	h.timeoutRequest(reqID)
+}
+
+// timeoutRequest stops the current attempt at a request whose worker ran out of
+// time. The caller may queue it again, so its answer channel stays.
 func (h *Handler) timeoutRequest(reqID string) {
 	h.Queue.PopByID(reqID)
 	if h.Canceller != nil {
@@ -554,7 +567,7 @@ func (h *Handler) enqueue(
 		case dedup.RoleOriginal:
 			// Unregistered when done, however that comes about.
 			defer func() {
-				if !detached {
+				if !detached && hash != "" {
 					h.Dedup.Unregister(hash)
 				}
 			}()
@@ -617,7 +630,8 @@ func (h *Handler) enqueue(
 	var onDisconnect func(partialAnswer) bool
 	if hash != "" {
 		onDisconnect = func(partial partialAnswer) bool {
-			if !h.Dedup.HasSubscribers(hash) {
+			if h.Dedup.UnregisterIdle(hash) {
+				hash = "" // no longer this request's to unregister
 				return false
 			}
 			detached = true
@@ -723,13 +737,22 @@ func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, 
 // report a failure for work that was progressing normally.
 func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-chan types.ChunkMsg, partial partialAnswer) {
 	hash := also.hash
-	defer h.Dedup.Unregister(hash)
+	left := h.Dedup.Left(hash)
+	defer func() {
+		if hash != "" {
+			h.Dedup.Unregister(hash)
+		}
+	}()
 	defer func() { h.Correlation.Delete(req.ID) }() // the ID may change
 
 	// The followers' own handlers count no tokens, so this has to. partial
 	// starts with what the original caller had received.
 	activity := h.activityTimeout()
-	idle := time.NewTimer(activity)
+	limit := activity
+	if !partial.begun {
+		limit = h.ttftTimeout() // it may still be queued
+	}
+	idle := time.NewTimer(limit)
 	defer idle.Stop()
 
 	apiLogger().Info("api: original disconnected, finishing for coalesced followers", "request_id", req.ID)
@@ -756,28 +779,24 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-
 				h.recordDone(req, chunk, partial)
 				return
 			}
+			limit = activity
+			if chunk.Requeued {
+				limit = h.ttftTimeout()
+			}
+			idle.Reset(limit)
+		case <-left:
 			// Every follower may leave too; there is then nobody left to
 			// finish for, and the worker should stop.
-			if !h.Dedup.HasSubscribers(hash) {
+			if h.Dedup.UnregisterIdle(hash) {
+				hash = ""
 				apiLogger().Info("api: all coalesced followers gone, cancelling", "request_id", req.ID)
 				h.cancelRequest(req.ID)
-				h.recordPartial(req, partial)
+				h.recordAbandoned(req, partial, ch)
 				return
 			}
-			if !idle.Stop() {
-				select {
-				case <-idle.C:
-				default:
-				}
-			}
-			if chunk.Requeued {
-				idle.Reset(h.ttftTimeout())
-			} else {
-				idle.Reset(activity)
-			}
 		case <-idle.C:
-			apiLogger().Warn("api: coalesced worker silent, cancelling", "request_id", req.ID, "timeout", activity.String())
-			h.timeoutRequest(req.ID)
+			apiLogger().Warn("api: coalesced worker silent, cancelling", "request_id", req.ID, "timeout", limit.String())
+			h.giveUp(req.ID)
 			return
 		}
 	}
@@ -997,12 +1016,12 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			flusher.Flush()
 		case <-queueTimer.C:
 			apiLogger().Error("api: stream timeout", "request_id", req.ID, "timeout", ttft.String())
-			h.timeoutRequest(req.ID)
+			h.giveUp(req.ID)
 			streamError("request timed out waiting for a worker")
 			return
 		case <-activityTimer.C:
 			apiLogger().Warn("api: stream worker silent", "request_id", req.ID, "timeout", activity.String())
-			h.timeoutRequest(req.ID)
+			h.giveUp(req.ID)
 			streamError("worker stopped responding")
 			return
 		case <-r.Context().Done():
@@ -1121,13 +1140,13 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			}
 		case <-overall.C:
 			apiLogger().Error("api: batch timeout", "request_id", req.ID, "timeout", batch.String())
-			h.timeoutRequest(req.ID)
+			h.giveUp(req.ID)
 			serviceUnavailable(w, "request timed out: the answer took longer than "+batch.String()+"; stream it, or raise timeouts.batch_minutes")
 			return
 		case <-idle.C:
 			if !started {
 				apiLogger().Error("api: batch request never started", "request_id", req.ID, "timeout", h.ttftTimeout().String())
-				h.timeoutRequest(req.ID)
+				h.giveUp(req.ID)
 				serviceUnavailable(w, "request timed out waiting for a worker")
 				return
 			}
@@ -1140,7 +1159,10 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 			drainStale:
 				for {
 					select {
-					case <-ch:
+					case _, open := <-ch:
+						if !open { // always ready, so this would never end
+							break drainStale
+						}
 					default:
 						break drainStale
 					}
@@ -1166,7 +1188,7 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 				continue
 			}
 			apiLogger().Error("api: batch worker silent", "request_id", req.ID, "timeout", activity.String(), "attempts", req.Attempts)
-			h.timeoutRequest(req.ID)
+			h.giveUp(req.ID)
 			serviceUnavailable(w, "worker stopped responding")
 			return
 		case <-r.Context().Done():

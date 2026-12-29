@@ -66,6 +66,8 @@ type Entry struct {
 	// released. Existing followers are unaffected — they hold live channels —
 	// but no new one can be given a faithful replay.
 	replayDropped bool
+	// left gets a value when the last subscriber leaves.
+	left chan struct{}
 }
 
 // Registry deduplicates concurrent requests with identical content.
@@ -107,7 +109,7 @@ func (r *Registry) RegisterOrSubscribe(hash string) (role Role, buffer []types.C
 	r.mu.Lock()
 	e, exists := r.entries[hash]
 	if !exists {
-		r.entries[hash] = &Entry{}
+		r.entries[hash] = &Entry{left: make(chan struct{}, 1)}
 		r.mu.Unlock()
 		return RoleOriginal, nil, nil
 	}
@@ -286,9 +288,47 @@ func (r *Registry) Unsubscribe(hash string, live <-chan types.ChunkMsg) {
 		if (<-chan types.ChunkMsg)(sub.ch) == live {
 			e.subs = append(e.subs[:i:i], e.subs[i+1:]...)
 			close(sub.ch)
+			if len(e.subs) == 0 {
+				select {
+				case e.left <- struct{}{}:
+				default:
+				}
+			}
 			return
 		}
 	}
+}
+
+// Left returns a channel that gets a value each time hash's last follower
+// leaves; nil if hash is not registered. Another may have joined since, which
+// UnregisterIdle settles.
+func (r *Registry) Left(hash string) <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[hash]; ok {
+		return e.left
+	}
+	return nil
+}
+
+// UnregisterIdle removes hash if no follower waits on it, and reports whether
+// it did. Deciding and removing are one step, so nobody can join a request
+// that is about to be cancelled. The caller owns the entry no longer and must
+// not Unregister, which could remove a newer request's.
+func (r *Registry) UnregisterIdle(hash string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[hash]
+	if !ok {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.done && len(e.subs) > 0 {
+		return false
+	}
+	delete(r.entries, hash)
+	return true
 }
 
 // Unregister removes hash from the registry and closes any remaining subscriber

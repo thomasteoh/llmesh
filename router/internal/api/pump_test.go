@@ -145,25 +145,18 @@ func TestPumpForFollowers_FinishesAfterOriginalDisconnects(t *testing.T) {
 // should be released rather than left generating into nothing.
 func TestPumpForFollowers_CancelsWhenAllFollowersLeave(t *testing.T) {
 	h, reg, _, canc := pumpHandler(time.Minute)
-	ctx, cancel := context.WithCancel(context.Background())
-	sub := subscribe(t, reg, ctx, "h")
+	reg.RegisterOrSubscribe("h")
+	_, _, live := reg.RegisterOrSubscribe("h")
 
-	ch := make(chan types.ChunkMsg, 4)
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan types.ChunkMsg), partialAnswer{})
 		close(done)
 	}()
 
-	ch <- types.ChunkMsg{Delta: "first"}
-	if _, open := <-sub; !open {
-		t.Fatal("follower channel closed early")
-	}
-
-	// The follower goes away. Its subscription is dropped on the next Forward.
-	cancel()
-	reg.Unregister("h")
-	ch <- types.ChunkMsg{Delta: "second"}
+	// The follower goes away while the request has yet to produce anything,
+	// which may be because it is still queued.
+	reg.Unsubscribe("h", live)
 
 	select {
 	case <-done:
@@ -182,7 +175,7 @@ func TestPumpForFollowers_CancelsOnSilentWorker(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan types.ChunkMsg), partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan types.ChunkMsg), partialAnswer{begun: true})
 		close(done)
 	}()
 
@@ -194,6 +187,27 @@ func TestPumpForFollowers_CancelsOnSilentWorker(t *testing.T) {
 	if got := canc.cancelledIDs(); len(got) != 1 || got[0] != "req-1" {
 		t.Errorf("cancelled = %v, want [req-1]", got)
 	}
+}
+
+// A request that has not started may still be queued, which the silence limit
+// does not cover: its followers wait as long as any other caller would.
+func TestPumpForFollowers_WaitsForAQueuedRequest(t *testing.T) {
+	h, reg, _, canc := pumpHandler(20 * time.Millisecond)
+	subscribe(t, reg, context.Background(), "h")
+
+	ch := make(chan types.ChunkMsg, 1)
+	done := make(chan struct{})
+	go func() {
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
+		close(done)
+	}()
+
+	time.Sleep(200 * time.Millisecond)
+	if got := canc.cancelledIDs(); len(got) != 0 {
+		t.Fatalf("cancelled %v while it was queued", got)
+	}
+	ch <- types.ChunkMsg{Done: true}
+	<-done
 }
 
 // A stream that dies without a terminal chunk must leave followers reporting

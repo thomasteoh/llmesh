@@ -161,15 +161,12 @@ func setupTestStack(t *testing.T) *testStack {
 	sched := scheduler.New(q, h, adminHandler.State(), slog.Default())
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
 	sched.SetOptProvider(adminHandler.State())
+	sched.SetWanted(store.Has)
 	sched.Start()
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
 	h.OnServed = sched.Observe
-	h.OnRelease = func(req types.InferenceRequest) {
-		store.Send(api.RequeuedChunk(req.ID))
-		q.Push(req)
-		sched.Wake()
-	}
+	h.OnRelease = api.Requeue(store, q, sched)
 
 	apiHandler = &api.Handler{
 		Keys:        adminHandler.State(),

@@ -172,6 +172,15 @@ func (s *Store) Send(msg types.ChunkMsg) SendResult {
 	}
 }
 
+// Has reports whether a handler is waiting for requestID.
+func (s *Store) Has(requestID string) bool {
+	sh := s.shardFor(requestID)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	_, ok := sh.entries[requestID]
+	return ok
+}
+
 // Delete removes the channel for requestID and closes it to unblock any reader.
 // The HTTP handler's reader loop will receive a zero-value ChunkMsg when the channel closes,
 // but it should check Done:true or use a context timeout as its primary termination signal.
