@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -335,11 +336,21 @@ func (r *Rules) Checks() bool { return r != nil && r.Check && r.schema != nil }
 
 // Verify returns the JSON in an answer if it follows the schema. The error says
 // what is wrong with it, for the model and the caller alike.
-func (r *Rules) Verify(answer string) (string, error) {
+func (r *Rules) Verify(answer string) (ok string, err error) {
 	answer = unfence(strings.TrimSpace(answer))
 	if answer == "" {
 		return "", errors.New("the answer is empty")
 	}
+	if err := checkable(answer); err != nil {
+		return "", err
+	}
+	// The answer is the model's, and so in part the caller's. Whatever it does
+	// to the validator must cost no more than this answer.
+	defer func() {
+		if p := recover(); p != nil {
+			ok, err = "", errors.New("the answer could not be checked")
+		}
+	}()
 	v, err := jsonschema.UnmarshalJSON(strings.NewReader(answer))
 	if err != nil {
 		return "", errors.New("the answer is not valid JSON")
@@ -390,4 +401,74 @@ func mustJSON(v any) json.RawMessage {
 		panic(err)
 	}
 	return b
+}
+
+const (
+	maxAnswerDepth = 1000
+	maxNumberLen   = 400
+	maxExponent    = 400 // floats end at 308
+)
+
+// checkable refuses valid JSON that cannot be judged safely: numbers so large
+// that the exact arithmetic of validation would take minutes, and objects that
+// name a field twice, of which the check would see one and the caller perhaps
+// the other. Invalid JSON is left for the parser to describe.
+func checkable(answer string) error {
+	dec := json.NewDecoder(strings.NewReader(answer))
+	dec.UseNumber()
+	type level struct {
+		names map[string]bool // nil in an array
+		value bool            // the next token in an object is a value
+	}
+	var open []level
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		top := len(open) - 1
+		if d, is := tok.(json.Delim); is && (d == '}' || d == ']') {
+			open = open[:top]
+			continue
+		}
+		if top >= 0 && open[top].names != nil {
+			if !open[top].value {
+				name := tok.(string)
+				if open[top].names[name] {
+					return fmt.Errorf("the answer has field %q twice", clip(name))
+				}
+				open[top].names[name], open[top].value = true, true
+				continue
+			}
+			open[top].value = false
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			if len(open) >= maxAnswerDepth {
+				return errors.New("the answer is nested too deeply")
+			}
+			l := level{}
+			if v == '{' {
+				l.names = map[string]bool{}
+			}
+			open = append(open, l)
+		case json.Number:
+			s := v.String()
+			if i := strings.IndexAny(s, "eE"); i >= 0 {
+				if e, err := strconv.Atoi(s[i+1:]); err != nil || e > maxExponent || e < -maxExponent {
+					return errors.New("the answer has a number out of range")
+				}
+			}
+			if len(s) > maxNumberLen {
+				return errors.New("the answer has a number that is too long")
+			}
+		}
+	}
+}
+
+func clip(s string) string {
+	if len(s) > 60 {
+		return strings.ToValidUTF8(s[:60], "") + "…"
+	}
+	return s
 }

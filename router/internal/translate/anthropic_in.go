@@ -82,6 +82,18 @@ type contentPart struct {
 	ImageURL *imageURL `json:"image_url,omitempty"`
 }
 
+// MarshalJSON keeps an empty text, which a text part may not leave out.
+func (p contentPart) MarshalJSON() ([]byte, error) {
+	if p.Type == "text" {
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{p.Type, p.Text})
+	}
+	type plain contentPart
+	return json.Marshal(plain(p))
+}
+
 type imageURL struct {
 	URL    string `json:"url"`
 	Detail string `json:"detail,omitempty"`

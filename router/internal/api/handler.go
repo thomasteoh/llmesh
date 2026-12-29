@@ -703,6 +703,11 @@ func (h *Handler) recordPartial(req *types.InferenceRequest, p partialAnswer) {
 	h.recordStats(req, usage, p.model)
 }
 
+// emptyChunk reports whether c only says that the worker is alive.
+func emptyChunk(c types.ChunkMsg) bool {
+	return !c.Done && c.Delta == "" && c.ReasoningDelta == "" && len(c.ToolCallsDelta) == 0 && c.Native == "" && len(c.NativeBody) == 0
+}
+
 // recordAbandoned counts a request whose caller has gone, including the chunks
 // that had arrived but not been read, the last one among them if it had.
 func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, ch <-chan types.ChunkMsg) {
@@ -915,6 +920,11 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 				servedModel = chunk.Model
 			}
 			also.forward(chunk)
+			if emptyChunk(chunk) {
+				// A sign of life, not output: to open the answer on it would
+				// settle that no upstream events are coming.
+				continue
+			}
 			if chunk.Done && chunk.Error != "" {
 				logRequestDone(req, nil, firstTokenAt, true, "error", servedModel)
 				h.recordStats(req, nil, servedModel)
