@@ -76,6 +76,7 @@ type Scheduler struct {
 	opts     OptProvider
 	pairing  PairingPolicy
 	wanted   func(requestID string) bool
+	refuse   func(req types.InferenceRequest) bool // see SetRefuse
 	log      *slog.Logger
 	signal   chan struct{}
 	stopCh   chan struct{}
@@ -113,6 +114,12 @@ func (s *Scheduler) SetOptProvider(p OptProvider) { s.opts = p }
 // SetWanted registers how to tell whether a request's caller is still there.
 // Must be called before Start. Unset, every request is taken to be wanted.
 func (s *Scheduler) SetWanted(f func(requestID string) bool) { s.wanted = f }
+
+// SetRefuse registers a last check on a request about to be given to a client,
+// which has queued for as long as it took and may no longer be allowed to run.
+// f returns true for one that is not, having told its caller.
+// Must be called before Start.
+func (s *Scheduler) SetRefuse(f func(req types.InferenceRequest) bool) { s.refuse = f }
 
 // putBack returns a request that could not be handed over to the queue, as it
 // was before it was given a model, so that it is not tied to the client that
@@ -495,6 +502,11 @@ func (s *Scheduler) drainQueue() {
 			}
 			unpoppable[best.req.ID] = true
 			s.log.Debug("scheduler: request already consumed by another client", "request_id", best.req.ID)
+			continue
+		}
+
+		if s.refuse != nil && s.refuse(*req) {
+			s.log.Info("scheduler: request no longer allowed, dropped", "request_id", req.ID, "owner", req.Owner)
 			continue
 		}
 

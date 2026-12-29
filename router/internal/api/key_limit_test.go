@@ -15,6 +15,7 @@ func (k limitKeys) ValidAPIKey(key string) bool       { _, ok := k.labels[key]; 
 func (k limitKeys) PriorityFor(string) types.Priority { return types.PriorityNormal }
 func (k limitKeys) OwnerFor(string) string            { return "alice" }
 func (k limitKeys) LabelFor(key string) string        { return k.labels[key] }
+func (k limitKeys) KeyHash(key string) string         { return key }
 func (k limitKeys) MaxConcurrentFor(key string) int   { return 1 }
 
 // The per-key limit counts that key's jobs, not every job its owner has in

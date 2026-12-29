@@ -98,6 +98,7 @@ func main() {
 	sched.SetOptProvider(adminHandler.State())
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
 	sched.SetWanted(store.Has)
+	sched.SetRefuse(api.RefuseWithdrawn(store, adminHandler.State().KeyWithdrawn))
 	sched.Start()
 	// Wire hub callbacks that wake the scheduler (moved here from scheduler.New since
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).

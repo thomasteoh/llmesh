@@ -315,14 +315,24 @@ func newWebhooks(state *State, router string, log *slog.Logger) *Webhooks {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-var errLinkLocal = errors.New("link-local addresses are not allowed")
+var errLinkLocal = errors.New("link-local and cloud metadata addresses are not allowed")
 
-// refuseLinkLocal keeps webhooks off link-local addresses, where cloud machines
+// metadataAddrs are where clouds serve credentials outside link-local ranges:
+// AWS and Google over IPv6, and Alibaba.
+var metadataAddrs = []netip.Addr{
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("fd20:ce::254"),
+	netip.MustParseAddr("100.100.100.200"),
+}
+
+// refuseLinkLocal keeps webhooks off the addresses where cloud machines
 // serve their credentials. Other private addresses are allowed: a receiver on
 // the same network is a normal thing to want.
 func refuseLinkLocal(_ context.Context, _, address string, _ syscall.RawConn) error {
-	if ap, err := netip.ParseAddrPort(address); err == nil && ap.Addr().Unmap().IsLinkLocalUnicast() {
-		return errLinkLocal
+	if ap, err := netip.ParseAddrPort(address); err == nil {
+		if ip := ap.Addr().Unmap().WithZone(""); ip.IsLinkLocalUnicast() || slices.Contains(metadataAddrs, ip) {
+			return errLinkLocal
+		}
 	}
 	return nil
 }

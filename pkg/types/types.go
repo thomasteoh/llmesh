@@ -125,6 +125,9 @@ type InferenceRequest struct {
 	// TargetClient is the client token hash the caller pinned this request to
 	// ("model@client"); empty means any client. Router-internal.
 	TargetClient string `json:"-"`
+	// KeyHash identifies the API key that made the request, so that one still
+	// waiting when its key is withdrawn is not run. Never sent to a client.
+	KeyHash string `json:"-"`
 	// PrefixChain identifies the prompt's beginnings (reqopt.PrefixChain), for
 	// finding a client that has evaluated one of them. Router-internal.
 	PrefixChain []uint64 `json:"-"`

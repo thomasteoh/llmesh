@@ -93,6 +93,8 @@ func workerErrorType(status int) string {
 	switch status {
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return "invalid_request_error"
+	case http.StatusUnauthorized:
+		return "authentication_error"
 	case http.StatusTooManyRequests:
 		return "rate_limit_error"
 	case http.StatusServiceUnavailable, statusOverloaded:

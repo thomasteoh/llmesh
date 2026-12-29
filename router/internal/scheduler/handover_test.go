@@ -133,3 +133,14 @@ func TestDrain_RepeatsATimeoutThatOvertookTheJob(t *testing.T) {
 		}
 	}
 }
+
+func TestDrain_DropsARequestNoLongerAllowed(t *testing.T) {
+	d, q, s := newRefusing()
+	s.SetRefuse(func(r types.InferenceRequest) bool { return r.KeyHash == "revoked" })
+	q.Push(types.InferenceRequest{ID: "no", Model: "fast", KeyHash: "revoked"})
+	q.Push(types.InferenceRequest{ID: "yes", Model: "fast", KeyHash: "good"})
+	s.drainQueue()
+	if len(d.ran) != 1 || d.ran["yes"] == "" || q.Len() != 0 {
+		t.Fatalf("ran %v, %d queued", d.ran, q.Len())
+	}
+}
