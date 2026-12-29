@@ -553,6 +553,8 @@ llmrouter_job_duration_seconds{quantile="0.5",model="..."}
 
 Hourly aggregates are kept in the state database for 90 days, matching token usage. They hold sums, counts, and maxima rather than individual samples, so the table stays a few rows per hour no matter the request volume — which is why the Dashboard and Clients pages report averages alongside worst-case figures. Percentiles come from the request log and `/metrics`.
 
+Figures are kept under the name of the user or team, and stay after it is deleted. If the name is used again, the new account sees only what it has done since, and its budgets start unspent; people who may see everyone's usage still see all of it. If the old account was active or deleted within the same hour, the new one's hourly charts begin with the next hour.
+
 ---
 
 ## Build from source

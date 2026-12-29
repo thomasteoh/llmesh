@@ -204,7 +204,9 @@ func (s *State) loadLedger() error {
 	from := s.now().UTC().Add(-ledgerSlack)
 	rows, err := s.db.Query(`SELECT substr(bucket, 1, 10), owner, key_label, model,
 			SUM(prompt_tokens), SUM(cached_prompt_tokens), SUM(completion_tokens)
-		FROM usage_hourly WHERE bucket >= ? GROUP BY 1, 2, 3, 4`, from.Format(monthFormat))
+		FROM usage_hourly u WHERE bucket >= ?
+			AND bucket >= COALESCE((SELECT h.bucket FROM history_start h WHERE h.owner = u.owner), bucket)
+		GROUP BY 1, 2, 3, 4`, from.Format(monthFormat))
 	if err != nil {
 		return err
 	}

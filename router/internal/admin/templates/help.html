@@ -676,6 +676,7 @@ flowchart LR
 
       <h3 class="docs-label">Prometheus</h3>
       <p class="docs-p"><code>/metrics</code> reports p50/p95/p99 per model over a rolling 10-minute window. The Dashboard&rsquo;s 90-day history keeps hourly sums and maxima, which is why it shows averages; Performance reads single requests and shows percentiles.</p>
+      <p class="docs-p">Figures stay after a user or team is deleted. If the name is used again, the new account sees only what it has done since, and its budgets start unspent. People who may see everyone&rsquo;s usage still see all of it.</p>
       <div class="docs-code">llmrouter_generated_tokens_per_second{quantile="0.5",model="..."}
 llmrouter_prompt_tokens_per_second{quantile="0.5",model="..."}
 llmrouter_ttft_seconds{quantile="0.5",model="..."}

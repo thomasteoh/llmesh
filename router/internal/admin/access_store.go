@@ -88,7 +88,7 @@ func createAccessSchema(db *sql.DB) error {
 			last_seen_at TEXT NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_sessions_username ON sessions(username);
-	` + budgetSchema + aliasBehaviourSchema + requestLogSchema + webhookSchema + portalTokenSchema); err != nil {
+	` + budgetSchema + aliasBehaviourSchema + requestLogSchema + webhookSchema + portalTokenSchema + historyStartSchema); err != nil {
 		return fmt.Errorf("create access schema: %w", err)
 	}
 	// Additive columns on existing tables. Errors mean "already there".
@@ -561,6 +561,7 @@ func (s *State) CreateTeam(id, name, description, creator string) (Team, error) 
 	if err := tx.Commit(); err != nil {
 		return Team{}, err
 	}
+	s.ledger.forget(teamPrincipal(id))
 	t, _ := s.LookupTeam(id)
 	return t, s.bumpAuthz()
 }

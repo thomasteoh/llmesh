@@ -108,7 +108,7 @@ type attemptFilter struct {
 
 func (f attemptFilter) where() (string, []any) {
 	q, args := ` WHERE at >= ? AND at < ?`, []any{f.since.UnixMilli(), f.until.UnixMilli()}
-	q, args = ownerClause(q, args, "owner", f.owners)
+	q, args = ownerClause(q, args, "owner", "at", "at", f.owners)
 	if f.model != "" {
 		q, args = q+` AND model = ?`, append(args, f.model)
 	}

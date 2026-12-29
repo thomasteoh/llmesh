@@ -3,7 +3,6 @@ package admin
 import (
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
@@ -174,7 +173,7 @@ func (s *State) QueryUsage(since, until time.Time, groupBy string, daily bool, o
 	}
 	q := `SELECT ` + bucketExpr + ` AS b, ` + nameCol + `, ` + usageSums + usageFrom + ` WHERE u.bucket >= ? AND u.bucket < ?`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
-	q, args = ownerClause(q, args, "u.owner", owners)
+	q, args = ownerClause(q, args, "u.owner", "u.bucket", "bucket", owners)
 	q += ` GROUP BY b, ` + nameCol + ` ORDER BY b, ` + nameCol
 	rows, err := s.db.Report(q, args...)
 	if err != nil {
@@ -210,7 +209,7 @@ type UsageTotalsResult struct {
 func (s *State) UsageTotals(since, until time.Time, owners []string) (UsageTotalsResult, error) {
 	q := `SELECT ` + usageSums + usageFrom + ` WHERE u.bucket >= ? AND u.bucket < ?`
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
-	q, args = ownerClause(q, args, "u.owner", owners)
+	q, args = ownerClause(q, args, "u.owner", "u.bucket", "bucket", owners)
 	var t UsageTotalsResult
 	err := s.db.ReportRow(q, args...).Scan(&t.Requests, &t.PromptTokens, &t.CompletionTokens, &t.CachedPromptTokens,
 		&t.ActualCostMicro, &t.EstimatedCostMicro, &t.UnpricedRequests)
@@ -359,21 +358,4 @@ func (r *UsageRecorder) Flush() {
 func (r *UsageRecorder) Close() {
 	r.stopOnce.Do(func() { close(r.stop) })
 	<-r.done
-}
-
-// ownerClause narrows a usage or perf query to a set of owners. nil means
-// every owner; an empty non-nil set matches nothing, so a viewer entitled to
-// no one's data sees none rather than everyone's.
-func ownerClause(q string, args []any, col string, owners []string) (string, []any) {
-	if owners == nil {
-		return q, args
-	}
-	if len(owners) == 0 {
-		return q + " AND 0", args
-	}
-	q += " AND " + col + " IN (?" + strings.Repeat(", ?", len(owners)-1) + ")"
-	for _, o := range owners {
-		args = append(args, o)
-	}
-	return q, args
 }

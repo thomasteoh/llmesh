@@ -135,7 +135,9 @@ func TestPerformance_SplitAndBands(t *testing.T) {
 // Members see their own requests, and no client names: those say what machines
 // other people have.
 func TestPerformance_WhoSeesWhat(t *testing.T) {
-	a := logAdmin(t, attempt(time.Hour, "m", "root/a", "root", 10, 10), attempt(time.Hour, "m", "root/a", "alice", 10, 10))
+	a := logAdmin(t)
+	must(t, a.state.AddUser(alice)) // before their history, which a later account would not see
+	must(t, a.state.addAttempts([]types.Attempt{attempt(time.Hour, "m", "root/a", "root", 10, 10), attempt(time.Hour, "m", "root/a", "alice", 10, 10)}))
 	if got := performance(t, a, root, ""); got.Total.Attempts != 2 || len(got.ByClient) != 1 {
 		t.Errorf("admin: %+v", got.Total)
 	}
