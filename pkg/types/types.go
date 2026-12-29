@@ -422,6 +422,21 @@ func (t *Timings) Usable() bool {
 	return (t.PromptN > 0 && t.PromptMS > 0) || (t.PredictedN > 0 && t.PredictedMS > 0)
 }
 
+// MinObservedMS is the shortest time the router will work out a generation speed
+// over when it has only the arrival of the output to go by. Less than this is an
+// answer that came all at once, or too short to time from outside.
+const MinObservedMS = 100
+
+// EvaluatedTokens is how many prompt tokens a backend evaluated, given the number
+// it said, the length of the prompt and how much of that was cached. Some servers
+// include the cached tokens in the number, though they took no time.
+func EvaluatedTokens(reported, prompt, cached int) int {
+	if cached > 0 {
+		return max(0, min(reported, prompt-cached))
+	}
+	return reported
+}
+
 // ChunkMsg is sent by the client for each token chunk (or full response if non-streaming).
 type ChunkMsg struct {
 	Type           string          `json:"type"` // "chunk"

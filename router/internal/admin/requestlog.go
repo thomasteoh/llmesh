@@ -111,7 +111,19 @@ var attemptOrders = map[string]string{
 	"ttft":       ` AND ttft_ms > 0 ORDER BY ttft_ms DESC`,
 	"queue":      ` ORDER BY queue_ms DESC`,
 	"run":        ` ORDER BY run_ms DESC`,
-	"generation": ` AND decode_ms > 0 AND decode_tokens >= 8 ORDER BY decode_tokens / decode_ms`,
+	"generation": ` AND decode_ms > 0 AND decode_tokens >= 8 AND (from_backend OR decode_ms >= 100) ORDER BY decode_tokens / decode_ms`,
+}
+
+// dropFalseSpeeds takes out of an attempt what routers up to v0.3.3 worked out
+// wrongly: speeds of answers that came all at once, and prompt speeds that count
+// cached tokens as evaluated. Neither is recorded any more.
+func dropFalseSpeeds(a *types.Attempt) {
+	if !a.FromBackend && a.DecodeMS > 0 && a.DecodeMS < types.MinObservedMS {
+		a.DecodeMS, a.DecodeTokens, a.PrefillMS, a.PrefillTokens = 0, 0, 0, 0
+	}
+	if a.PrefillTokens = types.EvaluatedTokens(a.PrefillTokens, a.PromptTokens, a.CachedTokens); a.PrefillTokens == 0 {
+		a.PrefillMS = 0
+	}
 }
 
 // eachAttempt calls fn for the attempts f selects.
@@ -131,6 +143,7 @@ func (s *State) eachAttempt(f attemptFilter, order string, limit int, fn func(*t
 			return err
 		}
 		a.At = time.UnixMilli(at)
+		dropFalseSpeeds(&a)
 		if err := fn(&a); err != nil {
 			return err
 		}

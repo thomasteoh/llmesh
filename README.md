@@ -518,14 +518,14 @@ Every completed request is timed, so you can see how fast the mesh actually is a
 |---------|---------------|
 | **Token generation speed** | Tokens generated per second — the number a user feels as "how fast is it typing" |
 | **Prompt processing speed** | Prompt tokens evaluated per second (prefill). Excludes tokens served from cache, which were never evaluated |
-| **Time to first token** | From dispatch to a worker to the first token. Excludes queue wait, which is reported separately, so the two sum to what the caller waited. Streaming requests only |
+| **Time to first token** | From dispatch to a worker to the first output, which for a model that thinks or calls tools is its reasoning or the call. Excludes queue wait, which is reported separately, so the two sum to what the caller waited. Streaming requests only |
 | **Queue wait** | How long the request sat waiting for a free worker slot |
 | **End-to-end duration** | Acceptance to final token — queue wait, prompt evaluation, and generation combined |
 
 Where the numbers come from, in order of preference:
 
 1. **The backend's own timings.** The client asks llama.cpp for its `timings` object and forwards it. These exclude queueing and network transit, so they measure the model rather than the mesh, and they are the only source that works for non-streaming requests (a batch response arrives as a single chunk, so there is no first-token signal to observe from outside).
-2. **The router's observation.** Failing that, the router uses dispatch → first token as prompt evaluation and first token → done as generation. This works for any backend that does not report its own timings — every shim, and any llama.cpp too old to report them — but only while streaming.
+2. **The router's observation.** Failing that, the router uses dispatch → first token as prompt evaluation and first token → done as generation. This works for any backend that does not report its own timings — every shim, and any llama.cpp too old to report them — but only while streaming. A server that sends its answer all at once, or withholds the reasoning it generated, gets no speed at all, because its output does not show when generation began.
 
 The portal marks a figure as approximate when some of its samples came from the second path.
 

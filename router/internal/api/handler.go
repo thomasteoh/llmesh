@@ -889,7 +889,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 			}
 			resetActivity()
 			partial.add(raw)
-			if chunk.Delta != "" && firstTokenAt.IsZero() {
+			if firstTokenAt.IsZero() && (chunk.Delta != "" || chunk.ReasoningDelta != "" || len(chunk.ToolCallsDelta) > 0) {
 				firstTokenAt = time.Now()
 			}
 			if chunk.Model != "" {
@@ -1609,7 +1609,8 @@ func (h *Handler) writeStreamError(w io.Writer, flusher http.Flusher, req *types
 
 // logRequestDone emits the "api: request completed" structured log with timing and token stats.
 // For streaming requests, firstTokenAt is used to compute TTFT (queue wait + prompt eval + first token)
-// and tok_per_sec (completion tokens / generation time). Pass zero time for batch requests.
+// for streaming requests. Generation speed is on the hub's "attempt finished" line,
+// which has the backend's own timings. Pass zero time for batch requests.
 // served is the concrete model the hub reported, or empty if none reached us.
 func logRequestDone(req *types.InferenceRequest, usage *types.UsageInfo, firstTokenAt time.Time, stream bool, finishReason, served string) {
 	now := time.Now()
@@ -1634,13 +1635,7 @@ func logRequestDone(req *types.InferenceRequest, usage *types.UsageInfo, firstTo
 		args = append(args, "prompt_tokens", usage.PromptTokens, "completion_tokens", usage.CompletionTokens)
 		if stream && !firstTokenAt.IsZero() {
 			ttftMs := firstTokenAt.Sub(req.EnqueuedAt).Milliseconds()
-			genDur := now.Sub(firstTokenAt)
 			args = append(args, "ttft_ms", ttftMs)
-			if genDur > 0 {
-				args = append(args, "tok_per_sec", int(float64(usage.CompletionTokens)/genDur.Seconds()))
-			}
-		} else if !stream && elapsed > 0 {
-			args = append(args, "tok_per_sec", int(float64(usage.CompletionTokens)/elapsed.Seconds()))
 		}
 	}
 	apiLogger().Info("api: request completed", args...)

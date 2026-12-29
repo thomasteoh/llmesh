@@ -653,7 +653,7 @@ flowchart LR
           <tbody>
             <tr><td><strong>Generation speed</strong></td><td>Tokens generated per second &mdash; what a user feels as how fast it is typing.</td></tr>
             <tr><td><strong>Prompt eval speed</strong></td><td>Prompt tokens evaluated per second. Tokens served from cache are excluded, because they were never evaluated &mdash; counting them would report an impossible number on a warm cache hit.</td></tr>
-            <tr><td><strong>TTFT</strong></td><td>Time to first token, measured from dispatch to a worker. Queue wait is excluded and reported separately, so the two add up to the delay the caller saw. Streaming requests only.</td></tr>
+            <tr><td><strong>TTFT</strong></td><td>Time to first token, measured from dispatch to a worker. Reasoning and tool calls count as output. Queue wait is excluded and reported separately, so the two add up to the delay the caller saw. Streaming requests only.</td></tr>
             <tr><td><strong>Queue wait</strong></td><td>How long the request sat waiting for a free worker slot. A rising figure here means you need more capacity, not a faster model.</td></tr>
             <tr><td><strong>Total</strong></td><td>End-to-end duration: queue wait, prompt evaluation, and generation combined.</td></tr>
           </tbody>
@@ -666,7 +666,7 @@ flowchart LR
 
       <h3 class="docs-label">Where the numbers come from</h3>
       <p class="docs-p">When the backend reports its own timings, those are used: they exclude queueing and network transit, so they measure the model rather than the mesh. llama.cpp does this, and it is the only source that works for non-streaming requests &mdash; a batch response arrives as one chunk at the end, so there is no first-token moment to observe from outside.</p>
-      <p class="docs-p">Otherwise the router falls back to what it saw: dispatch to first token as prompt evaluation, first token to done as generation. That works for any backend that does not report its own timings &mdash; every shim, and any llama.cpp too old to report them &mdash; but only while streaming. Where some samples came from this path, the portal says the speeds are approximate.</p>
+      <p class="docs-p">Otherwise the router falls back to what it saw: dispatch to first token as prompt evaluation, first token to done as generation. That works for any backend that does not report its own timings &mdash; every shim, and any llama.cpp too old to report them &mdash; but only while streaming. A server that sends its answer all at once, or withholds its reasoning, gets no speed, because its output does not show when generation began. Where some samples came from this path, the portal says the speeds are approximate.</p>
 
       <h3 class="docs-label">Reading the numbers</h3>
       <p class="docs-p">Speeds are totalled as all tokens divided by all time, not averaged across requests, so a three-token reply cannot count as heavily as a 4,000-token one. Averages are shown next to the worst case in the window, because a good average hides a slow tail.</p>

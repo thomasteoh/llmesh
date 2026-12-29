@@ -170,17 +170,21 @@ func (c *Client) closeSend() {
 // jobLiveStats holds per-job counters updated atomically under read lock,
 // avoiding write-lock contention on the hub mutex for every streamed chunk.
 type jobLiveStats struct {
+	// firstChunkAt is when the first output of any kind arrived: text,
+	// reasoning or a tool call. deltaCount counts the chunks that had some,
+	// outputBytes their size, and firstBytes the size of the first.
 	firstChunkAt atomic.Pointer[time.Time]
 	deltaCount   atomic.Int64
+	outputBytes  atomic.Int64
+	firstBytes   atomic.Int64
 	// lastActivity is the UnixNano of the most recent chunk from the worker,
 	// keep-alives included. Atomic rather than a field on the record because
 	// the record is stored by value and rewriting it would need the hub write
 	// lock once per token. See InFlightRecord.LeaseDeadline.
 	lastActivity atomic.Int64
 	// producedOutput records that the worker has emitted something the caller
-	// can see — a text delta, a tool-call delta, or a terminal chunk. Distinct
-	// from firstChunkAt, which counts text only and carries retry semantics
-	// the lease must not disturb.
+	// can see: anything firstChunkAt counts, an upstream event passed on as it
+	// was, or a terminal chunk.
 	producedOutput atomic.Bool
 }
 
@@ -241,19 +245,17 @@ func (r InFlightRecord) ClientLabel() string {
 	return r.ClientOwner + "/" + r.ClientName
 }
 
-// FirstChunkAt returns when the first non-empty delta arrived, or nil if not yet.
-// Counts the single chunk of a batch response too, which is what the retry paths
-// need: once any output exists the request cannot be safely re-dispatched, because
-// a second attempt's body would be appended to the first's. For measuring latency
-// use FirstTokenAt instead.
-// ProducedOutput reports whether the caller has been sent any output for this
-// attempt: text, reasoning, or tool calls. Retrying after that would repeat it
-// to the caller, so it decides retries. FirstChunkAt counts text alone and
-// would let a reasoning model's thinking be streamed twice.
+// ProducedOutput reports whether the caller has been sent anything for this
+// attempt. Retrying after that would repeat it to the caller, so it decides
+// retries.
 func (r InFlightRecord) ProducedOutput() bool {
 	return r.live != nil && r.live.producedOutput.Load()
 }
 
+// FirstChunkAt returns when the first output of any kind arrived, or nil if none
+// has. A model that thinks or calls a tool is generating before it writes any
+// text. Counts the single chunk of a batch response too; for measuring latency
+// use FirstTokenAt instead.
 func (r InFlightRecord) FirstChunkAt() *time.Time {
 	if r.live == nil {
 		return nil
@@ -278,7 +280,7 @@ func (r InFlightRecord) FirstTokenAt() *time.Time {
 	return r.FirstChunkAt()
 }
 
-// DeltaCount returns the number of non-empty deltas received (≈ tokens generated).
+// DeltaCount returns the number of chunks with output received (≈ tokens generated).
 func (r InFlightRecord) DeltaCount() int64 {
 	if r.live == nil {
 		return 0
@@ -667,13 +669,15 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 				rec.live.producedOutput.Store(true)
 			}
 		}
-		if msg.Delta != "" {
+		if size := len(msg.Delta) + len(msg.ReasoningDelta) + len(msg.ToolCallsDelta); size > 0 {
 			if rec.live != nil {
 				rec.live.deltaCount.Add(1)
+				rec.live.outputBytes.Add(int64(size))
 				if rec.live.firstChunkAt.Load() == nil {
+					rec.live.firstBytes.Store(int64(size))
 					now := time.Now()
 					if rec.live.firstChunkAt.CompareAndSwap(nil, &now) {
-						// First non-empty token. The swap above just published it, so
+						// The first output. The swap above just published it, so
 						// FirstTokenAt decides whether it is a measurable one — the
 						// hourly perf buckets ask the same way, and a histogram that
 						// disagreed with them would report a different TTFT for the
@@ -1262,8 +1266,8 @@ func millis(d time.Duration) float64 {
 // it reported them, because those exclude queueing and network transit and are the
 // only source that works for non-streaming requests. Failing that, the router
 // falls back to what it observed from the outside — dispatch to first token as
-// prefill, first token to done as decode — which is meaningful only while
-// streaming, since a batch response arrives as a single chunk at the end.
+// prefill, first token to done as decode — which is meaningful only if the
+// answer really was streamed; see observeSplit.
 func (h *Hub) recordPerf(rec InFlightRecord, usage *types.UsageInfo, finish string, doneAt time.Time) {
 	s := measure(rec, usage, doneAt)
 	h.logAttempt(rec, s, types.OutcomeOK, 0, finish, usage, doneAt)
@@ -1373,26 +1377,55 @@ func measure(rec InFlightRecord, usage *types.UsageInfo, doneAt time.Time) PerfS
 	if usage != nil && usage.Timings.Usable() {
 		t := usage.Timings
 		s.FromBackend = true
-		if t.PromptN > 0 && t.PromptMS > 0 {
-			s.PrefillMS, s.PrefillTokens = t.PromptMS, t.PromptN
+		if n := types.EvaluatedTokens(t.PromptN, s.PromptTokens, s.CachedTokens); n > 0 && t.PromptMS > 0 {
+			s.PrefillMS, s.PrefillTokens = t.PromptMS, n
 		}
 		if t.PredictedN > 0 && t.PredictedMS > 0 {
 			s.DecodeMS, s.DecodeTokens = t.PredictedMS, t.PredictedN
 		}
 	} else if firstToken != nil && usage != nil {
-		// Prompt tokens served from cache were never evaluated, so charging them
-		// to the prefill window would overstate throughput — sometimes wildly, on
-		// a full cache hit. Subtracting them matches what a backend's own prompt_n
-		// counts, keeping the two sources comparable.
-		if evaluated := usage.PromptTokens - usage.CacheReadTokens; evaluated > 0 {
-			s.PrefillMS, s.PrefillTokens = millis(firstToken.Sub(rec.DispatchedAt)), evaluated
-		}
-		if usage.CompletionTokens > 0 {
-			s.DecodeMS, s.DecodeTokens = millis(doneAt.Sub(*firstToken)), usage.CompletionTokens
-		}
+		rec.observeSplit(&s, usage, millis(doneAt.Sub(*firstToken)))
 	}
-
 	return s
+}
+
+const (
+	// minBytesPerToken is less than text comes to in any language. An answer
+	// with less than this for each token it was billed kept some from us.
+	minBytesPerToken = 2
+	// fewTokens take too little time to generate to matter to when an answer
+	// that has no more than this began.
+	fewTokens = 8
+)
+
+// observeSplit estimates prompt and generation speed from when output arrived,
+// window being the time from the first of it to the end.
+//
+// Some servers do not stream what they are asked to: they send the answer in one
+// go when it is finished, or generate reasoning and never send it. What came
+// before the first output is then not only the prompt, and what came after it not
+// the generation, so nothing is estimated.
+func (r InFlightRecord) observeSplit(s *PerfSample, usage *types.UsageInfo, window float64) {
+	total, first := r.live.outputBytes.Load(), r.live.firstBytes.Load()
+	generated := usage.CompletionTokens
+	streamed := window >= types.MinObservedMS && total > first && total >= int64(generated)*minBytesPerToken
+	if !streamed && generated > fewTokens {
+		return
+	}
+	// Prompt tokens served from cache were never evaluated, so charging them
+	// to the prefill window would overstate throughput. Subtracting them matches
+	// what a backend's own prompt_n counts, keeping the two sources comparable.
+	if evaluated := s.PromptTokens - s.CachedTokens; evaluated > 0 && s.TTFTMS > 0 {
+		s.PrefillMS, s.PrefillTokens = s.TTFTMS, evaluated
+	}
+	if !streamed {
+		return
+	}
+	// What the first chunk held was generated before the window began. Usually
+	// that is one token, but a server may send many at a time.
+	if n := int(math.Round(float64(generated) * float64(total-first) / float64(total))); n > 0 {
+		s.DecodeMS, s.DecodeTokens = window, n
+	}
 }
 
 // LookupInFlightJob returns the in-flight record for requestID, if any.

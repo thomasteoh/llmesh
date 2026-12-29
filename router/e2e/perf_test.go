@@ -180,10 +180,25 @@ func TestE2E_Perf_StreamingFallbackWithoutBackendTimings(t *testing.T) {
 
 	// A backend that reports no timings — an external API behind a shim, say. The
 	// router has to derive the prefill/decode split from what it observed.
-	conn := mockClientSimulator(t, s.URL, s.ClientToken,
-		[]types.ModelInfo{{Name: "test-model"}},
-		func(reqID string) []types.ChunkMsg { return streamChunks(reqID, nil) })
+	conn := connectMockClient(t, s.URL, s.ClientToken, []types.ModelInfo{{Name: "test-model"}})
 	defer conn.Close()
+	go func() {
+		for {
+			var job types.JobMsg
+			if err := conn.ReadJSON(&job); err != nil {
+				return
+			}
+			if job.Type != "job" {
+				continue
+			}
+			// It thinks first, and takes its time, or there is nothing to measure.
+			chunks := append([]types.ChunkMsg{{Type: "chunk", RequestID: job.Request.ID, ReasoningDelta: "Hmm."}}, streamChunks(job.Request.ID, nil)...)
+			for _, c := range chunks {
+				conn.WriteJSON(c)
+				time.Sleep(80 * time.Millisecond)
+			}
+		}
+	}()
 	waitForModel(t, s.URL, s.APIKey, "test-model")
 
 	body, _ := json.Marshal(map[string]any{
@@ -205,13 +220,12 @@ func TestE2E_Perf_StreamingFallbackWithoutBackendTimings(t *testing.T) {
 	if got.BackendSamples != 0 {
 		t.Fatalf("router-observed sample marked as backend-reported: %+v", got)
 	}
-	// The mock replies instantly, so the absolute rates are meaningless; what
-	// matters is that both measures were captured with the right token counts.
+	// What the first chunk held was generated before the time measured.
 	if got.PrefillSamples != 1 || got.PrefillTokens != 900 {
 		t.Fatalf("prefill: %d samples, %d tokens (want 1, 900)", got.PrefillSamples, got.PrefillTokens)
 	}
-	if got.DecodeSamples != 1 || got.DecodeTokens != 3 {
-		t.Fatalf("decode: %d samples, %d tokens (want 1, 3)", got.DecodeSamples, got.DecodeTokens)
+	if got.DecodeSamples != 1 || got.DecodeTokens != 2 || got.DecodeMSSum < 150 {
+		t.Fatalf("decode: %d samples, %d tokens over %vms (want 1, 2, from the reasoning on)", got.DecodeSamples, got.DecodeTokens, got.DecodeMSSum)
 	}
 }
 

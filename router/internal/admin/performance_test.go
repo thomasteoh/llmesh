@@ -285,3 +285,56 @@ func BenchmarkPerformance_FullLog(b *testing.B) {
 		})
 	}
 }
+
+// Speeds that v0.3.3 got wrong and stored are not shown.
+func TestPerformance_OldFalseSpeeds(t *testing.T) {
+	burst := attempt(time.Minute, "burst", "u/a", "admin", 50, 36796)
+	burst.FromBackend, burst.DecodeMS, burst.DecodeTokens = false, 0.038, 511
+	good := attempt(time.Minute, "estimated", "u/a", "admin", 50, 400)
+	good.FromBackend = false
+	cached := attempt(time.Minute, "cached", "u/a", "admin", 50, 100)
+	cached.PromptTokens, cached.CachedTokens, cached.PrefillTokens, cached.PrefillMS = 20000, 19900, 20000, 500
+	a := logAdmin(t, burst, good, cached)
+	out := performance(t, a, User{Username: "admin", Role: "admin"}, "range=1h")
+	got := map[string]map[string]spread{}
+	for _, m := range out.ByModel {
+		got[m.Name] = m.Measures
+	}
+	if m := got["burst"]; m["generation"].Median != nil || m["prompt"].Median != nil || m["ttft"].Median == nil {
+		t.Errorf("answer that came at once: %+v", m)
+	}
+	if m := got["estimated"]["generation"].Median; m == nil || *m != 50 {
+		t.Errorf("good estimate lost: %v", m)
+	}
+	if m := got["cached"]["prompt"].Median; m == nil || *m != 200 {
+		t.Errorf("prompt speed = %v, want the 100 evaluated tokens over 500ms", m)
+	}
+}
+
+func TestQueryPerf_OldFalseSpeeds(t *testing.T) {
+	a := logAdmin(t)
+	hour := time.Now().UTC().Truncate(time.Hour)
+	add := func(model string, samples, prefill, decode int, decodeMS float64, backend, prompt, cached int) {
+		if _, err := a.state.db.Exec(`INSERT INTO perf_hourly (bucket, model, samples, prefill_samples, prefill_ms_sum, prefill_tokens, decode_samples, decode_ms_sum, decode_tokens, backend_samples, prompt_tokens, cached_tokens)
+			VALUES (?, ?, ?, ?, 1000, ?, ?, ?, ?, ?, ?, ?)`, hour.Format(time.RFC3339), model, samples, samples, prefill, samples, decodeMS, decode, backend, prompt, cached); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("burst", 2, 200, 900, 4, 0, 200, 0)
+	add("estimated", 2, 200, 100, 2000, 0, 200, 0)
+	add("cached", 2, 20000, 100, 2000, 2, 20000, 19800)
+	rows, err := a.state.QueryPerf(hour, hour.Add(time.Hour), "model", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]float64{"burst": {0, 0}, "estimated": {50, 200}, "cached": {50, 200}}
+	for _, r := range rows {
+		if got := [2]float64{r.GenTokensPerSec(), r.PromptTokensPerSec()}; got != want[r.Name] {
+			t.Errorf("%s: generation and prompt speed %v, want %v", r.Name, got, want[r.Name])
+		}
+		delete(want, r.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing %v", want)
+	}
+}
