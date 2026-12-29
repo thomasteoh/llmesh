@@ -67,23 +67,7 @@ func main() {
 	reqStats := stats.New()
 	api.SetLogger(logring.NewLogger(sink, "api", slog.LevelInfo))
 
-	h.OnChunk = func(msg types.ChunkMsg) {
-		switch store.Send(msg) {
-		case correlation.SendOK:
-			// delivered
-		case correlation.SendNotFound:
-			if !msg.Done {
-				log.Debug("chunk dropped: no handler registered (request timed out or cancelled)",
-					"request_id", msg.RequestID)
-			}
-		case correlation.SendFull:
-			// Handler is not consuming fast enough — cancel the job to avoid
-			// silently truncating the response stream.
-			log.Warn("correlation: handler backpressure, cancelling request",
-				"request_id", msg.RequestID)
-			h.CancelRequest(msg.RequestID)
-		}
-	}
+	h.OnChunk = api.DeliverChunk(store, h, log)
 	h.OnError = func(msg types.ErrorMsg) {
 		log.Error("client error for request", "request_id", msg.RequestID, "message", msg.Message, "final", msg.Final)
 		if result := store.Send(api.WorkerErrorChunk(msg)); result == correlation.SendNotFound {
@@ -113,17 +97,14 @@ func main() {
 	sched := scheduler.New(q, h, adminHandler.State(), logring.NewLogger(sink, "scheduler", slog.LevelInfo))
 	sched.SetOptProvider(adminHandler.State())
 	sched.SetPairingPolicy(admin.SchedulerPairing{State: adminHandler.State()})
+	sched.SetWanted(store.Has)
 	sched.Start()
 	// Wire hub callbacks that wake the scheduler (moved here from scheduler.New since
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
 	h.OnServed = sched.Observe
-	h.OnRelease = func(req types.InferenceRequest) {
-		store.Send(api.RequeuedChunk(req.ID))
-		q.Push(req)
-		sched.Wake()
-	}
+	h.OnRelease = api.Requeue(store, q, sched)
 	h.StartLeaseReaper()
 
 	ctx, cancel := context.WithCancel(context.Background())

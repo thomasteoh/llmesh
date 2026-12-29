@@ -108,6 +108,9 @@ type Client struct {
 	// localBusy is how many slots the worker reports its local API using or
 	// waiting for (LocalBusyMsg). The router cannot see that load otherwise.
 	localBusy atomic.Int32
+	// stray is the last job it was told to stop because it does not hold it. Used
+	// only by its read loop.
+	stray string
 	// draining is set once the worker says it is shutting down; it gets no
 	// more jobs.
 	draining atomic.Bool
@@ -643,6 +646,12 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		if !ok || rec.ClientID != client.ID {
 			h.log.Debug("hub: dropping chunk for a job this client does not hold",
 				"request_id", msg.RequestID, "client_id", client.ID)
+			// It is working for nobody, so tell it to stop: once per job, as
+			// more chunks may be on their way already.
+			if !msg.Done && client.stray != msg.RequestID {
+				client.stray = msg.RequestID
+				h.SendToClient(client.ID, types.CancelMsg{Type: "cancel", RequestID: msg.RequestID})
+			}
 			return
 		}
 		// Stamp the concrete model the scheduler resolved this job to. Nothing
@@ -1500,36 +1509,14 @@ func (h *Hub) cancel(requestID, outcome string) {
 		}
 	}
 
-	// Broadcast cancel so the llmesh-client stops processing (saves compute).
-	// Clients not holding this request ID silently ignore it.
-	msg := types.CancelMsg{Type: "cancel", RequestID: requestID}
-	data, err := json.Marshal(msg)
-	if err != nil {
-		return
-	}
-	// A dropped cancel is worse than it looks: the slot was freed above, so the
-	// scheduler will dispatch onto a worker that is still generating the
-	// abandoned response. Name the client that missed it rather than letting
-	// the oversubscription show up only as unexplained slowness. The send stays
-	// non-blocking — stalling every other client behind one backed-up peer
-	// would be the worse trade.
-	var missed []string
-	h.mu.RLock()
-	for _, c := range h.clients {
-		c.sendMu.Lock()
-		if !c.sendClosed {
-			select {
-			case c.send <- data:
-			default:
-				missed = append(missed, c.ID)
-			}
-		}
-		c.sendMu.Unlock()
-	}
-	h.mu.RUnlock()
-	if len(missed) > 0 {
-		h.log.Warn("hub: cancel not delivered, client send buffer full",
-			"request_id", requestID, "client_ids", missed)
+	// Tell the client holding it to stop, to save the compute. A request held
+	// by nobody needs no message: one on its way to a client is caught by the
+	// scheduler once it is sent.
+	if existed && !h.SendToClient(rec.ClientID, types.CancelMsg{Type: "cancel", RequestID: requestID}) {
+		// A dropped cancel is worse than it looks: the slot was freed above, so
+		// the scheduler will dispatch onto a worker that is still generating the
+		// abandoned response. Its next chunk earns it another cancel.
+		h.log.Warn("hub: cancel not delivered", "request_id", requestID, "client_id", rec.ClientID)
 	}
 }
 
@@ -1725,15 +1712,22 @@ func (h *Hub) handleExpiredLeases() {
 }
 
 // StartLeaseReaper starts a background goroutine that calls handleExpiredLeases
-// every 30 seconds. It runs until the process exits.
-func (h *Hub) StartLeaseReaper() {
+// every 30 seconds until stop is called.
+func (h *Hub) StartLeaseReaper() (stop func()) {
+	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
-		for range ticker.C {
-			h.handleExpiredLeases()
+		for {
+			select {
+			case <-ticker.C:
+				h.handleExpiredLeases()
+			case <-done:
+				return
+			}
 		}
 	}()
+	return sync.OnceFunc(func() { close(done) })
 }
 
 // ConnectedCountByToken returns the number of currently connected clients with the given token.

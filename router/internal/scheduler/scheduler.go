@@ -75,6 +75,7 @@ type Scheduler struct {
 	aliases  AliasProvider
 	opts     OptProvider
 	pairing  PairingPolicy
+	wanted   func(requestID string) bool
 	log      *slog.Logger
 	signal   chan struct{}
 	stopCh   chan struct{}
@@ -108,6 +109,22 @@ func New(q JobQueue, h Dispatcher, aliases AliasProvider, logger *slog.Logger) *
 // SetOptProvider registers the source of request-optimization toggles.
 // Must be called before Start. Safe to leave unset (prefix affinity disabled).
 func (s *Scheduler) SetOptProvider(p OptProvider) { s.opts = p }
+
+// SetWanted registers how to tell whether a request's caller is still there.
+// Must be called before Start. Unset, every request is taken to be wanted.
+func (s *Scheduler) SetWanted(f func(requestID string) bool) { s.wanted = f }
+
+// putBack returns a request that could not be handed over to the queue, as it
+// was before it was given a model, so that it is not tied to the client that
+// failed it. One whose caller left while it was out of the queue is dropped:
+// the cancel found it neither queued nor running.
+func (s *Scheduler) putBack(req types.InferenceRequest) {
+	req.Model, req.WarmBlocks = req.RequestedModel, 0
+	s.queue.Push(req)
+	if s.wanted != nil && !s.wanted(req.ID) {
+		s.queue.PopByID(req.ID)
+	}
+}
 
 // Pairing is whether a requester may run on a client and on what terms.
 type Pairing = types.Pairing
@@ -332,6 +349,11 @@ func (s *Scheduler) drainQueue() {
 		}
 	}()
 
+	// lost leaves a client that would not take a job out of the rest of this
+	// drain. The others are still served; ending the drain instead would let
+	// one that has stopped reading hold up the whole mesh until it is dropped.
+	lost := func(c types.ClientSummary) { inFlight[c.ID] = c.MaxConcurrent }
+
 	// IDs selected for dispatch that the queue then refused to hand over. See
 	// the PopByID failure below for why one repeat is fatal to the drain.
 	var unpoppable map[string]bool
@@ -487,9 +509,18 @@ func (s *Scheduler) drainQueue() {
 		s.hub.IncrInFlight(best.client.ID)
 		if !s.hub.TrackJob(best.client.ID, *req) {
 			s.hub.DecrInFlight(best.client.ID)
-			s.queue.Push(*req)
+			s.putBack(*req)
 			s.log.Warn("scheduler: client disconnected during dispatch, re-queued", "client_id", best.client.ID, "request_id", req.ID)
-			return
+			lost(best.client)
+			continue
+		}
+		// The caller may have left between the pop above and here, when its
+		// cancel found the request neither queued nor running.
+		if s.wanted != nil && !s.wanted(req.ID) {
+			if s.hub.UntrackJob(best.client.ID, req.ID) {
+				s.hub.DecrInFlight(best.client.ID)
+			}
+			continue
 		}
 		job := types.JobMsg{Type: "job", Request: req.ForWorker().ForModel(best.client.ModelNative[best.resolved])}
 		if !s.hub.SendToClient(best.client.ID, job) {
@@ -503,12 +534,21 @@ func (s *Scheduler) drainQueue() {
 			// ID in the queue behind the hub's.
 			if !s.hub.UntrackJob(best.client.ID, req.ID) {
 				s.log.Warn("scheduler: client unavailable, already re-queued by the hub", "client_id", best.client.ID, "request_id", req.ID)
-				return
+				lost(best.client)
+				continue
 			}
 			s.hub.DecrInFlight(best.client.ID)
-			s.queue.Push(*req)
+			s.putBack(*req)
 			s.log.Warn("scheduler: client unavailable, re-queued", "client_id", best.client.ID, "request_id", req.ID)
-			return
+			lost(best.client)
+			continue
+		}
+
+		// A cancel that came between tracking and sending overtook the job, and
+		// the client ignored it. Repeat it, or the client would work for nobody
+		// in a slot the router takes to be free.
+		if s.wanted != nil && !s.wanted(req.ID) {
+			s.hub.SendToClient(best.client.ID, types.CancelMsg{Type: "cancel", RequestID: req.ID})
 		}
 
 		if opts.PrefixAffinity {
