@@ -1841,6 +1841,7 @@ func (a *Admin) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		a.renderSettings(w, r, u, "", "Cannot disable yourself.")
 		return
 	}
+	defer a.state.keepAnAdmin()()
 	if a.state.isPrivileged(target) && a.state.otherActivePrivileged(target) == 0 {
 		a.renderSettings(w, r, u, "", "Cannot disable the last admin account.")
 		return

@@ -404,7 +404,7 @@ func (s *State) QueryPerf(since, until time.Time, groupBy string, daily bool, ow
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "owner", owners)
 	q += ` GROUP BY b, ` + nameCol + ` ORDER BY b, ` + nameCol
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.Report(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +428,7 @@ func (s *State) PerfTotals(since, until time.Time, owners []string) (PerfStats, 
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "owner", owners)
 	var p PerfStats
-	err := s.db.QueryRow(q, args...).Scan(perfStatsTargets(&p)...)
+	err := s.db.ReportRow(q, args...).Scan(perfStatsTargets(&p)...)
 	return p, err
 }
 
@@ -441,7 +441,7 @@ func (s *State) PerfByClient(since, until time.Time, owners []string) (map[strin
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "owner", owners)
 	q += ` GROUP BY client`
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.Report(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +468,7 @@ func (s *State) PerfByClientModel(since, until time.Time, owners []string) (map[
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "owner", owners)
 	q += ` GROUP BY client, model`
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.Report(q, args...)
 	if err != nil {
 		return nil, err
 	}

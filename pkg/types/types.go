@@ -387,6 +387,31 @@ type UsageInfo struct {
 	Timings *Timings `json:"timings,omitempty"`
 }
 
+// MaxTokensPerRequest bounds what one request can be counted as. Token counts
+// come from workers, so they are not trusted to be sane.
+const MaxTokensPerRequest = 1_000_000_000
+
+// maxTimingMS likewise bounds a reported duration, to about eleven days.
+const maxTimingMS = 1e9
+
+// Clamp returns u with every figure within bounds, so that no sum of them can
+// overflow. Nil stays nil.
+func (u *UsageInfo) Clamp() *UsageInfo {
+	if u == nil {
+		return nil
+	}
+	tokens := func(n int) int { return min(max(n, 0), MaxTokensPerRequest) }
+	ms := func(v float64) float64 { return min(max(v, 0), maxTimingMS) }
+	c := *u
+	c.PromptTokens, c.CompletionTokens = tokens(u.PromptTokens), tokens(u.CompletionTokens)
+	c.TotalTokens = min(max(u.TotalTokens, 0), 2*MaxTokensPerRequest)
+	c.CacheReadTokens, c.CacheCreationTokens = tokens(u.CacheReadTokens), tokens(u.CacheCreationTokens)
+	if t := u.Timings; t != nil {
+		c.Timings = &Timings{PromptN: tokens(t.PromptN), PromptMS: ms(t.PromptMS), PredictedN: tokens(t.PredictedN), PredictedMS: ms(t.PredictedMS)}
+	}
+	return &c
+}
+
 // Timings is a backend-reported breakdown of where a request's wall-clock time
 // went, split between prompt evaluation (prefill) and token generation (decode).
 //

@@ -119,6 +119,7 @@ func main() {
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
 	h.OnServed = sched.Observe
+	h.TokenActive = adminHandler.State().ClientTokenActive
 	h.OnRelease = func(req types.InferenceRequest) {
 		store.Send(api.RequeuedChunk(req.ID))
 		q.Push(req)

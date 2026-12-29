@@ -302,6 +302,10 @@ type Hub struct {
 	// OnError is called when a client sends an ErrorMsg.
 	OnError func(msg types.ErrorMsg)
 	// OnAvailable is called when a client becomes available (registered or finished a job).
+	// TokenActive reports whether a client token, by its hash, may still connect.
+	// Asked again once a connection is registered; nil means always.
+	TokenActive func(tokenHash string) bool
+
 	OnAvailable func()
 	// OnRelease is called when a client releases a job back to the queue.
 	// The caller should push the request back to the queue and wake the scheduler.
@@ -372,6 +376,13 @@ func New(logger *slog.Logger) *Hub {
 	}
 }
 
+const (
+	// maxModelsPerClient and maxFinishReason bound what one client can make the
+	// router keep and announce. Both are far more than any real one needs.
+	maxModelsPerClient = 256
+	maxFinishReason    = 64
+)
+
 // ServeWS upgrades an HTTP connection to WebSocket and registers the client.
 // The caller should have already validated auth.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, name, owner, token string, ownerSlots map[string]int) {
@@ -403,6 +414,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, name, owner, token
 	h.mu.Unlock()
 
 	h.log.Info("hub: client connected", "id", client.ID, "name", name, "owner", owner)
+
+	// The token may have been revoked since the caller checked it, when there
+	// was no connection here to close. Closing it now ends the read loop.
+	if h.TokenActive != nil && !h.TokenActive(token) {
+		h.log.Warn("hub: token revoked while the client was connecting", "id", client.ID, "name", name, "owner", owner)
+		client.close()
+	}
 
 	client.wg.Add(2)
 	go h.writeLoop(client)
@@ -576,6 +594,10 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 		client.ModelModalities = make(map[string][]string)
 		client.ModelNative = make(map[string][]string)
 		client.ModelSlots = make(map[string]int)
+		if n := len(msg.Models); n > maxModelsPerClient {
+			h.log.Warn("hub: client serves too many models, ignoring the rest", "id", client.ID, "models", n, "limit", maxModelsPerClient)
+			msg.Models = msg.Models[:maxModelsPerClient]
+		}
 		for _, m := range msg.Models {
 			client.Models[m.Name] = true
 			if m.ContextSize > 0 {
@@ -631,7 +653,10 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			ToolCallsDelta: in.ToolCallsDelta,
 			Done:           in.Done,
 			FinishReason:   in.FinishReason,
-			Usage:          in.Usage,
+			Usage:          in.Usage.Clamp(),
+		}
+		if len(msg.FinishReason) > maxFinishReason {
+			msg.FinishReason = strings.ToValidUTF8(msg.FinishReason[:maxFinishReason], "")
 		}
 		h.mu.RLock()
 		rec, ok := h.jobs[msg.RequestID]

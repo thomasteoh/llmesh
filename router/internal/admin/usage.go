@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"llmesh/pkg/types"
 )
 
 // Usage tracking: every completed inference request is accumulated into an
@@ -63,7 +65,7 @@ func (s *State) addUsageDeltas(ds []UsageDelta) error {
 // model still owns its share of a historical bill, and would otherwise be
 // unpriceable through the portal.
 func (s *State) UsageModels() ([]string, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT model FROM usage_hourly WHERE model <> '' ORDER BY model`)
+	rows, err := s.db.Report(`SELECT DISTINCT model FROM usage_hourly WHERE model <> '' ORDER BY model`)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +176,7 @@ func (s *State) QueryUsage(since, until time.Time, groupBy string, daily bool, o
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "u.owner", owners)
 	q += ` GROUP BY b, ` + nameCol + ` ORDER BY b, ` + nameCol
-	rows, err := s.db.Query(q, args...)
+	rows, err := s.db.Report(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +212,7 @@ func (s *State) UsageTotals(since, until time.Time, owners []string) (UsageTotal
 	args := []any{since.UTC().Format(time.RFC3339), until.UTC().Format(time.RFC3339)}
 	q, args = ownerClause(q, args, "u.owner", owners)
 	var t UsageTotalsResult
-	err := s.db.QueryRow(q, args...).Scan(&t.Requests, &t.PromptTokens, &t.CompletionTokens, &t.CachedPromptTokens,
+	err := s.db.ReportRow(q, args...).Scan(&t.Requests, &t.PromptTokens, &t.CompletionTokens, &t.CachedPromptTokens,
 		&t.ActualCostMicro, &t.EstimatedCostMicro, &t.UnpricedRequests)
 	return t, err
 }
@@ -254,7 +256,7 @@ func NewUsageRecorder(state *State, log *slog.Logger) *UsageRecorder {
 // maxTokensPerRequest bounds what one request can add. Token counts come from
 // the backend by way of the client, and a wild one would otherwise put a whole
 // 90-day total out of range.
-const maxTokensPerRequest = 1_000_000_000
+const maxTokensPerRequest = types.MaxTokensPerRequest
 
 // RecordUsage accumulates usage for one completed request. cached is the part of
 // prompt that was served from a prompt cache. Satisfies the API handler's

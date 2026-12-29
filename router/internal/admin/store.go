@@ -16,31 +16,44 @@ import (
 // not hold up request admission.
 const readConns = 4
 
-// database is the state file opened twice: one connection that writes, and a
-// small pool that can only read. A read sees every write that has already
+// reportConns is how many reports may run at once. They have connections of
+// their own: a month of the request log takes seconds to read, and a few such
+// pages open at once would otherwise leave none for request admission.
+const reportConns = 2
+
+// database is the state file opened three times: one connection that writes,
+// and two small pools that can only read, of which Report uses the second. A read sees every write that has already
 // returned.
 //
 // Exec and Begin are for changes to configuration and accounts, and drop
 // every cached answer once the change is committed, so no write can forget to.
 // execStat is for bookkeeping that nothing cached depends on.
 type database struct {
-	w, r *sql.DB
+	w, r, reports *sql.DB
 	// changed runs after each committed change.
 	changed func()
 }
 
 // openReadPool opens the read-only side of dbfile, which must exist already.
-func openReadPool(dbfile string) (*sql.DB, error) {
+func openReadPool(dbfile string, conns int) (*sql.DB, error) {
 	r, err := sql.Open("sqlite", dbfile+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)")
 	if err != nil {
 		return nil, err
 	}
-	r.SetMaxOpenConns(readConns)
-	r.SetMaxIdleConns(readConns)
+	r.SetMaxOpenConns(conns)
+	r.SetMaxIdleConns(conns)
 	return r, nil
 }
 
 func (d *database) Query(q string, args ...any) (*sql.Rows, error) { return d.r.Query(q, args...) }
+
+// Report and ReportRow are Query and QueryRow for reads of usage, performance
+// and the request log, which can be long.
+func (d *database) Report(q string, args ...any) (*sql.Rows, error) {
+	return d.reports.Query(q, args...)
+}
+
+func (d *database) ReportRow(q string, args ...any) *sql.Row { return d.reports.QueryRow(q, args...) }
 
 func (d *database) QueryRow(q string, args ...any) *sql.Row { return d.r.QueryRow(q, args...) }
 
@@ -80,7 +93,7 @@ func (d *database) batchStat(q string, args [][]any) error {
 	return tx.Commit()
 }
 
-func (d *database) Close() error { return errors.Join(d.r.Close(), d.w.Close()) }
+func (d *database) Close() error { return errors.Join(d.r.Close(), d.reports.Close(), d.w.Close()) }
 
 // writeTx is a transaction whose commit drops cached answers.
 type writeTx struct {

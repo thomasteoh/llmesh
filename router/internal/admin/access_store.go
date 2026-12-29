@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -261,6 +262,10 @@ func (s *State) Authz() *authz.Engine {
 // returned: a bad row should be impossible (every write validates), and if one
 // appears anyway, keeping the last good engine beats serving with none.
 func (s *State) ReloadAuthz() error {
+	// One at a time, or the slower of two could put back what it read before
+	// the other's change.
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 	roles := authz.BuiltinRoles()
 	custom, err := s.CustomRoles()
 	if err != nil {
@@ -416,6 +421,7 @@ func (s *State) Bind(b RoleBinding) error {
 
 // Unbind removes a binding. The last active owner cannot lose the owner role.
 func (s *State) Unbind(b RoleBinding) error {
+	defer s.keepAnAdmin()()
 	if b.Team == "" && (b.Role == authz.RoleOwner || b.Role == authz.RoleAdmin) {
 		if b.Role == authz.RoleOwner && s.activeOwnerCount(b.Principal) == 0 {
 			return fmt.Errorf("cannot remove the last active owner")
@@ -706,8 +712,13 @@ func (s *State) RemoveTeamMember(teamID, username string) error {
 
 // TeamsOf returns the ids of the teams a user belongs to.
 func (s *State) TeamsOf(username string) ([]string, error) {
+	return s.teamsOf(username, false)
+}
+
+// teamsOf is TeamsOf, with the disabled ones if asked.
+func (s *State) teamsOf(username string, disabled bool) ([]string, error) {
 	rows, err := s.db.Query(`SELECT team_id FROM team_members m JOIN teams t ON t.id = m.team_id
-		WHERE m.username = ? AND t.disabled = 0 ORDER BY team_id`, username)
+		WHERE m.username = ? AND (t.disabled = 0 OR ?) ORDER BY team_id`, username, disabled)
 	if err != nil {
 		return nil, err
 	}
@@ -806,6 +817,15 @@ func (s *State) DeleteRole(id string) error {
 			return fmt.Errorf("%q is a built-in role and cannot be deleted", id)
 		}
 	}
+	policies, err := s.Policies()
+	if err != nil {
+		return err
+	}
+	for _, p := range policies {
+		if slices.Contains(p.Subject.Roles, id) {
+			return fmt.Errorf("policy %q applies to role %q and would stop doing so; change it first", p.ID, id)
+		}
+	}
 	if _, err := s.db.Exec(`DELETE FROM role_bindings WHERE role = ?`, id); err != nil {
 		return err
 	}
@@ -893,6 +913,46 @@ func (s *State) isPrivileged(username string) bool {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM role_bindings WHERE principal = ? AND team = '' AND role IN (?, ?)`,
 		userPrincipal(username), authz.RoleOwner, authz.RoleAdmin).Scan(&n)
 	return n > 0
+}
+
+// keepAnAdmin is held, until the function it returns is called, over a check
+// that another owner or admin remains and the change that relies on it. Without
+// it two of them removing each other at once would both pass.
+func (s *State) keepAnAdmin() (done func()) {
+	s.adminMu.Lock()
+	return s.adminMu.Unlock
+}
+
+// accessLeftFor says what still gives access to username, who has no account,
+// or "". Sharing settings and policies keep the names of deleted accounts,
+// since dropping the last name from a policy would make it apply to everyone.
+func (s *State) accessLeftFor(username string) (string, error) {
+	who := userPrincipal(username)
+	policies, err := s.Policies()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range policies {
+		if slices.Contains(p.Subject.IDs, who) {
+			return fmt.Sprintf("policy %q", p.ID), nil
+		}
+	}
+	rows, err := s.db.Query(`SELECT owner, name, sharing FROM client_tokens WHERE sharing <> ''`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var owner, name, raw string
+		if err := rows.Scan(&owner, &name, &raw); err != nil {
+			return "", err
+		}
+		var sh authz.Sharing
+		if json.Unmarshal([]byte(raw), &sh) == nil && slices.Contains(sh.With, who) {
+			return fmt.Sprintf("the sharing of client %s/%s", owner, name), nil
+		}
+	}
+	return "", rows.Err()
 }
 
 // otherActivePrivileged counts enabled users other than excluding who hold

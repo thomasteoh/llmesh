@@ -242,6 +242,8 @@ type State struct {
 
 	// authzEngine is the compiled access model; see access_store.go.
 	authzEngine atomic.Pointer[authz.Engine]
+	reloadMu    sync.Mutex // see ReloadAuthz
+	adminMu     sync.Mutex // see keepAnAdmin
 	// denials keeps recent refused accesses for the Policies tab.
 	denials denialLog
 	// onAudit, if set, is told of each audit entry. Set before serving.
@@ -324,13 +326,19 @@ func LoadState(path string) (*State, error) {
 		db.Close()
 		return nil, err
 	}
-	reads, err := openReadPool(dbfile)
+	reads, err := openReadPool(dbfile, readConns)
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open state db for reading: %w", err)
 	}
+	reports, err := openReadPool(dbfile, reportConns)
+	if err != nil {
+		db.Close()
+		reads.Close()
+		return nil, fmt.Errorf("open state db for reports: %w", err)
+	}
 	s := &State{now: time.Now}
-	s.db = &database{w: db, r: reads, changed: s.invalidate}
+	s.db = &database{w: db, r: reads, reports: reports, changed: s.invalidate}
 	if err := s.maybeMigrateJSON(path, dbfile); err != nil {
 		s.db.Close()
 		return nil, err
@@ -782,6 +790,11 @@ func (s *State) maybeMigrateJSON(jsonPath, dbfile string) error {
 			}
 		}
 	}
+	// If the router ran before the file was put there, the conversions that
+	// give these accounts their roles were done with nobody to convert.
+	if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?, ?)`, authzMigratedKey, sharingMigratedKey); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -905,6 +918,11 @@ func (s *State) AddUser(u User) error {
 	if err := ValidUsername(u.Username); err != nil {
 		return err
 	}
+	if where, err := s.accessLeftFor(u.Username); err != nil {
+		return err
+	} else if where != "" {
+		return fmt.Errorf("username %q belonged to a deleted account that %s still names, and a new account would inherit its access; remove it there first or choose another name", u.Username, where)
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO users (username, password_hash, role, disabled, csrf_token) VALUES (?, ?, ?, ?, ?)`,
 		u.Username, u.PasswordHash, u.Role, boolInt(u.Disabled), u.CSRFToken,
@@ -935,6 +953,13 @@ func (s *State) ProvisionOIDCUser(base, role string, ident oauthIdentity) (User,
 		username := base
 		if i > 1 {
 			username = fmt.Sprintf("%s-%d", base, i)
+		}
+		if _, taken := s.LookupUser(username); !taken {
+			if where, err := s.accessLeftFor(username); err != nil {
+				return User{}, err
+			} else if where != "" {
+				continue // it would inherit a deleted account's access
+			}
 		}
 		_, err := s.db.Exec(
 			`INSERT INTO users (username, role, csrf_token, oidc_subject, oidc_label, managed_by)
@@ -1112,6 +1137,7 @@ func (s *State) DeleteUser(actor, target string) error {
 	if !u.Disabled {
 		return fmt.Errorf("only disabled users can be deleted; disable %q first", target)
 	}
+	defer s.keepAnAdmin()()
 	if s.isPrivileged(target) && s.otherActivePrivileged(target) == 0 {
 		return fmt.Errorf("cannot delete the last admin account")
 	}
@@ -1361,6 +1387,13 @@ func (s *State) LookupActiveClientToken(token string) (ClientToken, bool) {
 	}
 	s.touch("client_tokens", "token_hash", ct.TokenHash)
 	return ct, true
+}
+
+// ClientTokenActive reports whether the token with this hash exists and its
+// owner may still act.
+func (s *State) ClientTokenActive(hash string) bool {
+	ct, ok := s.LookupClientTokenByHash(hash)
+	return ok && s.PrincipalActive(ownerPrincipal(ct.Owner))
 }
 
 // LookupClientTokenByHash finds a token record by its stored hash — the

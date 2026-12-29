@@ -223,6 +223,7 @@ func (a *Admin) revalidateOne(ctx context.Context, cfg OIDCConfig, u User) (iden
 // unless it is the last active owner or admin, which it never disables: a
 // router with no one able to administer it is worse than one admin too many.
 func (a *Admin) disableByProvider(u User, reason string) {
+	defer a.state.keepAnAdmin()()
 	if a.state.isPrivileged(u.Username) && a.state.otherActivePrivileged(u.Username) == 0 {
 		a.log.Error("admin: identity provider refused the last admin; leaving the account enabled",
 			"user", u.Username, "reason", reason)

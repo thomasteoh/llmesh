@@ -73,12 +73,29 @@ func (s *State) addAttempts(as []types.Attempt) error {
 // pruneAttempts deletes attempts that ended before cutoff, and the oldest beyond
 // maxRows.
 func (s *State) pruneAttempts(cutoff time.Time, maxRows int) error {
-	if _, err := s.db.execStat(`DELETE FROM request_log WHERE at < ?`, cutoff.UnixMilli()); err != nil {
-		return err
+	for _, q := range []struct {
+		where string
+		arg   int64
+	}{
+		{`at < ?`, cutoff.UnixMilli()},
+		{`id <= (SELECT MAX(id) FROM request_log) - ?`, int64(maxRows)},
+	} {
+		// A little at a time, since nothing else can write meanwhile, not even
+		// when a key was last used, which its request waits for.
+		for {
+			res, err := s.db.execStat(`DELETE FROM request_log WHERE id IN (SELECT id FROM request_log WHERE `+q.where+` LIMIT ?)`, q.arg, pruneBatch)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n < pruneBatch {
+				break
+			}
+		}
 	}
-	_, err := s.db.execStat(`DELETE FROM request_log WHERE id <= (SELECT MAX(id) FROM request_log) - ?`, maxRows)
-	return err
+	return nil
 }
+
+const pruneBatch = 5000
 
 // attemptFilter selects attempts. Empty fields select everything, except that
 // owners, as everywhere, is nil for everyone's and empty for no one's.
@@ -129,7 +146,7 @@ func dropFalseSpeeds(a *types.Attempt) {
 // eachAttempt calls fn for the attempts f selects.
 func (s *State) eachAttempt(f attemptFilter, order string, limit int, fn func(*types.Attempt) error) error {
 	q, args := f.where()
-	rows, err := s.db.Query(`SELECT `+attemptColumns+` FROM request_log`+q+attemptOrders[order]+` LIMIT ?`, append(args, limit)...)
+	rows, err := s.db.Report(`SELECT `+attemptColumns+` FROM request_log`+q+attemptOrders[order]+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return err
 	}
@@ -155,7 +172,7 @@ func (s *State) eachAttempt(f attemptFilter, order string, limit int, fn func(*t
 func (s *State) attemptNames(f attemptFilter) (models, clients []string, err error) {
 	for col, into := range map[string]*[]string{"model": &models, "client": &clients} {
 		q, args := f.where()
-		rows, err := s.db.Query(`SELECT DISTINCT `+col+` FROM request_log`+q+` AND `+col+` <> '' ORDER BY 1`, args...)
+		rows, err := s.db.Report(`SELECT DISTINCT `+col+` FROM request_log`+q+` AND `+col+` <> '' ORDER BY 1`, args...)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -177,7 +194,7 @@ func (s *State) attemptNames(f attemptFilter) (models, clients []string, err err
 // oldestAttempt is when the log begins, zero if it is empty.
 func (s *State) oldestAttempt() (time.Time, error) {
 	var at sql.NullInt64
-	if err := s.db.QueryRow(`SELECT MIN(at) FROM request_log`).Scan(&at); err != nil || !at.Valid {
+	if err := s.db.ReportRow(`SELECT MIN(at) FROM request_log`).Scan(&at); err != nil || !at.Valid {
 		return time.Time{}, err
 	}
 	return time.UnixMilli(at.Int64), nil

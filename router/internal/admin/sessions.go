@@ -45,8 +45,8 @@ func (s *sessionStore) createWithMeta(username, ip, userAgent string) string {
 	db := s.state.db
 	// Expired rows are swept on each sign-in, which is often enough to keep the
 	// table small without a background job.
-	_, _ = db.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now.Format(time.RFC3339))
-	_, _ = db.Exec(`INSERT INTO sessions (id_hash, username, ip, user_agent, created_at, expires_at, last_seen_at)
+	_, _ = db.execStat(`DELETE FROM sessions WHERE expires_at <= ?`, now.Format(time.RFC3339))
+	_, _ = db.execStat(`INSERT INTO sessions (id_hash, username, ip, user_agent, created_at, expires_at, last_seen_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		hashToken(id), username, ip, userAgent,
 		now.Format(time.RFC3339), now.Add(sessionTTL).Format(time.RFC3339), now.Format(time.RFC3339))
@@ -65,7 +65,7 @@ func (s *sessionStore) lookup(id string) (string, bool) {
 		return "", false
 	}
 	if expired(expires) {
-		_, _ = s.state.db.Exec(`DELETE FROM sessions WHERE id_hash = ?`, h)
+		_, _ = s.state.db.execStat(`DELETE FROM sessions WHERE id_hash = ?`, h)
 		return "", false
 	}
 	now := time.Now()
@@ -77,11 +77,11 @@ func (s *sessionStore) lookup(id string) (string, bool) {
 }
 
 func (s *sessionStore) delete(id string) {
-	_, _ = s.state.db.Exec(`DELETE FROM sessions WHERE id_hash = ?`, hashToken(id))
+	_, _ = s.state.db.execStat(`DELETE FROM sessions WHERE id_hash = ?`, hashToken(id))
 }
 
 func (s *sessionStore) setCSRF(id, token string) {
-	_, _ = s.state.db.Exec(`UPDATE sessions SET csrf_token = ? WHERE id_hash = ?`, token, hashToken(id))
+	_, _ = s.state.db.execStat(`UPDATE sessions SET csrf_token = ? WHERE id_hash = ?`, token, hashToken(id))
 }
 
 func (s *sessionStore) getCSRF(id string) (string, bool) {
@@ -97,10 +97,10 @@ func (s *sessionStore) getCSRF(id string) (string, bool) {
 // everything else — disabling, resetting, "sign out everywhere" — keeps none.
 func (s *State) RevokeSessions(username, keep string) error {
 	if keep == "" {
-		_, err := s.db.Exec(`DELETE FROM sessions WHERE username = ?`, username)
+		_, err := s.db.execStat(`DELETE FROM sessions WHERE username = ?`, username)
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM sessions WHERE username = ? AND id_hash <> ?`, username, hashToken(keep))
+	_, err := s.db.execStat(`DELETE FROM sessions WHERE username = ? AND id_hash <> ?`, username, hashToken(keep))
 	return err
 }
 
