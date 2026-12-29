@@ -116,10 +116,10 @@ func main() {
 	sched.Start()
 	// Wire hub callbacks that wake the scheduler (moved here from scheduler.New since
 	// scheduler now accepts a Dispatcher interface rather than *hub.Hub directly).
+	h.TokenActive = adminHandler.State().ClientTokenActive
 	h.OnAvailable = func() { sched.Wake() }
 	h.CanRunElsewhere = sched.CanRun
 	h.OnServed = sched.Observe
-	h.TokenActive = adminHandler.State().ClientTokenActive
 	h.OnRelease = func(req types.InferenceRequest) {
 		store.Send(api.RequeuedChunk(req.ID))
 		q.Push(req)
