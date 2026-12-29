@@ -15,7 +15,7 @@ type fakeCorrelation struct {
 	deleted []string
 }
 
-func (f *fakeCorrelation) Create(string) <-chan types.ChunkMsg { return nil }
+func (f *fakeCorrelation) Create(string) <-chan *types.ChunkMsg { return nil }
 
 func (f *fakeCorrelation) Delete(id string) {
 	f.mu.Lock()
@@ -72,7 +72,7 @@ func pumpHandler(activity time.Duration) (*Handler, *dedup.Registry, *fakeCorrel
 
 // subscribe registers the original and one follower, returning the follower's
 // merged channel.
-func subscribe(t *testing.T, reg *dedup.Registry, ctx context.Context, hash string) <-chan types.ChunkMsg {
+func subscribe(t *testing.T, reg *dedup.Registry, ctx context.Context, hash string) <-chan *types.ChunkMsg {
 	t.Helper()
 	if role, _, _ := reg.RegisterOrSubscribe(hash); role != dedup.RoleOriginal {
 		t.Fatalf("first caller role = %v, want RoleOriginal", role)
@@ -84,7 +84,7 @@ func subscribe(t *testing.T, reg *dedup.Registry, ctx context.Context, hash stri
 	return dedup.MakeSubscriberChan(ctx, buf, live)
 }
 
-func collect(t *testing.T, ch <-chan types.ChunkMsg) (string, bool) {
+func collect(t *testing.T, ch <-chan *types.ChunkMsg) (string, bool) {
 	t.Helper()
 	var text string
 	for {
@@ -109,16 +109,16 @@ func TestPumpForFollowers_FinishesAfterOriginalDisconnects(t *testing.T) {
 	h, reg, corr, canc := pumpHandler(time.Minute)
 	sub := subscribe(t, reg, context.Background(), "h")
 
-	ch := make(chan types.ChunkMsg, 4)
+	ch := make(chan *types.ChunkMsg, 4)
 	done := make(chan struct{})
 	go func() {
 		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
 		close(done)
 	}()
 
-	ch <- types.ChunkMsg{Delta: "still "}
-	ch <- types.ChunkMsg{Delta: "working"}
-	ch <- types.ChunkMsg{Done: true, FinishReason: "stop"}
+	ch <- &types.ChunkMsg{Delta: "still "}
+	ch <- &types.ChunkMsg{Delta: "working"}
+	ch <- &types.ChunkMsg{Done: true, FinishReason: "stop"}
 
 	text, sawDone := collect(t, sub)
 	if text != "still working" {
@@ -150,7 +150,7 @@ func TestPumpForFollowers_CancelsWhenAllFollowersLeave(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan types.ChunkMsg), partialAnswer{})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan *types.ChunkMsg), partialAnswer{})
 		close(done)
 	}()
 
@@ -175,7 +175,7 @@ func TestPumpForFollowers_CancelsOnSilentWorker(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan types.ChunkMsg), partialAnswer{begun: true})
+		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, make(chan *types.ChunkMsg), partialAnswer{begun: true})
 		close(done)
 	}()
 
@@ -195,7 +195,7 @@ func TestPumpForFollowers_WaitsForAQueuedRequest(t *testing.T) {
 	h, reg, _, canc := pumpHandler(20 * time.Millisecond)
 	subscribe(t, reg, context.Background(), "h")
 
-	ch := make(chan types.ChunkMsg, 1)
+	ch := make(chan *types.ChunkMsg, 1)
 	done := make(chan struct{})
 	go func() {
 		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
@@ -206,7 +206,7 @@ func TestPumpForFollowers_WaitsForAQueuedRequest(t *testing.T) {
 	if got := canc.cancelledIDs(); len(got) != 0 {
 		t.Fatalf("cancelled %v while it was queued", got)
 	}
-	ch <- types.ChunkMsg{Done: true}
+	ch <- &types.ChunkMsg{Done: true}
 	<-done
 }
 
@@ -216,8 +216,8 @@ func TestPumpForFollowers_TruncatedStreamFailsFollowers(t *testing.T) {
 	h, reg, _, _ := pumpHandler(time.Minute)
 	sub := subscribe(t, reg, context.Background(), "h")
 
-	ch := make(chan types.ChunkMsg, 2)
-	ch <- types.ChunkMsg{Delta: "half an ans"}
+	ch := make(chan *types.ChunkMsg, 2)
+	ch <- &types.ChunkMsg{Delta: "half an ans"}
 	close(ch)
 
 	h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
@@ -238,14 +238,14 @@ func TestPumpForFollowers_NoticesAFollowerLeaving(t *testing.T) {
 	reg.RegisterOrSubscribe("h")
 	_, _, live := reg.RegisterOrSubscribe("h")
 
-	ch := make(chan types.ChunkMsg, 4)
+	ch := make(chan *types.ChunkMsg, 4)
 	done := make(chan struct{})
 	go func() {
 		h.pumpForFollowers(&types.InferenceRequest{ID: "req-1"}, &tap{dedup: h.Dedup, hash: "h"}, ch, partialAnswer{})
 		close(done)
 	}()
 	reg.Unsubscribe("h", live)
-	ch <- types.ChunkMsg{Delta: "for nobody"}
+	ch <- &types.ChunkMsg{Delta: "for nobody"}
 
 	select {
 	case <-done:

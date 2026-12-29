@@ -110,3 +110,26 @@ func TestDrain_RepeatsACancelThatOvertookTheJob(t *testing.T) {
 		t.Fatalf("cancels sent: %v, want r", d.canceled)
 	}
 }
+
+// holding also says which jobs it still has.
+type holding struct {
+	*refusing
+	timedOut bool
+}
+
+func (h *holding) HoldsJob(string, string) bool { return !h.timedOut }
+
+// An attempt that times out on its way to the client is canceled there though
+// the request itself is still wanted.
+func TestDrain_RepeatsATimeoutThatOvertookTheJob(t *testing.T) {
+	for _, timedOut := range []bool{false, true} {
+		d, q, _ := newRefusing()
+		s := New(q, &holding{d, timedOut}, fastAlias{}, slog.New(slog.DiscardHandler))
+		s.SetWanted(func(string) bool { return true })
+		q.Push(types.InferenceRequest{ID: "r", Model: "fast"})
+		s.drainQueue()
+		if got := len(d.canceled) == 1; got != timedOut {
+			t.Errorf("timed out %v: cancels sent: %v", timedOut, d.canceled)
+		}
+	}
+}

@@ -51,7 +51,7 @@ type candidate struct {
 // selection and removal disagree, which is what the drain loop's termination
 // guard exists to survive.
 type JobQueue interface {
-	PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, rank func(req *types.InferenceRequest) (headStart time.Duration, ok bool)) *types.InferenceRequest
+	PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, maxHeadStart time.Duration, rank func(req *types.InferenceRequest) (headStart time.Duration, ok bool), held func(req *types.InferenceRequest) bool) *types.InferenceRequest
 	PopByID(id string) *types.InferenceRequest
 	Push(req types.InferenceRequest)
 }
@@ -154,6 +154,12 @@ type jobRefLister interface {
 	JobRefsOn(clientID string) []types.JobRef
 }
 
+// jobHolder is the optional hub method that tells whether a client still has a
+// job it was given.
+type jobHolder interface {
+	HoldsJob(clientID, requestID string) bool
+}
+
 // Wake signals the scheduler to attempt dispatch. Safe to call from any goroutine.
 func (s *Scheduler) Wake() {
 	select {
@@ -240,9 +246,10 @@ func (s *Scheduler) drainQueue() {
 	// Access-managed pairing. pairMemo caches decisions for this drain;
 	// running[clientID] is who is on each client, seeded from the hub and
 	// extended as this drain dispatches.
-	pairMemo := map[string]Pairing{}
+	type ownerOn struct{ owner, client string }
+	pairMemo := map[ownerOn]Pairing{}
 	pair := func(reqOwner string, c types.ClientSummary) Pairing {
-		k := reqOwner + "\x00" + c.ID
+		k := ownerOn{reqOwner, c.ID}
 		p, ok := pairMemo[k]
 		if !ok {
 			p = s.pairing.Pair(reqOwner, c)
@@ -292,10 +299,7 @@ func (s *Scheduler) drainQueue() {
 		if !opts.PrefixAffinity {
 			return 0
 		}
-		if n := s.warm.matched(servedKey{clientID, model}, req.PrefixChain); n >= minWarmBlocks {
-			return n
-		}
-		return 0
+		return s.warm.atLeast(servedKey{clientID, model}, req.PrefixChain, minWarmBlocks)
 	}
 
 	// homes lists, once per request per drain, the clients that have proved to
@@ -316,7 +320,7 @@ func (s *Scheduler) drainQueue() {
 		for _, c := range fleet {
 			if m, tier, ok := s.couldRun(req, c, aliasTargets); ok {
 				k := servedKey{c.ID, m}
-				if n := s.warm.matched(k, req.PrefixChain); n >= minHoldBlocks && s.served.get(k).hits >= 0.5 {
+				if n := s.warm.atLeast(k, req.PrefixChain, minHoldBlocks); n > 0 && s.served.get(k).hits >= 0.5 {
 					hs = append(hs, warmHome{client: c.ID, blocks: n, tier: tier})
 				}
 			}
@@ -435,12 +439,18 @@ func (s *Scheduler) drainQueue() {
 				}
 				return m, tier, true
 			}
-			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, func(r *types.InferenceRequest) (time.Duration, bool) {
-				m, tier, ok := place(r)
-				if !ok || held(r, client.ID, m, tier) {
+			req := s.queue.PeekBestForClient(c.Models, aliases, c.Owner, fullHeadStart, func(r *types.InferenceRequest) (time.Duration, bool) {
+				m, _, ok := place(r)
+				if !ok {
 					return 0, false
 				}
 				return headStart(fullHeadStart, warmOn(r, client.ID, m), r.PrefixChain), true
+			}, func(r *types.InferenceRequest) bool {
+				// A request passed over here without being asked about is asked
+				// before the drain ends, if this client still has room: the last
+				// pass finds nothing to send, and so asks about them all.
+				m, tier, _ := place(r)
+				return held(r, client.ID, m, tier)
 			})
 			if req == nil {
 				continue
@@ -546,8 +556,11 @@ func (s *Scheduler) drainQueue() {
 
 		// A cancel that came between tracking and sending overtook the job, and
 		// the client ignored it. Repeat it, or the client would work for nobody
-		// in a slot the router takes to be free.
-		if s.wanted != nil && !s.wanted(req.ID) {
+		// in a slot the router takes to be free. A request that timed out is
+		// still wanted, to be tried again, so ask the hub as well; a job that
+		// has finished already is not held either, and the cancel does nothing.
+		h, can := s.hub.(jobHolder)
+		if s.wanted != nil && !s.wanted(req.ID) || can && !h.HoldsJob(best.client.ID, req.ID) {
 			s.hub.SendToClient(best.client.ID, types.CancelMsg{Type: "cancel", RequestID: req.ID})
 		}
 

@@ -18,7 +18,7 @@ func TestDrainAll_UnblocksReaders(t *testing.T) {
 	}
 
 	// Both channels should receive a terminal error chunk and then be closed.
-	for _, ch := range []<-chan types.ChunkMsg{ch1, ch2} {
+	for _, ch := range []<-chan *types.ChunkMsg{ch1, ch2} {
 		msg, ok := <-ch
 		if !ok {
 			t.Error("expected terminal chunk before close")

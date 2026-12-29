@@ -1285,6 +1285,14 @@ func (h *Hub) untrackJob(requestID, clientID string) (InFlightRecord, bool) {
 	return rec, true
 }
 
+// HoldsJob reports whether requestID is running on clientID.
+func (h *Hub) HoldsJob(clientID, requestID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	rec, ok := h.jobs[requestID]
+	return ok && rec.ClientID == clientID
+}
+
 // UntrackJob removes a job record the caller had tracked but could not hand to
 // the client, so a failed send does not leave a phantom in-flight job that only
 // the lease reaper would clear. Silently does nothing if the record is gone or

@@ -10,7 +10,7 @@ import (
 
 func textChunk(s string) types.ChunkMsg { return types.ChunkMsg{Type: "chunk", Delta: s} }
 
-func readAll(t *testing.T, ch <-chan types.ChunkMsg) (count int, sawDone bool) {
+func readAll(t *testing.T, ch <-chan *types.ChunkMsg) (count int, sawDone bool) {
 	t.Helper()
 	for {
 		select {

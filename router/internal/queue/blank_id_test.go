@@ -28,7 +28,7 @@ func TestRemoveAt_BlankIDsStayConsistent(t *testing.T) {
 			t.Fatalf("Len = %d after pop, want %d", q.Len(), i-1)
 		}
 	}
-	if got := q.PeekBestForClient(dupModels, nil, "", nil); got != nil {
+	if got := q.PeekBestForClient(dupModels, nil, "", 0, nil, nil); got != nil {
 		t.Errorf("PeekBestForClient still offers a request from an empty queue")
 	}
 }

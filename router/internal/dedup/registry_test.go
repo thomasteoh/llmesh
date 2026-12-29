@@ -18,7 +18,7 @@ func doneChunk() types.ChunkMsg {
 
 // drain reads everything available from ch until it closes or stalls, and
 // reports whether a terminal chunk arrived.
-func drain(t *testing.T, ch <-chan types.ChunkMsg) (text string, sawDone bool) {
+func drain(t *testing.T, ch <-chan *types.ChunkMsg) (text string, sawDone bool) {
 	t.Helper()
 	for {
 		select {

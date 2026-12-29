@@ -23,12 +23,12 @@ func TestAllowedModelsRestrictMatching(t *testing.T) {
 		{"concrete forbidden model", "gpt-4o", map[string]bool{"gpt-4o": true}, false},
 	} {
 		req := types.InferenceRequest{Model: tc.model, AllowedModels: []string{"qwen3"}}
-		if got := canHandle(req, tc.client, aliases); got != tc.want {
+		if got := canHandle(&req, tc.client, aliases); got != tc.want {
 			t.Errorf("%s: canHandle = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	// nil means unrestricted, as every request was before.
-	if !canHandle(types.InferenceRequest{Model: "any"}, map[string]bool{"gpt-4o": true}, nil) {
+	if !canHandle(&types.InferenceRequest{Model: "any"}, map[string]bool{"gpt-4o": true}, nil) {
 		t.Error("an unrestricted request was refused")
 	}
 }

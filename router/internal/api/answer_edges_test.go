@@ -24,8 +24,8 @@ func TestPumpPanicOnHugeNumber(t *testing.T) {
 	h, reg, _, _ := pumpHandler(time.Minute)
 	subscribe(t, reg, context.Background(), "h")
 	req := &types.InferenceRequest{ID: "r"}
-	ch := make(chan types.ChunkMsg, 4)
-	ch <- types.ChunkMsg{Delta: "1e1000001", Done: true, FinishReason: "stop"}
+	ch := make(chan *types.ChunkMsg, 4)
+	ch <- &types.ChunkMsg{Delta: "1e1000001", Done: true, FinishReason: "stop"}
 	defer func() {
 		if p := recover(); p != nil {
 			t.Errorf("pump goroutine panics, which would stop the router: %v", p)
@@ -63,9 +63,9 @@ func TestOneTerminalEvent(t *testing.T) {
 		case 1:
 			cs = append(cs, types.ChunkMsg{Done: true, Error: "e", ErrorStatus: 502})
 		}
-		ch := make(chan types.ChunkMsg, len(cs))
+		ch := make(chan *types.ChunkMsg, len(cs))
 		for _, c := range cs {
-			ch <- c
+			ch <- &c
 		}
 		close(ch)
 		f := []string{"openai", "anthropic", "openai-responses"}[r.Intn(3)]

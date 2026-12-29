@@ -747,11 +747,36 @@ func EstimateTokens(wordCount, maxTokens int) int {
 // aOwnerMatch and bOwnerMatch indicate whether each request matches the
 // preferred client owner (affinity). Ordering: affinity > priority tier > FIFO.
 func BetterRequest(a, b InferenceRequest, aOwnerMatch, bOwnerMatch bool) bool {
-	if aOwnerMatch != bOwnerMatch {
-		return aOwnerMatch
+	return Standing{aOwnerMatch, a.Priority, a.EnqueuedAt}.Before(Standing{bOwnerMatch, b.Priority, b.EnqueuedAt})
+}
+
+// Standing is all that decides a request's place in the order in which a
+// client takes them.
+type Standing struct {
+	ownerMatch bool
+	priority   Priority
+	enqueuedAt time.Time
+}
+
+// StandingOf is req's standing with a client of preferOwner's.
+func StandingOf(req *InferenceRequest, preferOwner string) Standing {
+	return Standing{preferOwner != "" && req.Owner == preferOwner, req.Priority, req.EnqueuedAt}
+}
+
+// Ahead is s for a request counted as having arrived d earlier.
+func (s Standing) Ahead(d time.Duration) Standing {
+	s.enqueuedAt = s.enqueuedAt.Add(-d)
+	return s
+}
+
+// Before reports whether s comes before o: owner match, then priority, then
+// first come first served.
+func (s Standing) Before(o Standing) bool {
+	if s.ownerMatch != o.ownerMatch {
+		return s.ownerMatch
 	}
-	if a.Priority != b.Priority {
-		return a.Priority < b.Priority
+	if s.priority != o.priority {
+		return s.priority < o.priority
 	}
-	return a.EnqueuedAt.Before(b.EnqueuedAt)
+	return s.enqueuedAt.Before(o.enqueuedAt)
 }

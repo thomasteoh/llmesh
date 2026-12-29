@@ -2,13 +2,15 @@ package correlation
 
 import (
 	"log/slog"
+	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"llmesh/pkg/types"
 )
 
-// fill loads the channel to capacity so the next Send has to wait.
+// fill loads the channel to capacity.
 func fill(t *testing.T, s *Store, id string) {
 	t.Helper()
 	for i := 0; i < chanBuffer; i++ {
@@ -18,96 +20,94 @@ func fill(t *testing.T, s *Store, id string) {
 	}
 }
 
-// A handler that falls behind for a moment must not cost the caller its
-// generation. SendFull cancels the request, so a full buffer has to mean the
-// handler is gone, not that it was busy flushing when a fast worker burst.
-func TestSend_WaitsOutTransientBackpressure(t *testing.T) {
-	prev := SendGrace
-	SendGrace = 2 * time.Second
-	defer func() { SendGrace = prev }()
-
+// Send runs on the read loop of a client serving other callers too, so a
+// caller who has stopped reading must not hold it up, and one who is only slow
+// must still get everything, in order.
+func TestSend_SlowHandlerGetsEverything(t *testing.T) {
 	s := New(slog.Default())
-	ch := s.Create("req-1")
-	fill(t, s, "req-1")
-
-	// A reader that wakes up after a delay, as a handler blocked on a slow SSE
-	// write would.
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		<-ch
-	}()
-
-	if got := s.Send(types.ChunkMsg{RequestID: "req-1", Delta: "y"}); got != SendOK {
-		t.Errorf("Send = %v, want SendOK — a brief stall cancelled the request", got)
-	}
-}
-
-func TestSend_ReportsFullAfterGrace(t *testing.T) {
-	prev := SendGrace
-	SendGrace = 50 * time.Millisecond
-	defer func() { SendGrace = prev }()
-
-	s := New(slog.Default())
-	s.Create("req-2")
-	fill(t, s, "req-2")
-
+	ch := s.Create("r")
+	const n = 3 * chanBuffer
 	start := time.Now()
-	if got := s.Send(types.ChunkMsg{RequestID: "req-2", Delta: "y"}); got != SendFull {
-		t.Errorf("Send = %v, want SendFull for a handler that never drains", got)
-	}
-	if elapsed := time.Since(start); elapsed < SendGrace {
-		t.Errorf("gave up after %v, want at least %v", elapsed, SendGrace)
-	}
-}
-
-// Deleting the request closes the channel. A Send parked in the grace wait must
-// report that as SendNotFound rather than panicking on a closed channel.
-func TestSend_ChannelClosedDuringGrace(t *testing.T) {
-	prev := SendGrace
-	SendGrace = 2 * time.Second
-	defer func() { SendGrace = prev }()
-
-	s := New(slog.Default())
-	s.Create("req-3")
-	fill(t, s, "req-3")
-
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		s.Delete("req-3")
-	}()
-
-	if got := s.Send(types.ChunkMsg{RequestID: "req-3", Delta: "y"}); got != SendNotFound {
-		t.Errorf("Send = %v, want SendNotFound", got)
-	}
-}
-
-// Once a handler has been given up on, chunks still arriving for it must not
-// each wait out the grace period again: the waiter is the worker's read loop.
-func TestSend_GivesUpOnceNotPerChunk(t *testing.T) {
-	prev := SendGrace
-	SendGrace = 100 * time.Millisecond
-	defer func() { SendGrace = prev }()
-
-	s := New(slog.Default())
-	ch := s.Create("req-4")
-	fill(t, s, "req-4")
-
-	start := time.Now()
-	s.Send(types.ChunkMsg{RequestID: "req-4"})
-	for range 20 {
-		if got := s.Send(types.ChunkMsg{RequestID: "req-4"}); got != SendNotFound {
-			t.Fatalf("Send after giving up = %v, want SendNotFound", got)
+	for i := range n {
+		if got := s.Send(types.ChunkMsg{RequestID: "r", Delta: strconv.Itoa(i), Done: i == n-1}); got != SendOK {
+			t.Fatalf("send %d: %v", i, got)
 		}
 	}
-	if d := time.Since(start); d > 3*SendGrace {
-		t.Errorf("21 sends blocked for %v, want about one grace period", d)
+	if d := time.Since(start); d > SendGrace/2 {
+		t.Errorf("sending took %v", d)
 	}
-	// The handler sees what was buffered and then the end of the channel.
+	for i := range n {
+		if c := <-ch; c.Delta != strconv.Itoa(i) || c.Done != (i == n-1) {
+			t.Fatalf("chunk %d is %q", i, c.Delta)
+		}
+	}
+	// Caught up: chunks go straight to the channel again.
+	s.Send(types.ChunkMsg{RequestID: "r", Delta: "after"})
+	if c := <-ch; c.Delta != "after" {
+		t.Errorf("got %q", c.Delta)
+	}
+	s.Delete("r")
+	if _, open := <-ch; open {
+		t.Error("not closed")
+	}
+}
+
+func TestSend_GivesUpOnAHandlerThatStopped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(slog.New(slog.DiscardHandler))
+		ch := s.Create("r")
+		fill(t, s, "r")
+		send := func() SendResult { return s.Send(types.ChunkMsg{RequestID: "r"}) }
+		if got := send(); got != SendOK {
+			t.Fatalf("first chunk over: %v", got)
+		}
+		time.Sleep(SendGrace - time.Second)
+		<-ch // still there
+		synctest.Wait()
+		time.Sleep(SendGrace - time.Second)
+		if got := send(); got != SendOK {
+			t.Errorf("a slow handler was given up on: %v", got)
+		}
+		time.Sleep(SendGrace)
+		if got := send(); got != SendFull {
+			t.Errorf("after %v without a read: %v", SendGrace, got)
+		}
+		if got := send(); got != SendNotFound {
+			t.Errorf("after giving up: %v", got)
+		}
+		// The handler sees what was buffered and then the end of the channel.
+		n := 0
+		for range ch {
+			n++
+		}
+		if n != chanBuffer && n != chanBuffer+1 { // the next in line may slip in
+			t.Errorf("handler drained %d chunks, want %d", n, chanBuffer)
+		}
+	})
+}
+
+// Deleting the request closes the channel, also while chunks are waiting.
+func TestSend_DeletedWhileBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(slog.Default())
+		s.Create("r")
+		fill(t, s, "r")
+		s.Send(types.ChunkMsg{RequestID: "r"})
+		s.Delete("r")
+		if got := s.Send(types.ChunkMsg{RequestID: "r"}); got != SendNotFound {
+			t.Errorf("Send = %v, want SendNotFound", got)
+		}
+	})
+}
+
+func TestSend_BoundsWhatItKeeps(t *testing.T) {
+	s := New(slog.New(slog.DiscardHandler))
+	s.Create("r")
 	n := 0
-	for range ch {
+	for s.Send(types.ChunkMsg{RequestID: "r"}) == SendOK {
 		n++
 	}
-	if n != chanBuffer {
-		t.Errorf("handler drained %d chunks, want %d", n, chanBuffer)
+	if n < maxSpill || n > maxSpill+chanBuffer+1 {
+		t.Errorf("kept %d", n)
 	}
 }
