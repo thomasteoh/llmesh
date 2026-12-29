@@ -61,3 +61,17 @@ func TestTimeoutSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeFields(t *testing.T) {
+	const http = "type: http\nurl: http://h\nformat: anthropic\nnative_fields: [mcp_servers]\n"
+	cfg, err := load(t, "", http+"native: true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Models[0].Backend.NativeFields; len(got) != 1 || got[0] != "mcp_servers" {
+		t.Errorf("native_fields = %v", got)
+	}
+	if _, err := load(t, "", http); err == nil || !strings.Contains(err.Error(), "native_fields") {
+		t.Errorf("without native: err = %v, want it refused", err)
+	}
+}

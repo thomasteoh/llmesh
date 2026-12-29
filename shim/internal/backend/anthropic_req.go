@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"llmesh/pkg/types"
@@ -36,7 +37,7 @@ func sendsNative(spec *Spec, req *types.InferenceRequest) bool {
 // own when sent natively, otherwise built from the converted messages.
 func anthropicRequestBody(spec *Spec, req *types.InferenceRequest, stream bool) ([]byte, error) {
 	if sendsNative(spec, req) {
-		return nativeAnthropicBody(req, stream)
+		return nativeAnthropicBody(spec, req, stream)
 	}
 	if req.Native != nil && req.Native.Required {
 		// The router only sends these to models configured native; a
@@ -46,12 +47,64 @@ func anthropicRequestBody(spec *Spec, req *types.InferenceRequest, stream bool) 
 	return buildAnthropicBody(spec, req, stream)
 }
 
-// nativeAnthropicBody is the caller's body with the two fields the router
+// nativeFields are the Messages API request fields a native body keeps. The
+// upstream acts on the rest of the body with this shim's key, and the router
+// has not looked at it, so a field is sent only if it is known to be safe:
+// another gateway as the upstream might take one that redirects the request.
+//
+// Known but left out, for backend.native_fields to add: fallbacks (names
+// models the router has not checked the caller may use), mcp_servers (connects
+// to servers of the caller's choosing), thread (conversations kept upstream
+// under a key that callers share), and billing_policy and
+// fallback_credit_token (who pays).
+var nativeFields = map[string]bool{
+	"cache_control":          true,
+	"compaction":             true,
+	"container":              true,
+	"context_management":     true,
+	"diagnostics":            true,
+	"inference_geo":          true,
+	"max_tokens":             true,
+	"messages":               true,
+	"metadata":               true,
+	"output_config":          true,
+	"output_format":          true,
+	"resumption":             true,
+	"server_timeout_minutes": true,
+	"service_tier":           true,
+	"speed":                  true,
+	"stop_sequences":         true,
+	"system":                 true,
+	"temperature":            true,
+	"thinking":               true,
+	"tool_choice":            true,
+	"tools":                  true,
+	"top_k":                  true,
+	"top_p":                  true,
+}
+
+// nativeAnthropicBody is the caller's body, less any field that is neither in
+// nativeFields nor allowed by the config, and with the two fields the router
 // decides set from the job: model, which may have been an alias, and stream.
-func nativeAnthropicBody(req *types.InferenceRequest, stream bool) ([]byte, error) {
+func nativeAnthropicBody(spec *Spec, req *types.InferenceRequest, stream bool) ([]byte, error) {
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(req.Native.Body, &body); err != nil {
 		return nil, fmt.Errorf("native body: %w", err)
+	}
+	for k := range body {
+		if nativeFields[k] || slices.Contains(spec.NativeFields, k) {
+			continue
+		}
+		delete(body, k)
+		// Only a name the API has is worth a warning of its own; the rest are
+		// whatever the caller made up, and would grow the log without limit.
+		switch k {
+		case "model", "stream":
+		case "fallbacks", "mcp_servers", "thread", "billing_policy", "fallback_credit_token":
+			noteDropped(req.Model, k)
+		default:
+			noteDropped(req.Model, "(unknown field)")
+		}
 	}
 	body["model"] = mustJSON(req.Model)
 	body["stream"] = mustJSON(stream)

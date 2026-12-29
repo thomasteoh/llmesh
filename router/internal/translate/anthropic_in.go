@@ -125,6 +125,9 @@ func anthropicParse(body []byte) (*anthropicRequest, *types.InferenceRequest, er
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, nil, fmt.Errorf("anthropic parse: %w", err)
 	}
+	if err := checkFieldNames(body); err != nil {
+		return nil, nil, fmt.Errorf("anthropic parse: %w", err)
+	}
 	req := &types.InferenceRequest{
 		Model:       r.Model,
 		MaxTokens:   r.MaxTokens,

@@ -91,6 +91,9 @@ func ResponsesInbound(body []byte) (*types.InferenceRequest, error) {
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, fmt.Errorf("responses parse: %w", err)
 	}
+	if err := checkFieldNames(body); err != nil {
+		return nil, fmt.Errorf("responses parse: %w", err)
+	}
 	if r.PreviousResponse != "" || !isNull(r.Conversation) {
 		return nil, fmt.Errorf("previous_response_id and conversation are not supported: this server stores no responses, so send the full input each turn")
 	}

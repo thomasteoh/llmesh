@@ -38,7 +38,9 @@ type Spec struct {
 	AuthHeader string
 	AuthValue  string
 	Command    string // type=command only
-	Native     bool   // format=anthropic: take Anthropic callers' bodies verbatim
+	Native     bool   // format=anthropic: take Anthropic callers' bodies as sent
+
+	NativeFields []string // with Native: request fields to send besides nativeFields
 
 	Timeout     time.Duration // limit on a whole request; 0 = defaultTimeout
 	IdleTimeout time.Duration // limit on silence during a stream; 0 = defaultIdleTimeout
