@@ -19,14 +19,19 @@ const ctxUser contextKey = 1
 
 const sessionCookie = "admin_session"
 const sessionTTL = 24 * time.Hour
-const bcryptCost = 12
+
+// bcryptCost is what a password hash costs to work out. A variable only for
+// tests, where full-strength hashes under the race detector took minutes.
+var bcryptCost = 12
 
 // dummyHash is a valid bcrypt hash compared against on the user-not-found path
 // so login timing does not reveal whether a username exists.
-var dummyHash = func() string {
+var dummyHash = newDummyHash()
+
+func newDummyHash() string {
 	h, _ := bcrypt.GenerateFromPassword([]byte("llmesh-dummy-password"), bcryptCost)
 	return string(h)
-}()
+}
 
 // sessionUser returns the authenticated User for this request, or User{} if not authenticated.
 func (a *Admin) sessionUser(r *http.Request) (User, bool) {
