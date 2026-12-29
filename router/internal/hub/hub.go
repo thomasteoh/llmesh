@@ -31,7 +31,7 @@ const MaxAttempts = types.MaxAttempts
 
 // maxReadBytes caps incoming WebSocket frame size to prevent a malicious client
 // from sending a single oversized message that OOMs the router process.
-const maxReadBytes = 16 << 20 // 16 MiB
+const maxReadBytes = types.MaxFrame
 
 const (
 	// writeWait bounds a single frame written to a client. A job frame carrying
@@ -628,10 +628,12 @@ func (h *Hub) dispatch(client *Client, data []byte) {
 			RequestID:      in.RequestID,
 			Delta:          in.Delta,
 			ReasoningDelta: in.ReasoningDelta,
-			ToolCallsDelta: in.ToolCallsDelta,
 			Done:           in.Done,
 			FinishReason:   in.FinishReason,
 			Usage:          in.Usage,
+		}
+		if !types.NoToolCalls(in.ToolCallsDelta) {
+			msg.ToolCallsDelta = in.ToolCallsDelta
 		}
 		h.mu.RLock()
 		rec, ok := h.jobs[msg.RequestID]
@@ -866,9 +868,19 @@ func (h *Hub) SendToClient(clientID string, msg any) bool {
 	if !ok {
 		return false
 	}
-	data, err := json.Marshal(msg)
+	data, err := types.Frame(msg)
 	if err != nil {
 		return false
+	}
+	if job, ok := msg.(types.JobMsg); ok && len(data) > types.MaxFrame {
+		// The client would drop its connection over it, and every job there
+		// with it. Fail this one as if the client had refused it. In a
+		// goroutine, because the scheduler is calling and this can wake it.
+		h.log.Warn("hub: request too large to send", "request_id", job.Request.ID, "bytes", len(data))
+		refusal, _ := json.Marshal(types.ErrorMsg{Type: "error", RequestID: job.Request.ID, Final: true,
+			Status: http.StatusRequestEntityTooLarge, Message: "the request is too large to pass to a client"})
+		go h.dispatch(client, refusal)
+		return true
 	}
 	client.sendMu.Lock()
 	defer client.sendMu.Unlock()

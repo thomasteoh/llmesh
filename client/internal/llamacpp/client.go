@@ -1,11 +1,13 @@
 package llamacpp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -313,7 +315,7 @@ func (c *Client) Infer(ctx context.Context, req types.InferenceRequest, chatTemp
 	if req.Stream {
 		return orHung(c.readStream(inferCtx, inferCancel, resp, cb, firstToken))
 	}
-	return orHung(c.readBatch(resp, cb))
+	return orHung(c.readBatch(resp.Body, cb))
 }
 
 // watchHealth polls /health every interval until firstToken is closed (first
@@ -372,10 +374,14 @@ type scanLine struct {
 }
 
 func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp *http.Response, cb ChunkCallback, firstToken chan<- struct{}) error {
+	body := bufio.NewReader(resp.Body)
+	if upstream.HoldsJSON(body) {
+		return c.readBatch(body, cb)
+	}
 	lines := make(chan scanLine, 8)
 	go func() {
 		defer close(lines)
-		scanner := upstream.NewLineScanner(resp.Body)
+		scanner := upstream.NewLineScanner(body)
 		for scanner.Scan() {
 			select {
 			case lines <- scanLine{text: scanner.Text()}:
@@ -448,13 +454,18 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 			}
 			if payload == "[DONE]" {
 				cb(Chunk{Done: true, FinishReason: finishReason, Usage: upstream.AttachTimings(pendingUsage, pendingTimings)})
-				// Drain remaining lines so the scanner goroutine can exit.
+				// Drain remaining lines so the scanner goroutine can exit, but
+				// not for as long as the server likes: this holds a slot.
+				t := time.AfterFunc(upstream.LingerWait, cancel)
+				defer t.Stop()
 				for range lines {
 				}
 				return nil
 			}
 			var chunk upstream.OpenAIChunk
-			if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			if ok, err := upstream.DecodeEvent("llama.cpp", payload, &chunk, "choices"); err != nil {
+				return err
+			} else if !ok {
 				continue
 			}
 			if err := upstream.BodyError("llama.cpp", chunk.Error); err != nil {
@@ -503,9 +514,9 @@ func (c *Client) readStream(ctx context.Context, cancel context.CancelFunc, resp
 	}
 }
 
-func (c *Client) readBatch(resp *http.Response, cb ChunkCallback) error {
+func (c *Client) readBatch(body io.Reader, cb ChunkCallback) error {
 	var result upstream.OpenAIResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.NewDecoder(body).Decode(&result); err != nil {
 		return fmt.Errorf("decode batch: %w", err)
 	}
 	if err := upstream.BodyError("llama.cpp", result.Error); err != nil {
