@@ -1,8 +1,10 @@
 package translate
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"llmesh/pkg/types"
@@ -152,6 +154,7 @@ type OpenAIStreamer struct {
 	id, model string
 	created   int64
 	started   bool
+	calls     int // whole tool calls sent without an index of their own
 }
 
 // NewOpenAIStreamer returns a streamer for the given request and model.
@@ -165,6 +168,23 @@ func (s *OpenAIStreamer) Chunk(chunk types.ChunkMsg) string {
 	if !s.started {
 		s.started = true
 		role = "assistant"
+	}
+	// A backend that answered in one piece leaves out the index, which only a
+	// stream needs.
+	if len(chunk.ToolCallsDelta) > 0 && !bytes.Contains(chunk.ToolCallsDelta, []byte(`"index"`)) {
+		var calls []map[string]json.RawMessage
+		if json.Unmarshal(chunk.ToolCallsDelta, &calls) == nil {
+			for _, c := range calls {
+				if c != nil {
+					c["index"] = json.RawMessage(strconv.Itoa(s.calls))
+					s.calls++
+				}
+			}
+			chunk.ToolCallsDelta = mustMarshal(calls)
+		}
+	}
+	if chunk.Done && chunk.FinishReason == "" {
+		chunk.FinishReason = "stop" // as the whole answer would say
 	}
 	return openAISSE(s.id, s.model, s.created, role, chunk)
 }

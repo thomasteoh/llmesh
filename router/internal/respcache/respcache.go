@@ -5,6 +5,7 @@ package respcache
 
 import (
 	"container/list"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -116,12 +117,31 @@ type Recording struct {
 	cache  *Cache
 	key    string
 	chunks []types.ChunkMsg
-	bytes  int
-	off    bool // too large, or finished
+	// text is the end of the last chunk, still being added to: one string per
+	// token would copy the whole answer each time.
+	text  strings.Builder
+	bytes int
+	off   bool // too large, or finished
+}
+
+// flush gives the last chunk the text gathered for it.
+func (r *Recording) flush() {
+	if r.text.Len() == 0 {
+		return
+	}
+	if last := &r.chunks[len(r.chunks)-1]; last.Delta != "" {
+		last.Delta += r.text.String()
+	} else {
+		last.ReasoningDelta += r.text.String()
+	}
+	r.text.Reset()
 }
 
 // Reset forgets the attempt so far, when another replaces it.
-func (r *Recording) Reset() { r.chunks, r.bytes = nil, 0 }
+func (r *Recording) Reset() {
+	r.chunks, r.bytes = nil, 0
+	r.text.Reset()
+}
 
 // Add takes the next chunk. Only an answer that ran to its proper end is kept.
 func (r *Recording) Add(c types.ChunkMsg) {
@@ -137,14 +157,16 @@ func (r *Recording) Add(c types.ChunkMsg) {
 		return // a keep-alive
 	}
 	if r.bytes += size; r.bytes > maxEntryBytes {
-		r.off, r.chunks = true, nil
+		r.Reset()
+		r.off = true
 		return
 	}
 	if n := len(r.chunks); n > 0 && plainText(c) && plainText(r.chunks[n-1]) && (c.Delta == "") == (r.chunks[n-1].Delta == "") {
 		// One chunk per token would take far more room than the text.
-		r.chunks[n-1].Delta += c.Delta
-		r.chunks[n-1].ReasoningDelta += c.ReasoningDelta
+		r.text.WriteString(c.Delta)
+		r.text.WriteString(c.ReasoningDelta)
 	} else {
+		r.flush()
 		r.chunks = append(r.chunks, c)
 		r.bytes += chunkOverhead
 	}

@@ -2,7 +2,9 @@
 package dedup
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -405,10 +407,13 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		// the router could not convert has no messages, so without it every
 		// such request would hash alike.
 		Native json.RawMessage `json:"native,omitempty"`
+		// Beta is sent along with it and changes what the backend does.
+		Beta any `json:"beta,omitempty"`
 	}
 	var native json.RawMessage
+	var beta any
 	if req.Native != nil {
-		native = req.Native.Body
+		native, beta = req.Native.Body, req.Native.Beta
 	}
 	messages := req.Messages
 	tools := req.Tools
@@ -423,7 +428,7 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		tools = canonicalJSON(tools)
 		toolChoice = canonicalJSON(toolChoice)
 	}
-	data, _ := json.Marshal(hashInput{
+	data, err := json.Marshal(hashInput{
 		Model:       req.Model,
 		Messages:    messages,
 		MaxTokens:   req.MaxTokens,
@@ -434,7 +439,12 @@ func ContentHashOpts(req *types.InferenceRequest, normalize bool) string {
 		ToolChoice:  toolChoice,
 		Params:      req.Params,
 		Native:      native,
+		Beta:        beta,
 	})
+	if err != nil {
+		// Like no other request, rather than like every other that fails.
+		return rand.Text()
+	}
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -448,7 +458,10 @@ func canonicalJSON(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	// Numbers as written: as floats, two large ones could come out the same.
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
 		return raw
 	}
 	if s, ok := v.(string); ok {

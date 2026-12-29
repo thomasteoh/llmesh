@@ -28,15 +28,15 @@ func Clean(req *types.InferenceRequest, opts types.RequestOptimization) {
 	for _, m := range req.Messages {
 		if s, ok := plainString(m.Content); ok {
 			s = trimString(s, opts.CleanAggressive)
-			// Drop messages that carry neither text nor a tool payload.
-			if s == "" && len(m.ToolCalls) == 0 && m.ToolCallID == "" {
+			// Drop messages that carry neither text, reasoning nor a tool payload.
+			if s == "" && len(m.ToolCalls) == 0 && m.ToolCallID == "" && m.ReasoningContent == "" {
 				continue
 			}
 			b, err := json.Marshal(s)
 			if err == nil {
 				m.Content = b
 			}
-		} else if isEmptyContent(m.Content) && len(m.ToolCalls) == 0 && m.ToolCallID == "" {
+		} else if isEmptyContent(m.Content) && len(m.ToolCalls) == 0 && m.ToolCallID == "" && m.ReasoningContent == "" {
 			continue
 		}
 		cleaned = append(cleaned, m)
