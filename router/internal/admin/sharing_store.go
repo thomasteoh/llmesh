@@ -63,7 +63,10 @@ func (s *State) clientSharing(tokenHash string) (*authz.Sharing, error) {
 		return nil, err
 	}
 	var sh *authz.Sharing
-	if raw != "" {
+	if err != nil {
+		// A client whose token is gone serves nobody new.
+		sh = &authz.Sharing{Mode: authz.SharePrivate}
+	} else if raw != "" {
 		sh = &authz.Sharing{}
 		if err := json.Unmarshal([]byte(raw), sh); err != nil {
 			// Unreadable means a bad write; private is the safe reading.
@@ -159,13 +162,15 @@ func (s *State) syncIsolationPolicies(username string, send, receive bool) error
 	return nil
 }
 
+// sharingMigratedKey is set once migrateSharing has run.
+const sharingMigratedKey = "authz.migrated_sharing"
+
 // migrateSharing converts the pre-v2 capacity controls once: per-token
 // reserved slots become the token's sharing setting, and per-user isolation
 // flags become policies. Reserved slots for "any" requests become the
 // default for every model, which can only hold back more, never less.
 func (s *State) migrateSharing() error {
-	const key = "authz.migrated_sharing"
-	if s.setting(key) == "1" {
+	if s.setting(sharingMigratedKey) == "1" {
 		return nil
 	}
 	rows, err := s.db.Query(`SELECT token_hash, owner_slots FROM client_tokens WHERE sharing = '' AND owner_slots NOT IN ('', '{}', 'null')`)
@@ -219,7 +224,7 @@ func (s *State) migrateSharing() error {
 			return err
 		}
 	}
-	return s.putSettings(map[string]string{key: "1"})
+	return s.putSettings(map[string]string{sharingMigratedKey: "1"})
 }
 
 // ReservedSlotsFor returns a client token's reserved slots, for the hub's

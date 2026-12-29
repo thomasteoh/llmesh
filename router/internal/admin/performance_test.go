@@ -211,7 +211,7 @@ func TestRequestLog(t *testing.T) {
 	}
 	l := NewRequestLog(a.state, 30, slog.Default())
 	in := attempt(0, "m", "root/a", "root", 10, 10)
-	in.Requested, in.Stream, in.Status, in.Finish, in.QueueMS, in.At = "chat", true, 7, "stop", 3, in.At.Truncate(time.Millisecond)
+	in.Requested, in.Stream, in.Status, in.Finish, in.QueueMS, in.At = "chat", true, 7, "stop", 3, in.At.Truncate(time.Millisecond).Add(-time.Second)
 	l.RecordAttempt(in)
 	l.Close()
 	l.Close()

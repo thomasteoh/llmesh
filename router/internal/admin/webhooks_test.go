@@ -159,7 +159,7 @@ func TestWebhook_FailuresAreContained(t *testing.T) {
 	w, _ := hooksAt(t, a)
 	gone := newReceiver(t)
 	gone.Close()
-	dead := addHook(t, a, Webhook{Name: "dead", URL: gone.URL + "/secret-path"})
+	dead := addHook(t, a, Webhook{Name: "dead", Events: []string{EventModelUnavailable, EventBudgetReached}, URL: gone.URL + "/secret-path"})
 	meta := addHook(t, a, Webhook{Name: "meta", URL: "http://169.254.169.254/secret-path"})
 	addHook(t, a, Webhook{Name: "live", URL: r.URL})
 	w.Emit(EventModelUnavailable, "x", nil)
@@ -181,8 +181,12 @@ func TestWebhook_FailuresAreContained(t *testing.T) {
 		maxPendingDeliveries-2, dead.ID); err != nil {
 		t.Fatal(err)
 	}
+	w.Emit(EventModelUnavailable, "x", nil) // the last of the room isn't for these
+	if n := len(deliveryStates(t, a, dead)); n != maxPendingDeliveries-1 {
+		t.Errorf("%d waiting, want %d", n, maxPendingDeliveries-1)
+	}
 	for range 3 {
-		w.Emit(EventModelUnavailable, "x", nil)
+		w.Emit(EventBudgetReached, "x", nil)
 	}
 	if n := len(deliveryStates(t, a, dead)); n != maxPendingDeliveries {
 		t.Errorf("%d waiting, want at most %d", n, maxPendingDeliveries)

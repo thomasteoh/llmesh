@@ -197,6 +197,10 @@ func (a *Admin) handleRoleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// Granting a permission you do not hold would be an escalation by proxy:
 	// define a role with owner.manage, bind it to yourself.
+	if _, exists := a.customRole(role.ID); exists && !a.canGrantRole(r, role.ID) {
+		a.renderSettings(w, r, u, "", "You cannot change role "+role.ID+", which carries permissions you do not hold yourself.")
+		return
+	}
 	for _, p := range role.Permissions {
 		if perm, err := authz.ParsePermission(p); err == nil && !a.holdsPermission(r, perm) {
 			a.renderSettings(w, r, u, "", "You cannot grant "+p+", which you do not hold yourself.")
@@ -230,9 +234,24 @@ func (a *Admin) holdsPermission(r *http.Request, perm authz.Permission) bool {
 	return a.canDo(r, perm.Action)
 }
 
+func (a *Admin) customRole(id string) (authz.Role, bool) {
+	roles, _ := a.state.CustomRoles()
+	for _, r := range roles {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return authz.Role{}, false
+}
+
 func (a *Admin) handleRoleDelete(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	id := r.FormValue("id")
+	// As with taking the role from one person.
+	if _, exists := a.customRole(id); exists && !a.canGrantRole(r, id) {
+		a.renderSettings(w, r, u, "", "You cannot delete role "+id+", which carries permissions you do not hold yourself.")
+		return
+	}
 	if err := a.state.DeleteRole(id); err != nil {
 		a.renderSettings(w, r, u, "", err.Error())
 		return
@@ -383,12 +402,14 @@ func (a *Admin) handleTeamState(w http.ResponseWriter, r *http.Request) {
 		a.audit(r, "team."+r.FormValue("action"), t.ID)
 		a.renderTeams(w, r, u, "Team "+t.Name+" "+r.FormValue("action")+"d.", "")
 	case "delete":
-		for _, tok := range a.state.ClientTokensFor(teamPrincipal(t.ID), false) {
-			a.hub.CloseByToken(tok.TokenHash)
-		}
+		tokens := a.state.ClientTokensFor(teamPrincipal(t.ID), false)
 		if err := a.state.DeleteTeam(t.ID); err != nil {
 			a.renderTeams(w, r, u, "", err.Error())
 			return
+		}
+		// After, or a client could reconnect in between.
+		for _, tok := range tokens {
+			a.hub.CloseByToken(tok.TokenHash)
 		}
 		a.audit(r, "team.delete", t.ID)
 		a.renderTeams(w, r, u, "Team "+t.Name+" deleted, with its keys and client tokens.", "")

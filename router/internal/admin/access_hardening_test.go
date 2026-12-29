@@ -111,6 +111,9 @@ func TestTimedPolicyOnClientUse(t *testing.T) {
 	if err := a.state.SavePolicy(p, "x"); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.state.AddClientToken(ClientToken{Name: "gpu", Owner: "bob", TokenHash: "h", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
 	if !a.state.PairClient("eve", "bob", "h").Allowed {
 		t.Error("a rule for another time of day blocks dispatch now")
 	}

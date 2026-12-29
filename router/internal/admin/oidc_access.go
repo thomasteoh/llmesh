@@ -277,7 +277,8 @@ func (a *Admin) syncManagedAccess(u User, cfg OIDCConfig, roles []string, ident 
 		for _, t := range in {
 			member[t] = true
 		}
-		current, _ := s.TeamsOf(u.Username)
+		// Disabled ones too: joining a team again makes a maintainer a member.
+		current, _ := s.teamsOf(u.Username, true)
 		isIn := map[string]bool{}
 		for _, t := range current {
 			isIn[t] = true
