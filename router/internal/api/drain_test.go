@@ -18,8 +18,8 @@ func TestBatchResponse_ChannelClosedAsTheWorkerGoesSilent(t *testing.T) {
 	for range 40 { // which of the two is seen first is up to chance
 		synctest.Test(t, func(t *testing.T) {
 			h, _, _, _ := pumpHandler(time.Second)
-			ch := make(chan types.ChunkMsg, 1)
-			ch <- types.ChunkMsg{}
+			ch := make(chan *types.ChunkMsg, 1)
+			ch <- &types.ChunkMsg{}
 			time.AfterFunc(time.Second, func() { close(ch) })
 			done := make(chan struct{})
 			go func() {

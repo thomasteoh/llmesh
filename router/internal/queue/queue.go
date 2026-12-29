@@ -102,7 +102,7 @@ func (q *Queue) Len() int {
 // canHandle reports whether a client with the given models and aliases can serve req.
 // req.Model may be a canonical model name, an alias pointing to one or more targets,
 // or the reserved pseudo-model "any" which matches any client with at least one model.
-func canHandle(req types.InferenceRequest, models map[string]bool, aliases map[string][]string) bool {
+func canHandle(req *types.InferenceRequest, models map[string]bool, aliases map[string][]string) bool {
 	if req.Model == "any" {
 		for m := range models {
 			if req.ModelAllowed(m) {
@@ -134,7 +134,8 @@ func (q *Queue) PopBest(models map[string]bool, aliases map[string][]string) *ty
 
 func (q *Queue) popBestLocked(models map[string]bool, aliases map[string][]string) *types.InferenceRequest {
 	bestIdx := -1
-	for i, req := range q.items {
+	for i := range q.items {
+		req := &q.items[i]
 		if !canHandle(req, models, aliases) {
 			continue
 		}
@@ -142,7 +143,7 @@ func (q *Queue) popBestLocked(models map[string]bool, aliases map[string][]strin
 			bestIdx = i
 			continue
 		}
-		best := q.items[bestIdx]
+		best := &q.items[bestIdx]
 		if req.Priority < best.Priority ||
 			(req.Priority == best.Priority && req.EnqueuedAt.Before(best.EnqueuedAt)) {
 			bestIdx = i
@@ -165,28 +166,37 @@ func (q *Queue) popBestLocked(models map[string]bool, aliases map[string][]strin
 // a request the client cannot take never shadows one it can. It is called with
 // the queue locked and must not call back into the queue. For a request it
 // accepts, it also gives a head start: how much earlier than it did the request
-// counts as having arrived.
+// counts as having arrived, which is never more than maxHeadStart. A request
+// that could not win even with that is passed over without asking rank.
+//
+// held, when non-nil, is a last filter for what is costly to work out. It is
+// asked only about a request that would otherwise be the choice so far, which
+// in a long queue is a handful.
 //
 // Returns nil if no matching, eligible request exists.
-func (q *Queue) PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, rank func(req *types.InferenceRequest) (headStart time.Duration, ok bool)) *types.InferenceRequest {
+func (q *Queue) PeekBestForClient(models map[string]bool, aliases map[string][]string, preferOwner string, maxHeadStart time.Duration, rank func(req *types.InferenceRequest) (headStart time.Duration, ok bool), held func(req *types.InferenceRequest) bool) *types.InferenceRequest {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	bestIdx := -1
-	var best types.InferenceRequest
+	var best types.Standing
 	for i := range q.items {
-		req := q.items[i]
+		req := &q.items[i]
+		at := types.StandingOf(req, preferOwner)
+		if bestIdx != -1 && !at.Ahead(maxHeadStart).Before(best) {
+			continue
+		}
 		if !canHandle(req, models, aliases) {
 			continue
 		}
 		if rank != nil {
-			headStart, ok := rank(&q.items[i])
+			headStart, ok := rank(req)
 			if !ok {
 				continue
 			}
-			req.EnqueuedAt = req.EnqueuedAt.Add(-headStart)
+			at = at.Ahead(headStart)
 		}
-		if bestIdx == -1 || betterForClient(req, best, preferOwner) {
-			bestIdx, best = i, req
+		if (bestIdx == -1 || at.Before(best)) && (held == nil || !held(req)) {
+			bestIdx, best = i, at
 		}
 	}
 	if bestIdx == -1 {
@@ -207,14 +217,6 @@ func (q *Queue) PopByID(id string) *types.InferenceRequest {
 	}
 	req := q.removeAt(i)
 	return &req
-}
-
-// betterForClient reports whether a is a better dispatch choice than b for a client
-// whose owner is preferOwner. Delegates to types.BetterRequest.
-func betterForClient(a, b types.InferenceRequest, preferOwner string) bool {
-	return types.BetterRequest(a, b,
-		preferOwner != "" && a.Owner == preferOwner,
-		preferOwner != "" && b.Owner == preferOwner)
 }
 
 // Snapshot returns a copy of all queued requests in their current order.

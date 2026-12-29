@@ -35,7 +35,7 @@ func TestPush_DuplicateIDSupersedes(t *testing.T) {
 	if got := q.Len(); got != 0 {
 		t.Fatalf("Len = %d after popping the only ID, want 0 — a stranded copy remains", got)
 	}
-	if got := q.PeekBestForClient(dupModels, nil, "", nil); got != nil {
+	if got := q.PeekBestForClient(dupModels, nil, "", 0, nil, nil); got != nil {
 		t.Fatalf("PeekBestForClient still offers %q after it was popped", got.ID)
 	}
 }

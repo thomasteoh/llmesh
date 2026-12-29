@@ -13,14 +13,23 @@ import (
 // chanBuffer is the per-request chunk buffer. It absorbs the gap between a
 // worker that emits tokens in bursts and a handler that does a write plus a
 // flush per chunk. Sized for roughly a minute of a fast worker's output so a
-// routine stall never reaches SendGrace.
+// routine stall never reaches SendGrace. The channel holds pointers because
+// every request allocates the whole buffer, queued ones too: held by value it
+// came to 440 KB each.
 const chanBuffer = 2048
 
-// SendGrace is how long Send waits for a full buffer to drain before giving up
-// and reporting SendFull, which cancels the generation. Bounded because the
-// waiter is the client's WebSocket read goroutine, shared with that client's
-// other jobs.
+// SendGrace is how long a handler may take nothing from a full buffer before
+// Send reports SendFull, which cancels the generation. A stalled TCP window, a
+// proxy hiccup or a loaded box can hold a healthy response up for seconds, and
+// the longer the generation the likelier it is to meet one such stall.
+//
+// Send itself never waits. It runs on the client's WebSocket read goroutine,
+// so waiting there for one caller who has stopped reading would hold up every
+// other job on that client. What does not fit is kept aside meanwhile.
 var SendGrace = 15 * time.Second
+
+// maxSpill bounds the chunks kept aside for one handler.
+const maxSpill = 64 << 10
 
 // SendResult indicates the outcome of a Send call.
 type SendResult int
@@ -38,19 +47,25 @@ const (
 const shardCount = 32
 
 // entry is one registered handler's delivery channel plus the bookkeeping that
-// lets Send wait on a full buffer without racing the close.
+// lets catchUp wait on a full buffer without racing the close.
 //
-// Send can park on ch for up to SendGrace, so closing ch out from under it
+// catchUp can park on ch for as long as the handler likes, so closing ch out from under it
 // would be a data race on the channel itself — not something recover() makes
 // safe. Instead a closing caller closes done first, which releases any parked
 // sender, waits for senders to leave, and only then closes ch.
 type entry struct {
-	ch   chan types.ChunkMsg
+	ch   chan *types.ChunkMsg
 	done chan struct{}
-	// senders counts Sends between their lookup and their return. Incremented
+	// senders counts Sends between their lookup and their return, and catchUp
+	// while it runs. Incremented
 	// under the shard lock, so once a closer has removed the entry from the map
 	// no further sender can join.
 	senders sync.WaitGroup
+
+	mu     sync.Mutex
+	behind bool              // catchUp is running, so chunks go through spill
+	spill  []*types.ChunkMsg // what did not fit in ch, oldest first
+	moved  time.Time         // when the handler last made room, once behind
 }
 
 // close releases the entry: parked senders wake, and ch is closed once they
@@ -96,7 +111,7 @@ func (s *Store) shardFor(requestID string) *shard {
 // If an entry for requestID already exists (e.g. a duplicate job from a misbehaving
 // upstream), the existing channel is returned rather than overwriting it, so the
 // first goroutine's channel is never orphaned.
-func (s *Store) Create(requestID string) <-chan types.ChunkMsg {
+func (s *Store) Create(requestID string) <-chan *types.ChunkMsg {
 	sh := s.shardFor(requestID)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -104,7 +119,7 @@ func (s *Store) Create(requestID string) <-chan types.ChunkMsg {
 		return e.ch
 	}
 	e := &entry{
-		ch:   make(chan types.ChunkMsg, chanBuffer),
+		ch:   make(chan *types.ChunkMsg, chanBuffer),
 		done: make(chan struct{}),
 	}
 	sh.entries[requestID] = e
@@ -131,44 +146,67 @@ func (s *Store) Send(msg types.ChunkMsg) SendResult {
 	}
 	defer e.senders.Done()
 
-	select {
-	case e.ch <- msg:
-		return SendOK
-	case <-e.done:
-		return SendNotFound
-	default:
+	e.mu.Lock()
+	if !e.behind {
+		select {
+		case e.ch <- &msg:
+			e.mu.Unlock()
+			return SendOK
+		case <-e.done:
+			e.mu.Unlock()
+			return SendNotFound
+		default:
+		}
+		e.behind, e.moved = true, time.Now()
+		e.senders.Add(1) // while this Send still holds its own
+		go e.catchUp()
 	}
-	// The handler is behind. Giving up here cancels the generation, so spend a
-	// bounded wait first: the handler writes and flushes one SSE frame per chunk,
-	// so a stalled TCP window, a proxy hiccup or a GC pause on a loaded box backs
-	// it up for seconds at a time, and a fast worker fills the buffer in less than
-	// that. Waiting costs this client's read goroutine some latency; not waiting
-	// destroys a healthy response, and the longer the generation the likelier it
-	// is to meet one such stall.
-	t := time.NewTimer(SendGrace)
-	defer t.Stop()
-	select {
-	case e.ch <- msg:
+	if time.Since(e.moved) < SendGrace && len(e.spill) < maxSpill {
+		e.spill = append(e.spill, &msg)
+		e.mu.Unlock()
 		return SendOK
-	case <-e.done:
-		return SendNotFound
-	case <-t.C:
-		s.log.Warn("correlation: handler backpressure, cancelling request",
-			"request_id", msg.RequestID, "done", msg.Done, "waited", SendGrace.String())
-		// Drop the entry now. Chunks already on their way would otherwise each
-		// wait out the grace period in turn, holding up the client's read loop
-		// (its other jobs and its pings) for minutes. The handler drains what
-		// is buffered, finds the channel closed, and reports the truncation.
-		sh.mu.Lock()
-		owned := sh.entries[msg.RequestID] == e
-		if owned {
-			delete(sh.entries, msg.RequestID)
+	}
+	waiting := len(e.spill)
+	e.mu.Unlock()
+
+	s.log.Warn("correlation: handler backpressure, cancelling request",
+		"request_id", msg.RequestID, "done", msg.Done, "chunks_waiting", chanBuffer+waiting)
+	// Drop the entry now. The handler finishes what is in the channel, finds
+	// it closed, and reports the truncation.
+	sh.mu.Lock()
+	owned := sh.entries[msg.RequestID] == e
+	if owned {
+		delete(sh.entries, msg.RequestID)
+	}
+	sh.mu.Unlock()
+	if owned {
+		go e.close() // waits for this Send, among others, to return
+	}
+	return SendFull
+}
+
+// catchUp feeds the channel from the spill, in order, until none is left.
+func (e *entry) catchUp() {
+	defer e.senders.Done()
+	for {
+		e.mu.Lock()
+		if len(e.spill) == 0 {
+			e.spill, e.behind = nil, false
+			e.mu.Unlock()
+			return
 		}
-		sh.mu.Unlock()
-		if owned {
-			go e.close() // waits for this Send, among others, to return
+		msg := e.spill[0]
+		e.spill[0] = nil
+		e.spill = e.spill[1:]
+		e.mu.Unlock()
+		select {
+		case e.ch <- msg:
+			e.mu.Lock()
+			e.moved = time.Now()
+			e.mu.Unlock()
+		case <-e.done:
+			return
 		}
-		return SendFull
 	}
 }
 
@@ -209,7 +247,7 @@ func (s *Store) DrainAll(reason string) int {
 
 		for id, e := range snapshot {
 			select {
-			case e.ch <- types.ChunkMsg{
+			case e.ch <- &types.ChunkMsg{
 				Type:         "chunk",
 				RequestID:    id,
 				Done:         true,

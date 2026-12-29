@@ -174,18 +174,18 @@ func TestPeekBestForClient_EligibleFilter(t *testing.T) {
 	q.Push(types.InferenceRequest{ID: "b", Model: "m", Owner: "bob", EnqueuedAt: time.Now()})
 
 	// A nil predicate returns the best overall (alice's is older → wins FIFO).
-	if got := q.PeekBestForClient(models, nil, "", nil); got == nil || got.ID != "a" {
+	if got := q.PeekBestForClient(models, nil, "", 0, nil, nil); got == nil || got.ID != "a" {
 		t.Fatalf("nil predicate: expected a, got %v", got)
 	}
 	// An eligibility predicate that rejects alice returns bob, even though
 	// alice's request would otherwise rank higher — the ineligible request must
 	// not shadow the eligible one.
 	eligible := func(r *types.InferenceRequest) (time.Duration, bool) { return 0, r.Owner != "alice" }
-	if got := q.PeekBestForClient(models, nil, "", eligible); got == nil || got.ID != "b" {
+	if got := q.PeekBestForClient(models, nil, "", 0, eligible, nil); got == nil || got.ID != "b" {
 		t.Fatalf("filtered: expected b, got %v", got)
 	}
 	// Rejecting everyone yields nil.
-	if got := q.PeekBestForClient(models, nil, "", func(*types.InferenceRequest) (time.Duration, bool) { return 0, false }); got != nil {
+	if got := q.PeekBestForClient(models, nil, "", 0, func(*types.InferenceRequest) (time.Duration, bool) { return 0, false }, nil); got != nil {
 		t.Fatalf("all-rejected: expected nil, got %v", got)
 	}
 	// A head start counts as having arrived earlier, and only that much.
@@ -193,12 +193,12 @@ func TestPeekBestForClient_EligibleFilter(t *testing.T) {
 		by   time.Duration
 		want string
 	}{{30 * time.Second, "a"}, {2 * time.Minute, "b"}} {
-		got := q.PeekBestForClient(models, nil, "", func(r *types.InferenceRequest) (time.Duration, bool) {
+		got := q.PeekBestForClient(models, nil, "", 2*time.Minute, func(r *types.InferenceRequest) (time.Duration, bool) {
 			if r.ID == "b" {
 				return c.by, true
 			}
 			return 0, true
-		})
+		}, nil)
 		if got == nil || got.ID != c.want {
 			t.Errorf("head start of %v: got %v, want %s", c.by, got, c.want)
 		} else if time.Since(got.EnqueuedAt) > 90*time.Second {

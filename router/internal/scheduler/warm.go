@@ -93,6 +93,21 @@ func (x warmIndex) matched(k servedKey, chain []uint64) int {
 	return sort.Search(len(chain), func(i int) bool { return !w.has(chain[i]) })
 }
 
+// atLeast is matched, or 0 for a match shorter than least, which for most
+// requests in a queue one look settles.
+func (x warmIndex) atLeast(k servedKey, chain []uint64, least int) int {
+	if len(chain) < least {
+		return 0
+	}
+	if w := x[k]; w == nil || !w.has(chain[least-1]) {
+		return 0
+	}
+	if n := x.matched(k, chain); n >= least {
+		return n
+	}
+	return 0
+}
+
 // expire ages the generations; called once per drain.
 func (x warmIndex) expire(now time.Time) {
 	for k, w := range x {

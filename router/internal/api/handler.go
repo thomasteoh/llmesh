@@ -119,7 +119,7 @@ type Enqueuer interface {
 
 // ResponseStore routes response chunks to HTTP handlers. Satisfied by *correlation.Store.
 type ResponseStore interface {
-	Create(requestID string) <-chan types.ChunkMsg
+	Create(requestID string) <-chan *types.ChunkMsg
 	Delete(requestID string)
 }
 
@@ -646,7 +646,7 @@ func (h *Handler) enqueue(
 }
 
 // respond writes the answer arriving on ch in the form the caller asked for.
-func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
+func (h *Handler) respond(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan *types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
 	if req.Stream {
 		h.streamResponse(w, r, req, ch, also, onDisconnect)
 	} else {
@@ -710,10 +710,14 @@ func emptyChunk(c types.ChunkMsg) bool {
 
 // recordAbandoned counts a request whose caller has gone, including the chunks
 // that had arrived but not been read, the last one among them if it had.
-func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, ch <-chan types.ChunkMsg) {
+func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, ch <-chan *types.ChunkMsg) {
 	for {
 		select {
-		case chunk, open := <-ch:
+		case got, open := <-ch:
+			var chunk types.ChunkMsg
+			if open {
+				chunk = *got
+			}
 			if !open {
 				h.recordPartial(req, p)
 				return
@@ -740,7 +744,7 @@ func (h *Handler) recordAbandoned(req *types.InferenceRequest, p partialAnswer, 
 // Without it, one caller closing its connection would cancel the inference and
 // close every follower's channel without a terminal chunk, so all of them would
 // report a failure for work that was progressing normally.
-func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-chan types.ChunkMsg, partial partialAnswer) {
+func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-chan *types.ChunkMsg, partial partialAnswer) {
 	hash := also.hash
 	left := h.Dedup.Left(hash)
 	defer func() {
@@ -764,7 +768,11 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-
 
 	for {
 		select {
-		case chunk, open := <-ch:
+		case got, open := <-ch:
+			var chunk types.ChunkMsg
+			if open {
+				chunk = *got
+			}
 			if !open {
 				// Unregister closes the followers without a terminal chunk, so
 				// they report the truncation rather than a silent short answer.
@@ -810,7 +818,7 @@ func (h *Handler) pumpForFollowers(req *types.InferenceRequest, also *tap, ch <-
 // onDisconnect, when non-nil, is called if the caller's connection drops while
 // the response is still in flight. Returning true means ownership of ch has
 // passed to a background pump, so this handler must not cancel the request.
-func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
+func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan *types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -880,7 +888,11 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 
 	for {
 		select {
-		case chunk, open := <-ch:
+		case got, open := <-ch:
+			var chunk types.ChunkMsg
+			if open {
+				chunk = *got
+			}
 			if !open {
 				// The channel closed without a Done chunk: abnormal termination
 				// (cancellation, correlation dropped, or a coalesced original
@@ -1054,7 +1066,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, req *ty
 // again and end the same way.
 //
 // onDisconnect carries the same contract as in streamResponse.
-func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
+func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *types.InferenceRequest, ch <-chan *types.ChunkMsg, also *tap, onDisconnect func(partialAnswer) bool) {
 	batch := h.batchTimeout()
 	activity := h.activityTimeout()
 	// idle runs the TTFT timeout until the first chunk, keep-alives included,
@@ -1080,7 +1092,11 @@ func (h *Handler) batchResponse(w http.ResponseWriter, r *http.Request, req *typ
 
 	for {
 		select {
-		case chunk, open := <-ch:
+		case got, open := <-ch:
+			var chunk types.ChunkMsg
+			if open {
+				chunk = *got
+			}
 			if !open {
 				// Channel closed without a Done chunk: the response was
 				// truncated. Returning the partial accumulation as HTTP 200

@@ -25,7 +25,7 @@ type tap struct {
 
 // receive returns the chunk to handle in place of c, and where the ones after
 // it come from if that has changed. See checker.
-func (t *tap) receive(c types.ChunkMsg) (types.ChunkMsg, <-chan types.ChunkMsg) {
+func (t *tap) receive(c types.ChunkMsg) (types.ChunkMsg, <-chan *types.ChunkMsg) {
 	if t == nil || t.check == nil {
 		return c, nil
 	}

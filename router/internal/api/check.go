@@ -51,7 +51,7 @@ func (c *checker) reset() {
 
 // receive takes the next chunk and returns the one to handle in its place. next
 // is where the chunks after it come from, if that has changed.
-func (c *checker) receive(chunk types.ChunkMsg) (out types.ChunkMsg, next <-chan types.ChunkMsg) {
+func (c *checker) receive(chunk types.ChunkMsg) (out types.ChunkMsg, next <-chan *types.ChunkMsg) {
 	if chunk.Requeued {
 		c.reset()
 		return chunk, nil

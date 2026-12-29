@@ -20,7 +20,7 @@ import (
 // follower is closed without ever receiving a Done chunk so its handler reports
 // an error rather than a silently truncated success.
 type subscriber struct {
-	ch       chan types.ChunkMsg
+	ch       chan *types.ChunkMsg
 	overflow bool
 	// delivered records that at least one chunk has been handed to this
 	// subscriber, so Reset can tell who has already seen output of an attempt
@@ -107,7 +107,7 @@ func shortHash(hash string) string {
 // For RoleFollower with live==nil, the original has already finished and buffer
 // holds the complete response. With live!=nil, buffer holds the chunks emitted
 // so far and live carries the rest.
-func (r *Registry) RegisterOrSubscribe(hash string) (role Role, buffer []types.ChunkMsg, live <-chan types.ChunkMsg) {
+func (r *Registry) RegisterOrSubscribe(hash string) (role Role, buffer []types.ChunkMsg, live <-chan *types.ChunkMsg) {
 	r.mu.Lock()
 	e, exists := r.entries[hash]
 	if !exists {
@@ -133,9 +133,9 @@ func (r *Registry) RegisterOrSubscribe(hash string) (role Role, buffer []types.C
 
 	buf := make([]types.ChunkMsg, len(e.chunks))
 	copy(buf, e.chunks)
-	var ch chan types.ChunkMsg
+	var ch chan *types.ChunkMsg
 	if !e.done {
-		ch = make(chan types.ChunkMsg, 256)
+		ch = make(chan *types.ChunkMsg, 256)
 		e.subs = append(e.subs, &subscriber{ch: ch})
 	}
 
@@ -183,7 +183,7 @@ func (r *Registry) Forward(hash string, chunk types.ChunkMsg) {
 			continue // already lost data; will be closed without Done
 		}
 		select {
-		case sub.ch <- chunk:
+		case sub.ch <- &chunk:
 			sub.delivered = true
 		default:
 			// Follower is too slow; mark it so it is closed without a Done
@@ -277,7 +277,7 @@ func (r *Registry) HasSubscribers(hash string) bool {
 // gave it. A follower must call it when it leaves: until it does, the entry
 // counts it as someone still waiting, and a request whose original caller has
 // gone would run on for nobody. A no-op once the entry has finished.
-func (r *Registry) Unsubscribe(hash string, live <-chan types.ChunkMsg) {
+func (r *Registry) Unsubscribe(hash string, live <-chan *types.ChunkMsg) {
 	r.mu.Lock()
 	e, ok := r.entries[hash]
 	r.mu.Unlock()
@@ -287,7 +287,7 @@ func (r *Registry) Unsubscribe(hash string, live <-chan types.ChunkMsg) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for i, sub := range e.subs {
-		if (<-chan types.ChunkMsg)(sub.ch) == live {
+		if (<-chan *types.ChunkMsg)(sub.ch) == live {
 			e.subs = append(e.subs[:i:i], e.subs[i+1:]...)
 			close(sub.ch)
 			if len(e.subs) == 0 {
@@ -481,14 +481,14 @@ func canonicalJSON(raw json.RawMessage) json.RawMessage {
 // ctx must be the subscriber request's context: when it is cancelled (the
 // follower disconnected or returned early) the forwarding goroutine exits
 // instead of blocking forever on a send to a channel nobody is reading.
-func MakeSubscriberChan(ctx context.Context, buffer []types.ChunkMsg, live <-chan types.ChunkMsg) <-chan types.ChunkMsg {
+func MakeSubscriberChan(ctx context.Context, buffer []types.ChunkMsg, live <-chan *types.ChunkMsg) <-chan *types.ChunkMsg {
 	size := len(buffer) + 256
 	if live == nil {
 		size = len(buffer)
 	}
-	ch := make(chan types.ChunkMsg, size)
-	for _, c := range buffer {
-		ch <- c
+	ch := make(chan *types.ChunkMsg, size)
+	for i := range buffer {
+		ch <- &buffer[i]
 	}
 	if live != nil {
 		go func() {
