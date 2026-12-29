@@ -355,12 +355,23 @@ func perfGroupColumn(groupBy string) (string, error) {
 // perfStatsTargets reads them. Every aggregate is wrapped in COALESCE because an
 // ungrouped SUM/MAX over zero rows yields one row of NULLs, which would fail to
 // scan into the numeric fields.
+//
+// Hours recorded up to v0.3.3 can hold the speeds dropFalseSpeeds describes, so
+// those are left out here too.
 const perfSumColumns = `COALESCE(SUM(samples),0), COALESCE(SUM(queue_ms_sum),0), COALESCE(MAX(queue_ms_max),0),
 	COALESCE(SUM(total_ms_sum),0), COALESCE(MAX(total_ms_max),0),
 	COALESCE(SUM(ttft_samples),0), COALESCE(SUM(ttft_ms_sum),0), COALESCE(MAX(ttft_ms_max),0),
-	COALESCE(SUM(prefill_samples),0), COALESCE(SUM(prefill_ms_sum),0), COALESCE(SUM(prefill_tokens),0),
-	COALESCE(SUM(decode_samples),0), COALESCE(SUM(decode_ms_sum),0), COALESCE(SUM(decode_tokens),0),
+	COALESCE(SUM(CASE WHEN ` + allAtOnce + ` THEN 0 ELSE prefill_samples END),0),
+	COALESCE(SUM(CASE WHEN ` + allAtOnce + ` THEN 0 ELSE prefill_ms_sum END),0),
+	COALESCE(SUM(CASE WHEN ` + allAtOnce + ` THEN 0 WHEN cached_tokens > 0 THEN MAX(0, MIN(prefill_tokens, prompt_tokens - cached_tokens)) ELSE prefill_tokens END),0),
+	COALESCE(SUM(CASE WHEN ` + allAtOnce + ` THEN 0 ELSE decode_samples END),0),
+	COALESCE(SUM(CASE WHEN ` + allAtOnce + ` THEN 0 ELSE decode_ms_sum END),0),
+	COALESCE(SUM(CASE WHEN ` + allAtOnce + ` THEN 0 ELSE decode_tokens END),0),
 	COALESCE(SUM(backend_samples),0), COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(cached_tokens),0)`
+
+// allAtOnce is true of an hour whose answers came too quickly for the router to
+// have timed them: types.MinObservedMS each, on average.
+const allAtOnce = `(backend_samples = 0 AND decode_samples > 0 AND decode_ms_sum < 100 * decode_samples)`
 
 // perfStatsTargets returns scan destinations for perfSumColumns.
 func perfStatsTargets(p *PerfStats) []any {

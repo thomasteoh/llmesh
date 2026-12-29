@@ -42,6 +42,7 @@ func finishedJob(stream bool, sawFirstToken bool) (InFlightRecord, time.Time) {
 	if sawFirstToken {
 		first := dispatched.Add(400 * time.Millisecond)
 		rec.live.firstChunkAt.Store(&first)
+		rec.live.outputBytes.Store(400)
 	}
 	return rec, doneAt
 }
@@ -418,5 +419,82 @@ func TestRecordPerf_TTFTExcludesQueueWaitSoTheyCompose(t *testing.T) {
 	closeTo(t, "queue + ttft = enqueue to first token", s.QueueMS+s.TTFTMS, 500)
 	if s.TTFTMS >= s.TotalMS {
 		t.Fatalf("ttft (%v) should be a fraction of end-to-end (%v)", s.TTFTMS, s.TotalMS)
+	}
+}
+
+// What the router can tell from outside depends on the server really streaming.
+func TestMeasure_EstimatesOnlyWhatWasStreamed(t *testing.T) {
+	for name, c := range map[string]struct {
+		firstMS, doneMS     int // after dispatch
+		first, total        int64
+		tokens              int
+		wantDecode, wantPre int
+	}{
+		"token by token":          {1000, 3000, 4, 400, 100, 99, 50},
+		"many at a time":          {1000, 3000, 100, 400, 100, 75, 50},
+		"all at once":             {36796, 36796, 2000, 2000, 511, 0, 0},
+		"at once, in pieces":      {36790, 36794, 4, 2000, 511, 0, 0},
+		"one piece, then a pause": {5000, 6000, 2000, 2000, 511, 0, 0},
+		"reasoning withheld":      {16800, 17300, 4, 60, 119, 0, 0},
+		"too short to time":       {1000, 1040, 4, 12, 3, 0, 50},
+		"one token":               {1000, 1000, 2, 2, 1, 0, 50},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			first := start.Add(time.Duration(c.firstMS) * time.Millisecond)
+			rec := InFlightRecord{Req: types.InferenceRequest{Stream: true, EnqueuedAt: start}, DispatchedAt: start, live: &jobLiveStats{}}
+			rec.live.firstChunkAt.Store(&first)
+			rec.live.firstBytes.Store(c.first)
+			rec.live.outputBytes.Store(c.total)
+			s := measure(rec, &types.UsageInfo{PromptTokens: 80, CacheReadTokens: 30, CompletionTokens: c.tokens}, start.Add(time.Duration(c.doneMS)*time.Millisecond))
+			if s.DecodeTokens != c.wantDecode || s.PrefillTokens != c.wantPre {
+				t.Errorf("generated %d over %vms, evaluated %d over %vms; want %d and %d", s.DecodeTokens, s.DecodeMS, s.PrefillTokens, s.PrefillMS, c.wantDecode, c.wantPre)
+			}
+			if (s.DecodeMS > 0) != (c.wantDecode > 0) || (s.PrefillMS > 0) != (c.wantPre > 0) {
+				t.Errorf("a time without tokens, or tokens without a time: %+v", s)
+			}
+			// When the caller saw something is a fact however it was sent.
+			closeTo(t, "ttft", s.TTFTMS, float64(c.firstMS))
+		})
+	}
+}
+
+// Some servers count cached tokens as evaluated.
+func TestMeasure_BackendCountingCachedTokens(t *testing.T) {
+	rec, doneAt := finishedJob(true, true)
+	for _, c := range []struct{ promptN, cached, want int }{{17816, 17792, 24}, {24, 17792, 24}, {17816, 0, 17816}, {17816, 17816, 0}} {
+		s := measure(rec, &types.UsageInfo{PromptTokens: 17816, CacheReadTokens: c.cached, CompletionTokens: 100,
+			Timings: &types.Timings{PromptN: c.promptN, PromptMS: 135, PredictedN: 100, PredictedMS: 1800}}, doneAt)
+		if s.PrefillTokens != c.want || (s.PrefillMS > 0) != (c.want > 0) || s.DecodeTokens != 100 {
+			t.Errorf("prompt_n %d with %d cached: evaluated %d over %vms, want %d", c.promptN, c.cached, s.PrefillTokens, s.PrefillMS, c.want)
+		}
+	}
+}
+
+// A model is generating once it thinks or calls a tool, before any text.
+func TestFirstTokenIsAnyOutput(t *testing.T) {
+	for name, chunk := range map[string]types.ChunkMsg{
+		"text":      {Delta: "a"},
+		"reasoning": {ReasoningDelta: "hm"},
+		"tool call": {ToolCallsDelta: json.RawMessage(`[{"index":0}]`)},
+	} {
+		h, client, _ := chunkHub(t)
+		h.TrackJob(client.ID, types.InferenceRequest{ID: "r1", Model: "m", Stream: true, EnqueuedAt: time.Now()})
+		h.dispatch(client, mustJSON(t, types.ChunkMsg{Type: "chunk", RequestID: "r1"})) // a keep-alive
+		if rec, _ := h.LookupInFlightJob("r1"); rec.FirstTokenAt() != nil {
+			t.Errorf("%s: a keep-alive counted as output", name)
+		}
+		chunk.Type, chunk.RequestID = "chunk", "r1"
+		h.dispatch(client, mustJSON(t, chunk))
+		rec, _ := h.LookupInFlightJob("r1")
+		first := rec.FirstTokenAt()
+		if first == nil || rec.DeltaCount() != 1 {
+			t.Errorf("%s: not counted as output", name)
+			continue
+		}
+		h.dispatch(client, mustJSON(t, types.ChunkMsg{Type: "chunk", RequestID: "r1", Delta: "later"}))
+		if rec.FirstTokenAt() != first {
+			t.Errorf("%s: later text replaced the first output", name)
+		}
 	}
 }
