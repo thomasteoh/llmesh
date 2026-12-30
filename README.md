@@ -96,7 +96,7 @@ curl http://localhost:53002/v1/chat/completions \
   -d '{"model":"gemma-3-1b","messages":[{"role":"user","content":"Say hello."}]}'
 ```
 
-The config file that the portal offers for download uses `wss://`, for a router behind TLS. With the plain HTTP router above, use the address shown in step 5.
+The portal also offers this config file for download when it shows the token, with the address and token filled in.
 
 To run it for other people, read [Security](#security) and the [router deployment guide](https://thomasteoh.github.io/llmesh/deploy/router/).
 
