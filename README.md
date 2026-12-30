@@ -96,7 +96,7 @@ curl http://localhost:53002/v1/chat/completions \
   -d '{"model":"gemma-3-1b","messages":[{"role":"user","content":"Say hello."}]}'
 ```
 
-The portal also offers this config file for download when it shows the token, with the address and token filled in.
+The portal also offers a ready-made `client.yaml` for download when it shows a new client token, with the address and token filled in.
 
 To run it for other people, read [Security](#security) and the [router deployment guide](https://thomasteoh.github.io/llmesh/deploy/router/).
 
