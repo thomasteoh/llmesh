@@ -711,7 +711,7 @@
       <div class="panel">
         <h2 class="section-title">Request optimization</h2>
         <p class="hint mb-3">How the router places and shapes requests. Clear a number to go back to its default. The two prompt cache options are on by default, because they only affect where and when a request runs. The rest are off.</p>
-        <form method="POST" action="/portal/settings/optimization#tab-optimization">
+        <form method="POST" action="/portal/settings/optimization#tab-optimization" data-done="Optimization settings saved." data-warn-unsaved>
           <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
 
           <div class="form-group mb-3">
@@ -933,11 +933,11 @@
   <div id="tab-logs" class="tab-panel">
     <div class="logs-toolbar">
       <div class="seg" id="log-cat-tabs" role="group" aria-label="Log source">
-        <button type="button" class="seg-btn active" data-log-cat="router">router</button>
-        <button type="button" class="seg-btn" data-log-cat="hub">hub</button>
-        <button type="button" class="seg-btn" data-log-cat="scheduler">scheduler</button>
-        <button type="button" class="seg-btn" data-log-cat="api">api</button>
-        <button type="button" class="seg-btn" data-log-cat="admin">admin</button>
+        <button type="button" class="seg-btn active" aria-pressed="true" data-log-cat="router">router</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="hub">hub</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="scheduler">scheduler</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="api">api</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="admin">admin</button>
       </div>
       <span class="muted log-updated" id="logs-last-updated"></span>
     </div>

@@ -92,7 +92,7 @@ func ownerBudgetView(owner, name, action string, canEdit bool) BudgetView {
 }
 
 // budgetFromForm reads the four limits, or says which one is wrong.
-func budgetFromForm(r *http.Request) (b Budget, errMsg string) {
+func budgetFromForm(w http.ResponseWriter, r *http.Request) (b Budget, errMsg string) {
 	for _, f := range []struct {
 		name  string
 		into  **int64
@@ -103,6 +103,7 @@ func budgetFromForm(r *http.Request) (b Budget, errMsg string) {
 	} {
 		n, err := f.parse(r.PostFormValue(f.name))
 		if err != nil {
+			atField(w, f.name)
 			return Budget{}, "Budget not changed: " + err.Error() + "."
 		}
 		*f.into = n
@@ -120,7 +121,7 @@ func (a *Admin) handleKeyBudget(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	b, msg := budgetFromForm(r)
+	b, msg := budgetFromForm(w, r)
 	if msg == "" {
 		if err := a.state.SetKeyBudget(k.KeyHash, b); err != nil {
 			msg = "Could not save the budget: " + err.Error()
@@ -141,7 +142,7 @@ func (a *Admin) handleOwnerBudget(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	owner := r.PostFormValue("owner")
 	isTeam := strings.HasPrefix(owner, "team:")
-	b, msg := budgetFromForm(r)
+	b, msg := budgetFromForm(w, r)
 	if msg == "" && !isTeam {
 		msg = a.userChangeRefused(r, owner)
 	}

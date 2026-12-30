@@ -525,7 +525,7 @@ func (s *State) CreateTeam(id, name, description, creator string) (Team, error) 
 	id = strings.ToLower(strings.TrimSpace(id))
 	name = strings.TrimSpace(name)
 	if !teamIDPattern.MatchString(id) {
-		return Team{}, fmt.Errorf("team ids are 1–48 lowercase letters, digits, '-' or '_', starting with a letter or digit")
+		return Team{}, inField("id", errors.New("team ids are 1–48 lowercase letters, digits, '-' or '_', starting with a letter or digit"))
 	}
 	if name == "" {
 		name = id
@@ -539,7 +539,7 @@ func (s *State) CreateTeam(id, name, description, creator string) (Team, error) 
 	if _, err := tx.Exec(`INSERT INTO teams (id, name, description, created_at) VALUES (?, ?, ?, ?)`,
 		id, name, strings.TrimSpace(description), now); err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return Team{}, fmt.Errorf("a team with that id or name already exists")
+			return Team{}, inField("id", errors.New("a team with that id or name already exists"))
 		}
 		return Team{}, err
 	}
@@ -663,7 +663,7 @@ func (s *State) AddTeamMember(teamID, username string, maintainer bool) error {
 		return fmt.Errorf("team not found: %s", teamID)
 	}
 	if _, ok := s.LookupUser(username); !ok {
-		return fmt.Errorf("user not found: %s", username)
+		return inField("username", fmt.Errorf("user not found: %s", username))
 	}
 	role := authz.RoleTeamMember
 	if maintainer {
@@ -791,11 +791,11 @@ func (s *State) CustomRoles() ([]authz.Role, error) {
 func (s *State) SaveRole(r authz.Role) error {
 	for _, b := range authz.BuiltinRoles() {
 		if b.ID == r.ID {
-			return fmt.Errorf("%q is a built-in role and cannot be changed; clone it instead", r.ID)
+			return inField("id", fmt.Errorf("%q is a built-in role and cannot be changed; clone it instead", r.ID))
 		}
 	}
 	if !teamIDPattern.MatchString(r.ID) {
-		return fmt.Errorf("role ids are 1–48 lowercase letters, digits, '-' or '_'")
+		return inField("id", errors.New("role ids are 1–48 lowercase letters, digits, '-' or '_'"))
 	}
 	sort.Strings(r.Permissions)
 	if _, err := authz.Compile(append(authz.BuiltinRoles(), r), nil); err != nil {

@@ -213,6 +213,7 @@ func (a *Admin) handleModelRuleSave(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	models := splitList(r.FormValue("models"))
 	if len(models) == 0 {
+		atField(w, "models")
 		a.renderSettings(w, r, u, "", "Name at least one model or pattern.")
 		return
 	}

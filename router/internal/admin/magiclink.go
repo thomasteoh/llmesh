@@ -134,6 +134,7 @@ func (a *Admin) handleEmailUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ValidEmail(email) {
+		atField(w, "email")
 		a.renderSettings(w, r, u, "", fmt.Sprintf("%q is not a valid email address.", r.FormValue("email")))
 		return
 	}
@@ -145,6 +146,7 @@ func (a *Admin) handleEmailUpdate(w http.ResponseWriter, r *http.Request) {
 	// else's verified identity. The unique index would refuse it too, but only
 	// at the point of writing, and only in the words SQLite uses.
 	if other, taken := a.state.LookupUserByVerifiedEmail(email); taken && other.Username != u.Username {
+		atField(w, "email")
 		a.renderSettings(w, r, u, "", "That email address is already in use by another user.")
 		return
 	}

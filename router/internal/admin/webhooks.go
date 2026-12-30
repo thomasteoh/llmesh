@@ -170,21 +170,21 @@ func newWebhookSecret() string {
 func (h *Webhook) validate() error {
 	h.Name, h.URL = strings.TrimSpace(h.Name), strings.TrimSpace(h.URL)
 	if h.Name == "" || len(h.Name) > 48 {
-		return errors.New("give it a name of up to 48 characters")
+		return inField("name", errors.New("give it a name of up to 48 characters"))
 	}
 	u, err := url.Parse(h.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return errors.New("the address must start with http:// or https:// and name a host")
+		return inField("url", errors.New("the address must start with http:// or https:// and name a host"))
 	}
 	if !slices.Contains([]string{FormatJSON, FormatSlack, FormatDiscord}, h.Format) {
-		return errors.New("choose a format")
+		return inField("format", errors.New("choose a format"))
 	}
 	if len(h.Events) == 0 {
-		return errors.New("choose at least one event")
+		return inField("event", errors.New("choose at least one event"))
 	}
 	for _, e := range h.Events {
 		if !slices.ContainsFunc(webhookEvents, func(k WebhookEvent) bool { return k.Name == e }) {
-			return fmt.Errorf("there is no event %q", e)
+			return inField("event", fmt.Errorf("there is no event %q", e))
 		}
 	}
 	return nil
@@ -221,7 +221,7 @@ func (s *State) SaveWebhook(h Webhook) (int64, error) {
 
 func webhookNameErr(name string, err error) error {
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
-		return fmt.Errorf("there is already a webhook named %q", name)
+		return inField("name", fmt.Errorf("there is already a webhook named %q", name))
 	}
 	return err
 }

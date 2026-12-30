@@ -66,7 +66,7 @@ function column(main, texts) {
   };
   texts.forEach(add);
   col.querySelectorAll = () => col.flashes.slice();
-  col.insertBefore = (node) => add(node.innerHTML);
+  col.insertBefore = (node) => add(node.innerHTML || node.textContent);
   main.parentNode = col;
   return col;
 }
@@ -117,6 +117,7 @@ function makeContext(opts) {
     setInterval: () => 0,
     clearInterval: () => {},
     setTimeout: () => 0,
+    clearTimeout: () => {},
     Date,
     Math,
     JSON,
@@ -138,7 +139,12 @@ function makeContext(opts) {
     },
     history: { replaceState() {}, pushState() {} },
     FormData: class {
-      constructor() {}
+      constructor() {
+        this.added = [];
+      }
+      append(name, value) {
+        this.added.push(`${name}=${value}`);
+      }
     },
     HTMLFormElement: class {},
     DOMParser: class {
@@ -147,7 +153,7 @@ function makeContext(opts) {
       }
     },
     fetch: (url, init) => {
-      log.fetches.push({ url, method: (init && init.method) || 'GET' });
+      log.fetches.push({ url, method: (init && init.method) || 'GET', added: init && init.body && init.body.added });
       return opts.respond(url, init);
     },
   };
@@ -181,6 +187,10 @@ function response({ status = 200, headers = {}, body = '' }) {
 
 const form = {
   getAttribute: (name) => (name === 'action' ? '/portal/api-keys' : null),
+  setAttribute() {},
+  removeAttribute() {},
+  hasAttribute: () => false,
+  querySelector: () => null,
   closest: () => null,
   submit() {},
 };
@@ -285,26 +295,54 @@ await check('an expired session sends the page to the login it was given', async
 });
 
 await check('a refused action is not swallowed', async () => {
-  // No destination to follow — a CSRF rejection or a rate limit. Re-posting as
-  // a plain form is how the server's own error page gets shown, which is what
-  // the code has always claimed to do.
-  const { context } = makeContext({
-    respond: () => response({ status: 403, headers: { 'Content-Type': 'text/plain' }, body: 'forbidden' }),
+  // No destination to follow — a CSRF rejection or a rate limit. The reason is
+  // shown in place, where what was typed in the page's forms is still there.
+  const { context, currentMain } = makeContext({
+    respond: () => response({ status: 429, headers: { 'Content-Type': 'text/plain' }, body: 'rate limit exceeded\n' }),
   });
+  const col = column(currentMain, []);
   let submitted = 0;
   context.submitAction({ ...form, submit: () => submitted++ });
   await settle();
 
-  assert(submitted === 1, `a refused action did nothing at all (form resubmits: ${submitted})`);
+  assert(submitted === 0, `posted a refused action again (${submitted} times)`);
+  const shown = col.flashes.map((f) => f.innerHTML);
+  assert(shown.length === 1 && shown[0] === 'Rate limit exceeded', `the reason was not shown: ${JSON.stringify(shown)}`);
 });
 
-await check('a network failure falls back to a real form post', async () => {
-  const { context } = makeContext({ respond: () => Promise.reject(new Error('offline')) });
+await check('an action that got no answer is explained, not posted again', async () => {
+  // The router may have carried it out. Posting again would make a second key,
+  // or answer "already exists" while the first key was shown to no one.
+  const { context, log, currentMain } = makeContext({ respond: () => Promise.reject(new Error('offline')) });
+  const col = column(currentMain, []);
   let submitted = 0;
   context.submitAction({ ...form, submit: () => submitted++ });
   await settle();
 
-  assert(submitted === 1, `expected the form to be resubmitted once, got ${submitted}`);
+  assert(submitted === 0, `posted again without an answer (${submitted} times)`);
+  assert(col.flashes.length === 1 && /No answer/.test(col.flashes[0].innerHTML), 'nothing said that no answer came');
+
+  context.submitAction(form);
+  await settle();
+  assert(log.fetches.length === 2, `the person could not try again (${log.fetches.length} requests)`);
+});
+
+await check('a second submission is ignored while the first is unanswered', async () => {
+  let answer;
+  const { context, log, currentMain } = makeContext({ respond: () => new Promise((r) => (answer = r)) });
+  context.submitAction(form);
+  context.submitAction(form);
+  assert(log.fetches.length === 1, `expected 1 request, got ${log.fetches.length}`);
+  answer(await response({ status: 200, headers: { 'Content-Type': 'text/html' }, body: PAGE }));
+  await settle();
+  assert(currentMain.innerHTML.includes('sk-alice-SECRET'), 'the secret was lost');
+});
+
+await check('the button that was used is part of the form', async () => {
+  const { context, log } = makeContext({ respond: () => response({ status: 204 }) });
+  context.submitAction(form, { name: 'replay', value: '1' });
+  await settle();
+  assert(log.fetches[0].added.join() === 'replay=1', `sent with the form: ${JSON.stringify(log.fetches[0].added)}`);
 });
 
 await check('a page that will not swap reloads rather than re-posting', async () => {
@@ -379,6 +417,8 @@ for (const [cancelled, want] of [[true, 0], [false, 1]]) {
     const { context, log, listeners } = makeContext({ respond: () => response({ status: 204 }) });
     const target = Object.assign(new context.HTMLFormElement(), {
       getAttribute: (name) => ({ method: 'POST', action: '/portal/clients/revoke' })[name] ?? null,
+      setAttribute() {},
+      removeAttribute() {},
       closest: () => null,
       submit() {},
     });
@@ -398,7 +438,8 @@ await check('a rejected draft goes back to its own form, not a lookalike', async
   const { context } = makeContext({ respond: () => response({ status: 204 }) });
   const editor = (id, value) => ({
     elements: [{ name: 'policy', type: 'textarea', value }],
-    classList: { add() {} },
+    classList: { contains: () => false },
+    hasAttribute: () => false,
     getAttribute: (name) => (name === 'action' ? '/portal/settings/policies' : null),
     closest: (sel) => (sel === '[id]' ? { getAttribute: () => id } : null),
   });
