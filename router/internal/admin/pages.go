@@ -536,6 +536,11 @@ type SettingsPage struct {
 	Users   []UserRow
 	Opt     types.RequestOptimization
 	Context ContextReport
+	// OptDefaults are the numbers a cleared field goes back to.
+	OptDefaults types.OptimizationTuning
+	// OpenForm is the id of the form to show open, because the server has just
+	// refused what it sent.
+	OpenForm string
 	// PortalHost is the admin-set host override (empty when unset). The resolved
 	// value in effect is basePage.Host; this is the raw stored override so the
 	// form shows blank when the host is auto-detected rather than pinned.
@@ -1536,14 +1541,15 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 	actions := authz.Actions()
 	sort.Strings(actions)
 	page := SettingsPage{
-		basePage:   bp,
-		Users:      rows,
-		Opt:        a.state.RequestOpts(),
-		Context:    a.contextReport(),
-		PortalHost: a.state.PortalHost(),
-		Pricing:    modelPricingRows(pricing, activeModels, usageModels),
-		Currency:   a.state.CostCurrency(),
-		Auth:       a.authSettings(r, u),
+		basePage:    bp,
+		Users:       rows,
+		Opt:         a.state.RequestOpts(),
+		OptDefaults: types.DefaultOptimizationTuning(),
+		Context:     a.contextReport(),
+		PortalHost:  a.state.PortalHost(),
+		Pricing:     modelPricingRows(pricing, activeModels, usageModels),
+		Currency:    a.state.CostCurrency(),
+		Auth:        a.authSettings(r, u),
 
 		Roles:            a.roleOptions(),
 		PermissionGroups: permissionGroups(),
@@ -1561,10 +1567,26 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 			page.Error = "The webhooks could not be read."
 		}
 	}
+	if errMsg != "" {
+		page.OpenForm = createForms[r.URL.Path]
+		if r.PostFormValue("id") != "" && page.OpenForm == "webhook-new" {
+			page.OpenForm = "" // it was a change to a webhook that exists
+		}
+	}
 	if adjust != nil {
 		adjust(&page)
 	}
 	a.render(w, "settings", page)
+}
+
+// createForms are the settings forms kept closed until their button is pressed,
+// by where they post. The policy form is not one: it posts where each policy's
+// own editor does, so the path does not say which was refused.
+var createForms = map[string]string{
+	"/portal/settings/users":        "user-new",
+	"/portal/settings/roles":        "role-editor",
+	"/portal/settings/model-access": "rule-new",
+	"/portal/settings/webhooks":     "webhook-new",
 }
 
 // oauthConsoleHints point an admin at the page where each provider's OAuth app
@@ -1968,7 +1990,7 @@ func (a *Admin) handleUserDisable(w http.ResponseWriter, r *http.Request) {
 		a.hub.CloseByToken(t.TokenHash)
 	}
 	a.audit(r, "user.disable", target)
-	redirectOrRefresh(w, r, "/portal/settings")
+	redirectOrRefresh(w, r, "/portal/settings#tab-users")
 }
 
 func (a *Admin) handleUserEnable(w http.ResponseWriter, r *http.Request) {
@@ -1987,7 +2009,7 @@ func (a *Admin) handleUserEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "user.enable", target)
-	redirectOrRefresh(w, r, "/portal/settings")
+	redirectOrRefresh(w, r, "/portal/settings#tab-users")
 }
 
 func (a *Admin) handleUserResetPassword(w http.ResponseWriter, r *http.Request) {

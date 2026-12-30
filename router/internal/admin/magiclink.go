@@ -11,7 +11,7 @@ import (
 // Email sign-in, in two halves.
 //
 // The first half is a user proving they own an address: they put it on their
-// own account under Settings and follow a link sent to it. Until they do, the
+// own Account page and follow a link sent to it. Until they do, the
 // address is a claim and nothing more — it cannot be signed in with, and it
 // does not stop anyone else from claiming and verifying the same one.
 //
