@@ -128,16 +128,29 @@ func TestCrashWithBusySlots(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	close(crash)
-	for i := 0; i < 8; i++ {
-		rw.next(t, "error", 2*time.Second)
+	// The worker registers again as soon as the model is withdrawn, which can
+	// be before the last of the errors.
+	var reg map[string]any
+	end := time.After(10 * time.Second)
+	for errs := 0; errs < 8 || reg == nil; {
+		select {
+		case m := <-rw.got:
+			switch m["type"] {
+			case "error":
+				errs++
+			case "register":
+				reg = m
+			}
+		case <-end:
+			t.Fatalf("%d errors, registered %v", errs, reg)
+		}
 	}
-	time.Sleep(50 * time.Millisecond)
 	rw.conn.inner.Recheck()
 	br := rw.conn.breaker()
 	if d := time.Until(br.OpenUntil("m")); d <= 0 || d > health.FirstCooldown {
 		t.Errorf("one crash, 8 jobs in flight: model withdrawn for %v", d.Round(time.Second))
 	}
-	if reg := rw.next(t, "register", 2*time.Second); reg == nil || len(reg["models"].([]any)) != 0 {
+	if len(reg["models"].([]any)) != 0 {
 		t.Errorf("registered %v", reg)
 	}
 	if n := rw.conn.SlotPool().Capacity(); n != 8 {
