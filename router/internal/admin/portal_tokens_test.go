@@ -501,12 +501,18 @@ func TestPortalToken_Choices(t *testing.T) {
 	}
 }
 
-func TestPortalToken_ReadmeListsEveryEndpoint(t *testing.T) {
-	readme, err := os.ReadFile("../../../README.md")
+// The documentation site's portal API page lists the endpoints a token may
+// call. It is written by hand, so it is checked against the routes.
+func TestPortalToken_DocsListEveryEndpoint(t *testing.T) {
+	const docs = "../../../docs/site"
+	if _, err := os.Stat(docs); os.IsNotExist(err) {
+		t.Skip("the documentation site is not in this checkout")
+	}
+	page, err := os.ReadFile(docs + "/reference/portal-api.md")
 	must(t, err)
 	for _, r := range tokenRoutes {
-		if row := fmt.Sprintf("| `%s %s` | `%s` |", r.Method, r.Path, strings.Join(r.Actions, "` or `")); !strings.Contains(string(readme), row) {
-			t.Errorf("README lacks %s", row)
+		if row := fmt.Sprintf("| `%s %s` | `%s` |", r.Method, r.Path, strings.Join(r.Actions, "` or `")); !strings.Contains(string(page), row) {
+			t.Errorf("docs/site/reference/portal-api.md lacks %s", row)
 		}
 	}
 }
