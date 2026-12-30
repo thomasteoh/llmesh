@@ -109,7 +109,7 @@
   <form method="POST" action="/portal/clients/sharing" class="form-row" data-done="Sharing limits saved.">
     <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
     <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
-    <input type="hidden" name="mode" value="{{$row.SharingMode}}">
+    <input type="hidden" name="mode" value="{{$row.SharingMode}}" data-state>
     <div class="form-group flex-2"><label for="with-{{.TokenHash}}">Share only with</label><input id="with-{{.TokenHash}}" name="with" value="{{.SharingWith}}" autocomplete="off" placeholder="anyone permitted">
       <p class="field-desc">Usernames, <code>team:&lt;id&gt;</code> or <code>role:&lt;id&gt;</code>, separated by commas.</p></div>
     <div class="form-group"><label for="cap-{{.TokenHash}}">Jobs at once, per person</label><input id="cap-{{.TokenHash}}" type="number" min="0" name="per_requester_max" value="{{.PerRequesterMax}}"><p class="field-desc">0 means no cap.</p></div>

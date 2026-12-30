@@ -125,6 +125,7 @@ func (a *Admin) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(strings.NewReader(r.FormValue("policy")))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
+		atField(w, "policy")
 		a.renderSettings(w, r, u, "", "Policy is not valid JSON: "+err.Error())
 		return
 	}
@@ -133,10 +134,12 @@ func (a *Admin) handlePolicySave(w http.ResponseWriter, r *http.Request) {
 		msg = a.storedPolicyRefused(r, p.ID)
 	}
 	if msg != "" {
+		atField(w, "policy")
 		a.renderSettings(w, r, u, "", msg)
 		return
 	}
 	if err := a.state.SavePolicy(p, u.Username); err != nil {
+		atField(w, "policy")
 		a.renderSettings(w, r, u, "", "Policy not saved: "+err.Error())
 		return
 	}
@@ -167,6 +170,7 @@ type SimResult struct {
 	// Replay compares the draft with the live set over recent traffic.
 	Replay *ReplayResult
 	Error  string
+	field  string // the field Error is about
 }
 
 // ReplayResult summarises a draft's effect on recent requests.
@@ -214,6 +218,9 @@ func (a *Admin) handleSimulate(w http.ResponseWriter, r *http.Request) {
 		Endpoint: strings.TrimSpace(r.FormValue("endpoint")), Draft: strings.TrimSpace(r.FormValue("draft")),
 	}
 	res := a.simulate(f, r.FormValue("replay") != "")
+	if res.field != "" {
+		atField(w, res.field)
+	}
 	a.renderSettingsWith(w, r, u, "", "", func(p *SettingsPage) { p.Sim, p.SimForm = res, f })
 }
 
@@ -226,19 +233,19 @@ func (a *Admin) simulate(f SimForm, replay bool) *SimResult {
 		dec := json.NewDecoder(strings.NewReader(f.Draft))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&p); err != nil {
-			out.Error = "Draft is not valid JSON: " + err.Error()
+			out.Error, out.field = "Draft is not valid JSON: "+err.Error(), "draft"
 			return out
 		}
 		e, err := a.state.compileWith(p)
 		if err != nil {
-			out.Error = "Draft does not compile: " + err.Error()
+			out.Error, out.field = "Draft does not compile: "+err.Error(), "draft"
 			return out
 		}
 		draft = e
 	}
 	if replay {
 		if draft == nil {
-			out.Error = "Replay compares a draft with the live policies; enter a draft."
+			out.Error, out.field = "Replay compares a draft with the live policies; enter a draft.", "draft"
 			return out
 		}
 		out.Replay = a.replay(live, draft, 24*time.Hour)
@@ -246,7 +253,7 @@ func (a *Admin) simulate(f SimForm, replay bool) *SimResult {
 	}
 	subj, err := a.simSubject(f.SubjectKind, f.Subject)
 	if err != nil {
-		out.Error = err.Error()
+		out.Error, out.field = err.Error(), "subject"
 		return out
 	}
 	if !authz.KnownAction(f.Action) {

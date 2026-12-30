@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"net/mail"
 	"strconv"
@@ -212,19 +213,19 @@ func (s *State) SetSMTP(c SMTPConfig) error {
 		}
 	}
 	if c.Port < 1 || c.Port > 65535 {
-		return fmt.Errorf("invalid SMTP port %d", c.Port)
+		return inField("port", fmt.Errorf("invalid SMTP port %d", c.Port))
 	}
 	if c.From != "" {
 		if _, err := mail.ParseAddress(c.From); err != nil {
-			return fmt.Errorf("invalid From address %q", c.From)
+			return inField("from", fmt.Errorf("invalid From address %q", c.From))
 		}
 	}
 	if c.Enabled {
 		if c.Host == "" {
-			return fmt.Errorf("an SMTP host is required to enable email sign-in")
+			return inField("host", errors.New("an SMTP host is required to enable email sign-in"))
 		}
 		if c.From == "" {
-			return fmt.Errorf("a From address is required to enable email sign-in")
+			return inField("from", errors.New("a From address is required to enable email sign-in"))
 		}
 	}
 	kv := map[string]string{

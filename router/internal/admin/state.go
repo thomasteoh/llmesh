@@ -1230,7 +1230,7 @@ func (s *State) AddAPIKey(k APIKey) error {
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return fmt.Errorf("label %q already exists for this user", k.Label)
+			return inField("label", fmt.Errorf("label %q already exists for this user", k.Label))
 		}
 		return err
 	}
@@ -1457,7 +1457,7 @@ func (s *State) AddClientToken(t ClientToken) error {
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") {
-			return fmt.Errorf("name %q already exists for this user", t.Name)
+			return inField("name", fmt.Errorf("name %q already exists for this user", t.Name))
 		}
 		return err
 	}
@@ -1853,7 +1853,7 @@ func (s *State) SetRequestOptNumbers(values map[string]string) error {
 		}
 		n, err := strconv.Atoi(v)
 		if err != nil || n < t.Min || n > t.Max {
-			return fmt.Errorf("%s must be a whole number from %d to %d", t.Name, t.Min, t.Max)
+			return inField(key, fmt.Errorf("%s must be a whole number from %d to %d", t.Name, t.Min, t.Max))
 		}
 		if _, err := tx.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, strconv.Itoa(n)); err != nil {

@@ -3,7 +3,7 @@
   <h1 class="page-title">Alias <span class="text-mono">{{.Alias}}</span></h1>
   <p class="page-sub">Goes to {{range $i, $m := .Models}}{{if $i}}, {{end}}<span class="text-mono">{{$m}}</span>{{end}}. <a href="/portal/#aliases">Change the models</a></p>
 </div>
-<form method="POST" action="/portal/model-aliases/behaviour" data-done="Alias saved.">
+<form method="POST" action="/portal/model-aliases/behaviour" data-done="Alias saved." data-warn-unsaved>
   <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
   <input type="hidden" name="alias" value="{{.Alias}}">
 

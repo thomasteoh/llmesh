@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -89,7 +90,18 @@ func (a *Admin) handleWebhookSave(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := a.state.SaveWebhook(h)
 	if err != nil {
-		fail(err.Error())
+		msg := err.Error()
+		if hooks, _ := a.state.Webhooks(); h.ID == 0 && h.Format == FormatJSON {
+			for _, old := range hooks {
+				if old.Name == strings.TrimSpace(h.Name) {
+					if hint := unseenSecret(old.CreatedAt, "open it below and make a new signing secret"); hint != "" {
+						msg += "." + strings.TrimSuffix(hint, ".")
+					}
+				}
+			}
+		}
+		atFieldOf(w, err)
+		fail(msg)
 		return
 	}
 	a.audit(r, verb, h.Name+" "+h.Destination())

@@ -66,7 +66,8 @@ function showHash(hash) {
 }
 
 function goToHash(hash) {
-  try { history.pushState(null, '', '#' + hash); } catch(e) {}
+  // Choosing the panel already open adds no step for Back to undo.
+  if (window.location.hash !== '#' + hash) try { history.pushState(null, '', '#' + hash); } catch(e) {}
   showHash(hash);
 }
 
@@ -76,6 +77,13 @@ if (window.addEventListener) window.addEventListener('popstate', function() {
 
 function firstPanel() {
   var p = document.querySelector('.tab-panel, .docs-section');
+  return p ? p.id : '';
+}
+
+/* openPanel is the panel on show, which the URL need not name: it names nothing
+   on arrival, and #main after the skip link. */
+function openPanel() {
+  var p = document.querySelector('.tab-panel.active, .docs-section.active');
   return p ? p.id : '';
 }
 
@@ -273,6 +281,7 @@ function initClientGroups() {
   }
 
   function render() {
+    _clientPage = currentPage;
     var start      = currentPage * PER_PAGE;
     var pageGroups = new Set(filtered.slice(start, start + PER_PAGE));
     var totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
@@ -298,10 +307,14 @@ function initClientGroups() {
     container.scrollIntoView();
   };
 
+  // The page too: an action on page two should not end on page one.
+  var page = _clientPage;
   applyFilter();
+  currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / PER_PAGE) - 1));
+  render();
 }
 
-var _clientFilter = '';
+var _clientFilter = '', _clientPage = 0;
 
 /* ─── Dashboard polling ─────────────────────────────────────── */
 
@@ -314,7 +327,8 @@ function initDashboard() {
      case: a fleet that has not altered between polls costs no DOM work.
      Compared with the last markup received, not with innerHTML, which the
      browser normalises and so never equals it.
-     Skipped too while keyboard focus is inside, since a swap would drop it.
+     Skipped too while keyboard focus is inside or a field there has been
+     edited, since a swap would drop either.
 
      A region with an "<id>-card" wrapper has it hidden when there is nothing
      to show, and its "<id>-empty" note shown instead. */
@@ -326,7 +340,7 @@ function initDashboard() {
     // renders as whitespace, and is emptied or hidden rather than left stale.
     if (!el || typeof html !== 'string' || html === '') return;
     if (last[id] === html) return;
-    if (el.contains(document.activeElement)) return;
+    if (el.contains(document.activeElement) || hasEdits(el)) return;
     last[id] = html;
     el.innerHTML = html;
     var none = html.trim() === '';
@@ -428,7 +442,7 @@ function initJobStats() {
     // Drop rows for jobs that have finished. Without this the list only ever
     // grew, and a page left open showed work that ended long ago.
     document.querySelectorAll('[data-job-id]').forEach(function(row) {
-      if (!live[row.getAttribute('data-job-id')]) row.remove();
+      if (!live[row.getAttribute('data-job-id')]) removeRow(row);
     });
 
     (data.connections || []).forEach(function(c) {
@@ -482,8 +496,8 @@ function initConnections() {
           if (live[row.getAttribute('data-conn-row')]) return;
           var jobs = conns.querySelector(
             '[data-conn-jobs="' + cssEscape(row.getAttribute('data-conn-row')) + '"]');
-          if (jobs) jobs.remove();
-          row.remove();
+          if (jobs) removeRow(jobs);
+          removeRow(row);
         });
       }
 
@@ -499,6 +513,19 @@ function initConnections() {
       if (seen) seen.textContent = t.last_seen ? 'last seen ' + t.last_seen : '';
     });
   });
+}
+
+/* removeRow drops a row a poll no longer lists. If the keyboard was in it, focus
+   moves to the content rather than to the top of the page. */
+function removeRow(row) {
+  var held = row.contains(document.activeElement);
+  row.remove();
+  if (held) focusMain();
+}
+
+function focusMain() {
+  var main = document.querySelector('main');
+  if (main) main.focus({ preventScroll: true });
 }
 
 /* cssEscape quotes a value for use inside an attribute selector. Client names
@@ -1048,14 +1075,16 @@ document.addEventListener('click', function(e) {
   // Log category selector
   var logCatBtn = e.target.closest('[data-log-cat]');
   if (logCatBtn) {
-    document.querySelectorAll('#log-cat-tabs button').forEach(function(t) { t.classList.remove('active'); });
-    logCatBtn.classList.add('active');
+    document.querySelectorAll('#log-cat-tabs button').forEach(function(t) {
+      t.classList.toggle('active', t === logCatBtn);
+      t.setAttribute('aria-pressed', t === logCatBtn ? 'true' : 'false');
+    });
     if (_logsPoller) _logsPoller.tick();
     return;
   }
 
   var closeBtn = e.target.closest('.flash-close');
-  if (closeBtn) { closeBtn.closest('.flash').remove(); return; }
+  if (closeBtn) { closeBtn.closest('.flash').remove(); focusMain(); return; }
 
   // Close mobile nav when clicking outside
   var navLinks = document.getElementById('nav-links');
@@ -1092,12 +1121,95 @@ document.addEventListener('keydown', function(e) {
   document.getElementById('nav-toggle').focus();
 });
 
-/* A .save-on-change form keeps its button out of the way until one of its
-   fields differs from what the page was rendered with. */
-document.addEventListener('input', function(e) {
+/* ─── Edited forms ───────────────────────────────────────────────
+   A field is edited while it differs from what the page was rendered with, so
+   putting the old value back leaves the form clean again. Two things use it:
+
+   class="save-on-change" on a form hides its button until there is something to
+   save.
+
+   data-warn-unsaved on a form, for a long one, shows "Unsaved changes" beside
+   its save button, marks its panel in the side list, and has the browser ask
+   before the page is left. The attribute takes no value and needs no other
+   markup. The button is the form's first submit button. Moving between panels
+   of a page does not ask, because nothing is lost by it. */
+
+function sameText(v) { return String(v == null ? '' : v).replace(/\r\n?/g, '\n'); }
+
+function fieldEdited(f) {
+  if (!f.name || f.type === 'hidden' || f.type === 'file') return false;
+  if (f.type === 'checkbox' || f.type === 'radio') return f.checked !== f.defaultChecked;
+  if (f.tagName === 'SELECT') {
+    var options = Array.prototype.slice.call(f.options);
+    if (f.type === 'select-one' && !options.some(function(o) { return o.defaultSelected; })) {
+      // With none marked, the browser starts on the first that can be chosen.
+      return f.selectedIndex > options.findIndex(function(o) { return !o.disabled; });
+    }
+    return options.some(function(o) { return o.selected !== o.defaultSelected; });
+  }
+  if (f.tagName !== 'INPUT' && f.tagName !== 'TEXTAREA') return false;
+  if (f.type === 'submit' || f.type === 'button' || f.type === 'reset' || f.type === 'image') return false;
+  // A number field holding something else reads as empty.
+  if (f.validity && f.validity.badInput) return true;
+  return sameText(f.value) !== sameText(f.defaultValue);
+}
+
+function formEdited(form) { return Array.prototype.some.call(form.elements || [], fieldEdited); }
+
+function hasEdits(root) { return Array.prototype.some.call(root.querySelectorAll('form'), formEdited); }
+
+function syncEdited(form) {
+  var warn = form.hasAttribute('data-warn-unsaved');
+  if (!warn && !form.classList.contains('save-on-change')) return;
+  var edited = formEdited(form), was = form.classList.contains('dirty');
+  form.classList.toggle('dirty', edited);
+  if (!warn) return;
+  var note = form.querySelector('.unsaved-note');
+  if (!note) {
+    var btn = Array.prototype.filter.call(form.elements, function(f) { return f.type === 'submit'; })[0];
+    if (!btn) return;
+    note = document.createElement('span');
+    note.className = 'unsaved-note';
+    note.textContent = 'Unsaved changes';
+    btn.insertAdjacentElement('afterend', note);
+  }
+  note.hidden = !edited;
+  if (edited && !was) announce('Unsaved changes');
+  var panel = form.closest('.tab-panel');
+  var link = panel && document.querySelector('.tab-btn[data-tab-target="' + panel.id + '"]');
+  if (link) link.classList.toggle('has-unsaved', !!panel.querySelector('form[data-warn-unsaved].dirty'));
+}
+
+function syncAllEdited() { document.querySelectorAll('form').forEach(syncEdited); }
+
+function onEdit(e) {
   var form = e.target && e.target.form;
-  if (form && form.classList.contains('save-on-change')) form.classList.add('dirty');
-});
+  if (!form) return;
+  form._saved = false;
+  if (e.target.getAttribute('aria-invalid')) {
+    e.target.removeAttribute('aria-invalid');
+    e.target.removeAttribute('aria-describedby');
+    var had = e.target.getAttribute('data-described');
+    if (had) e.target.setAttribute('aria-describedby', had);
+  }
+  syncEdited(form);
+}
+document.addEventListener('input', onEdit);
+document.addEventListener('change', onEdit);
+
+if (window.addEventListener) {
+  window.addEventListener('beforeunload', function(e) {
+    // _saved: the server has taken this form, and the page is on its way to
+    // showing that.
+    var lost = Array.prototype.some.call(document.querySelectorAll('form[data-warn-unsaved]'),
+      function(f) { return !f._saved && formEdited(f); });
+    if (!lost) return;
+    e.preventDefault();
+    e.returnValue = '';
+  });
+  // Back and reload can bring typed values back after the page has been set up.
+  window.addEventListener('pageshow', syncAllEdited);
+}
 
 /* announce speaks a message to screen readers without moving focus. */
 function announce(text) {
@@ -1151,12 +1263,13 @@ function fallbackCopy(text) {
 
 /* formKey identifies a form across renders: where it is, its action, and its
    hidden fields, which name the thing it acts on. The CSRF token says nothing
-   about that. */
+   about that, nor does a field marked data-state, which carries a setting along
+   and changes with it. */
 function formKey(form) {
   var within = form.closest('[id]');
   var key = (within ? within.getAttribute('id') : '') + ' ' + (form.getAttribute('action') || '');
   Array.prototype.forEach.call(form.elements || [], function(f) {
-    if (f.type === 'hidden' && f.name !== '_csrf') key += '|' + f.name + '=' + f.value;
+    if (f.type === 'hidden' && f.name !== '_csrf' && !f.hasAttribute('data-state')) key += '|' + f.name + '=' + f.value;
   });
   return key;
 }
@@ -1169,7 +1282,7 @@ function findForm(root, key) {
 }
 
 /* pageState and restorePageState carry what the reader was doing over a swap:
-   which <details> were open, and which control had focus. */
+   which <details> were open, which control had focus and where its cursor was. */
 function pageState(main) {
   var active = document.activeElement;
   var state = { open: [], form: null, index: -1, hadFocus: !!active && main.contains(active) };
@@ -1177,6 +1290,10 @@ function pageState(main) {
   if (state.hadFocus && active.form) {
     state.form = formKey(active.form);
     state.index = Array.prototype.indexOf.call(active.form.elements, active);
+    // Null, or an error, for a field without a cursor.
+    try { state.from = active.selectionStart; state.to = active.selectionEnd; } catch (e) {}
+  } else if (state.hadFocus) {
+    state.id = active.id;
   }
   return state;
 }
@@ -1188,16 +1305,24 @@ function restorePageState(main, state) {
   });
   if (!state.hadFocus) return;
   var form = state.form && findForm(main, state.form);
-  var target = form && form.elements[state.index];
+  var target = form ? form.elements[state.index] : state.id && document.getElementById(state.id);
   // The control may be gone, a revoked key's button say. Focus the content
   // rather than let it fall back to the top of the page.
   if (!target || target.disabled || target.offsetParent === null) target = main;
   target.focus({ preventScroll: true });
+  if (target !== main && typeof state.from === 'number') {
+    try { target.setSelectionRange(state.from, state.to); } catch (e) {}
+  }
 }
 
 /* formValues and refillForm put back what someone typed when the server
    answered with an error, so a rejected policy need not be written again.
    Passwords are left out, as a browser would. */
+
+function isPassword(f) {
+  return f.type === 'password' || /password|one-time-code/.test(f.autocomplete || '');
+}
+
 function formValues(form) {
   return Array.prototype.map.call(form.elements || [], function(f) {
     return { name: f.name, type: f.type, value: f.value, checked: f.checked };
@@ -1210,13 +1335,130 @@ function refillForm(main, key, values) {
   if (!form || form.elements.length !== values.length) return;
   values.forEach(function(v, i) {
     var f = form.elements[i];
-    if (f.name !== v.name || f.type === 'hidden' || f.type === 'password' || f.type === 'submit') return;
+    if (f.name !== v.name || f.type === 'hidden' || f.type === 'submit' || isPassword(f)) return;
     if (f.type === 'checkbox' || f.type === 'radio') f.checked = v.checked;
     else f.value = v.value;
     if (f.type === 'select-one') f.dispatchEvent(new Event('change'));
   });
-  form.classList.add('dirty');
-  for (var d = form.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  syncEdited(form);
+  openAround(form);
+}
+
+function openAround(el) {
+  for (var d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+}
+
+/* unsavedEdits and restoreEdits keep what was typed in the page's other forms
+   when an action elsewhere replaces them. For the form that was sent, sent holds
+   its key and values: only what was typed since then is kept.
+
+   An edit goes back only to the same field of the same form. A form that has
+   gone, or that cannot be told from another before or after the swap, gets
+   nothing: a value in the wrong row is worse than one lost. */
+function unsavedEdits(main, sent) {
+  var out = [];
+  Array.prototype.forEach.call(main.querySelectorAll('form'), function(form) {
+    var key = formKey(form), mine = sent && key === sent.key;
+    if (!mine && !formEdited(form)) return;
+    if (findForm(main, key) !== form) return;
+    var fields = [];
+    Array.prototype.forEach.call(form.elements, function(f, i) {
+      if (isPassword(f) || f.readOnly || f.disabled || !fieldEdited(f)) return;
+      var was = mine && sent.values[i];
+      if (was && was.name === f.name && was.value === f.value && was.checked === f.checked) return;
+      fields.push({ at: fieldPlace(form, f), value: f.value, checked: f.checked });
+    });
+    if (fields.length) out.push({ key: key, fields: fields });
+  });
+  return out;
+}
+
+/* fieldPlace says which field of its form this is: a checkbox or radio button by
+   its value, and any other by its name, if only one has it. */
+function fieldPlace(form, f) { return { name: f.name, type: f.type, choice: isChoice(f) ? f.value : null }; }
+
+function isChoice(f) { return f.type === 'checkbox' || f.type === 'radio'; }
+
+function restoreEdits(main, edits) {
+  edits.forEach(function(e) {
+    var form = findForm(main, e.key);
+    if (!form) return;
+    e.fields.forEach(function(v) {
+      var same = Array.prototype.filter.call(form.elements, function(f) {
+        return f.name === v.at.name && f.type === v.at.type && (v.at.choice === null || f.value === v.at.choice);
+      });
+      if (same.length !== 1) return;
+      var f = same[0];
+      if (f.readOnly || f.disabled) return;
+      if (isChoice(f)) {
+        f.checked = v.checked;
+      } else if (f.tagName === 'SELECT') {
+        // The choice may have gone since.
+        if (!Array.prototype.some.call(f.options, function(o) { return o.value === v.value && !o.disabled; })) return;
+        f.value = v.value;
+        f.dispatchEvent(new Event('change'));
+      } else {
+        f.value = v.value;
+      }
+    });
+    syncEdited(form);
+  });
+}
+
+/* ─── Refused forms ──────────────────────────────────────────────
+   The server names the field an error is about in X-Portal-Field. That field is
+   marked, described by the message and focused. An error about no one field takes
+   the focus itself. */
+
+function pageError(main, form) {
+  return (form && form.querySelector('.form-error')) || document.querySelector('.flash.error') || main.querySelector('.form-error');
+}
+
+function pointToError(form, name, msg) {
+  if (!msg) return;
+  // The words alone, without the Dismiss button a banner carries.
+  var text = msg;
+  if (msg.classList.contains('flash')) {
+    text = msg.querySelector('.flash-text');
+    if (!text) {
+      text = document.createElement('span');
+      text.className = 'flash-text';
+      while (msg.firstChild && !(msg.firstChild.classList && msg.firstChild.classList.contains('flash-close'))) text.appendChild(msg.firstChild);
+      msg.insertBefore(text, msg.firstChild);
+    }
+  }
+  if (!text.id) text.id = 'form-error-text';
+  var field = name && form && Array.prototype.filter.call(form.elements, function(f) {
+    return f.name === name && f.type !== 'hidden' && !f.disabled;
+  })[0];
+  if (field) {
+    openAround(field);
+    if (!field.getAttribute('aria-invalid')) {
+      var had = field.getAttribute('aria-describedby') || '';
+      field.setAttribute('data-described', had);
+      field.setAttribute('aria-describedby', (had + ' ' + text.id).trim());
+    }
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+    if (document.activeElement === field) return;
+  }
+  msg.setAttribute('tabindex', '-1');
+  msg.focus();
+}
+
+/* showError puts a message in a banner without replacing the page, so nothing
+   typed is lost. A success banner stays: it may hold a password shown once. */
+function showError(form, text, field) {
+  var main = document.querySelector('main');
+  if (!main) return;
+  document.querySelectorAll('.flash.error').forEach(function(f) { f.remove(); });
+  var f = document.createElement('div');
+  f.className = 'flash error';
+  f.setAttribute('role', 'alert');
+  f.textContent = text;
+  main.parentNode.insertBefore(f, main);
+  addFlashClose();
+  pointToError(form, field, f);
 }
 
 /* notify confirms an action the server answered without a message of its own.
@@ -1245,17 +1487,30 @@ function addFlashClose() {
   });
 }
 
+var _swaps = 0;
+
 /* swapMain replaces <main> with the same region of a rendered page, then re-runs
    the page setup so the new markup gets its handlers and pollers. Throws if
-   either side is missing, which callers treat as "fall back to navigating". */
-function swapMain(html, hash) {
+   either side is missing, which callers treat as "fall back to navigating".
+
+   sent is the action this answers: its form's key, the values it was sent with,
+   and how many swaps there had been by then. */
+function swapMain(html, hash, sent) {
   var doc = new DOMParser().parseFromString(html, 'text/html');
   var next = doc.querySelector('main');
   var current = document.querySelector('main');
   if (!next || !current) throw new Error('no main');
   stopPollers();
-  var kept = pageState(current);
+  var kept = pageState(current), edits = unsavedEdits(current, sent);
+  // Another action was answered while this one was on its way. What that answer
+  // showed once, a new key or a temporary password, has been on the page for a
+  // moment at most, and this answer does not repeat it.
+  var overtaken = !!sent && sent.swaps !== _swaps;
+  var secrets = overtaken ? Array.prototype.slice.call(current.querySelectorAll('.new-key-banner')) : [];
+  _swaps++;
+  hash = hash || openPanel();
   current.innerHTML = next.innerHTML;
+  secrets.reverse().forEach(function(b) { current.insertBefore(b, current.firstChild); });
   // The success and error banners sit beside <main>, not in it. Carry them
   // over too, or every message a form answers with — "Rule saved.", or the
   // validation error saying why nothing was — is dropped, and a stale one
@@ -1263,69 +1518,114 @@ function swapMain(html, hash) {
   var col = current.parentNode;
   var nextCol = next.parentNode;
   if (col) {
-    Array.prototype.forEach.call(col.querySelectorAll(':scope > .flash'), function(f) { f.remove(); });
+    Array.prototype.forEach.call(col.querySelectorAll(':scope > .flash'), function(f) {
+      if (!overtaken || !f.classList.contains('success')) f.remove();
+    });
   }
   if (col && nextCol) {
     Array.prototype.forEach.call(nextCol.querySelectorAll(':scope > .flash'), function(f) {
       col.insertBefore(document.importNode(f, true), current);
     });
   }
-  initPage(hash || '');
+  initPage(hash);
+  restoreEdits(current, edits);
   restorePageState(current, kept);
+  // Forms still waiting for their own answer.
+  Array.prototype.forEach.call(current.querySelectorAll('form'), function(f) {
+    if (_sending[formKey(f)]) f.setAttribute('aria-busy', 'true');
+  });
 }
 
 /* swapContent replaces <main> with the same region from url. */
-function swapContent(url) {
-  return fetch(url, { headers: { 'X-Portal-Fetch': '1' }, credentials: 'same-origin' })
+function swapContent(url, sent, signal) {
+  return fetch(url, { headers: { 'X-Portal-Fetch': '1' }, credentials: 'same-origin', signal: signal })
     .then(function(r) {
       if (!r.ok) throw new Error('non-ok');
       return r.text();
     })
     .then(function(html) {
-      swapMain(html, url.indexOf('#') !== -1 ? url.slice(url.indexOf('#') + 1) : '');
+      swapMain(html, url.indexOf('#') !== -1 ? url.slice(url.indexOf('#') + 1) : '', sent);
     });
 }
 
-/* submitAction posts a form without navigating. Anything unexpected — a
-   non-2xx, a network failure, a page that will not swap — falls back to
-   submitting the form normally, so a failure shows the server's own error page
-   rather than silently doing nothing. */
-function submitAction(form) {
+/* The forms that have been sent and not yet answered, by key rather than by
+   element, since an answer to another form may have replaced the element. */
+var _sending = Object.create(null);
+
+/* How long to wait for an answer. The slowest actions, those that contact
+   another server, give up well before this. */
+var ANSWER_TIMEOUT_MS = 60000;
+
+var NO_ANSWER = 'No answer came back, so this may or may not have been done. Reload the page to check before trying again. ' +
+  'If it made a key, token or secret you did not see, revoke it and make another.';
+
+/* submitAction posts a form without navigating. submitter is the button that was
+   used, whose own name and value are part of the form.
+
+   It never posts twice. A form that got no answer may have been carried out, and
+   sending it again would turn one "create key" into two, or into "already
+   exists" with the key itself shown to no one. The person is told and decides. */
+function submitAction(form, submitter) {
   var url = form.getAttribute('action') || window.location.pathname;
-  var key = formKey(form), values = formValues(form), done = form.getAttribute('data-done');
-  // applied records that the server accepted the action. Past that point a
-  // failure must never re-post: one "create key" would become two.
+  var key = formKey(form), done = form.getAttribute('data-done');
+  if (_sending[key]) return;
+  var sent = { key: key, values: formValues(form), swaps: _swaps };
+  var body = new FormData(form);
+  if (submitter && submitter.name) body.append(submitter.name, submitter.value);
+  // applied records that the server accepted the action.
   var applied = false;
-  var resubmitted = false;
-  function resubmit() {
-    if (resubmitted) return;
-    resubmitted = true;
-    form.submit();
+  var abort = window.AbortController ? new AbortController() : null;
+  var timer = setTimeout(function() { if (abort) abort.abort(); }, ANSWER_TIMEOUT_MS);
+  var signal = abort ? abort.signal : undefined;
+
+  _sending[key] = true;
+  form.setAttribute('aria-busy', 'true');
+  function live() { return findForm(document, key) || form; }
+  function release() {
+    delete _sending[key];
+    form.removeAttribute('aria-busy');
+    live().removeAttribute('aria-busy');
+  }
+  // The page stays usable until the browser has left it, so the form is held a
+  // little longer. It is let go in the end, as the person may choose to stay.
+  var leaving = false;
+  function leave(go) {
+    leaving = true;
+    setTimeout(release, 5000);
+    go();
   }
 
-  fetch(url, {
+  return fetch(url, {
     method: 'POST',
-    body: new FormData(form),
+    body: body,
     headers: { 'X-Portal-Fetch': '1' },
     credentials: 'same-origin',
-    redirect: 'follow'
+    redirect: 'follow',
+    signal: signal
   }).then(function(r) {
+    var type = r.headers.get('Content-Type') || '';
     if (!r.ok && r.status !== 204) {
       // A refusal often says where to go instead: an expired session answers
       // 401 with the login page's address, because a 302 would be followed by
       // fetch and arrive as a perfectly good 200 holding the login form.
-      // Throwing here instead — which is what this did — rejected a promise
-      // nothing was watching, so every button on a stale page did nothing at
-      // all, silently, including the one that would have signed you back in.
       var refusedTo = r.headers.get('X-Portal-Location');
       if (refusedTo) {
-        window.location.href = refusedTo;
+        leave(function() { window.location.href = refusedTo; });
         return null;
       }
-      // Nowhere to go, so hand it to the browser and let the server explain
-      // itself on a real page.
-      resubmit();
-      return null;
+      // The router gives its reasons as plain text. Anything else comes from
+      // something in front of it, which may not know what the router did.
+      if (type.indexOf('text/plain') === -1) {
+        showError(live(), r.status >= 500 ? NO_ANSWER : 'This was refused, with status ' + r.status + '.');
+        return null;
+      }
+      return r.text().then(function(text) {
+        text = text.trim();
+        // What a page left open too long gets, as well as a missing permission.
+        if (text === 'forbidden') text = 'This was refused. You may not have permission, or the page may be out of date: reload it and try again.';
+        showError(live(), text.charAt(0).toUpperCase() + text.slice(1), r.headers.get('X-Portal-Field'));
+        return null;
+      });
     }
     applied = true;
     // A handler that answers with a page instead of 204 is telling the caller
@@ -1335,60 +1635,86 @@ function submitAction(form) {
     // only copy of a new API key or client token, and swallowed every create
     // form error in silence. Showing it is also just what the same form posted
     // without scripting would have shown.
-    var type = r.headers.get('Content-Type') || '';
     if (r.status !== 204 && type.indexOf('text/html') !== -1) {
-      return r.text().then(function(html) { return { html: html }; });
+      return r.text().then(function(html) { return { html: html, field: r.headers.get('X-Portal-Field') }; });
     }
     // Several actions finish somewhere other than where they started, and some
     // carry a #tab the page has to re-select.
     return { dest: r.headers.get('X-Portal-Location') || window.location.pathname };
   }).then(function(res) {
-    if (res === null) return; // refused: already navigated or resubmitted
+    if (res === null) return; // refused: already navigated or explained
 
     if (res.html !== undefined) {
       // The URL stays put: the form posts to an endpoint, but the page that
-      // came back is the one the form was already on. A failed swap reloads,
-      // which loses a one-shot secret — the only alternative is re-posting,
-      // which would mint a second key.
+      // came back is the one the form was already on.
       // Stay on the tab the form belongs to: the one its action names
       // ("…#tab-policies"), or failing that the one already open. Swapping in
       // the page with no tab reset every settings form to the first tab and
       // left its result out of sight.
       var hashAt = url.indexOf('#');
-      var tab = hashAt !== -1 ? url.slice(hashAt + 1) : (window.location.hash || '').slice(1);
-      try {
-        swapMain(res.html, tab);
-        refillForm(document.querySelector('main'), key, values);
-      } catch (e) {
-        window.location.reload();
-      }
+      var values = formValues(live());
+      swapMain(res.html, hashAt !== -1 ? url.slice(hashAt + 1) : '', sent);
+      var main = document.querySelector('main');
+      refillForm(main, key, values);
+      var now = findForm(main, key), problem = pageError(main, now);
+      // A page may show an error of its own that this form has nothing to do
+      // with, but never beside a message saying that the form was accepted.
+      if (problem && (res.field || !document.querySelector('.flash.success'))) pointToError(now, res.field, problem);
       return;
     }
 
+    form._saved = live()._saved = true;
     var dest = res.dest;
     if (stripHash(dest) !== stripHash(window.location.pathname + window.location.search)) {
-      window.location.href = dest;
+      leave(function() { window.location.href = dest; });
       return;
     }
     // Past this point the action has already been applied. If refreshing the
     // content fails, reload — never re-post, or a failed refresh turns one
     // "create key" into two.
-    return swapContent(dest).then(function() { notify(done); }).catch(function() { window.location.href = dest; });
+    return swapContent(dest, sent, signal).then(function() { notify(done); }).catch(function() {
+      // Setting the address would only move to its #tab, not load it again.
+      leave(function() {
+        try { history.replaceState(null, '', dest); } catch (e) {}
+        window.location.reload();
+      });
+    });
   }).catch(function() {
-    // The request itself failed, or something above threw. Whether it is safe
-    // to run the form again depends entirely on whether the server took it.
-    if (applied) {
-      window.location.reload();
+    if (!applied) {
+      showError(live(), NO_ANSWER);
       return;
     }
-    resubmit();
+    // Done, but the page saying so was lost, and with it any secret it showed.
+    form._saved = live()._saved = true;
+    try { window.sessionStorage.setItem('llmesh-lost-answer', '1'); } catch (e) {}
+    leave(function() { window.location.reload(); });
+  }).then(function() {
+    clearTimeout(timer);
+    if (!leaving) release();
   });
+}
+
+/* explainLostAnswer says, after the reload above, why the page reloaded. */
+function explainLostAnswer() {
+  try {
+    if (!window.sessionStorage.getItem('llmesh-lost-answer')) return;
+    window.sessionStorage.removeItem('llmesh-lost-answer');
+  } catch (e) { return; }
+  showError(null, 'The router accepted this, but its answer was cut off. If it made a key, token or secret you did not see, revoke it and make another.');
 }
 
 function stripHash(u) {
   var i = u.indexOf('#');
   return i === -1 ? u : u.slice(0, i);
 }
+
+/* A second click while the first is on its way is stopped before anything else
+   sees it, so an action that asks for confirmation does not ask again. */
+document.addEventListener('submit', function(e) {
+  if (!(e.target instanceof HTMLFormElement) || !_sending[formKey(e.target)]) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
 
 /* Delegated so it covers rows added after load. An inline onsubmit confirm
    that returns false cancels the submit event but does not stop it reaching
@@ -1409,7 +1735,7 @@ document.addEventListener('submit', function(e) {
   if (action.indexOf('/portal/logout') === 0) return;
   if (form.getAttribute('data-no-enhance') !== null) return;
   e.preventDefault();
-  submitAction(form);
+  submitAction(form, e.submitter);
 });
 
 /* ─── Init ──────────────────────────────────────────────────── */
@@ -1428,6 +1754,7 @@ function initPage(hash) {
 
   addFlashClose();
   initPanelSelect();
+  syncAllEdited();
 
   // Restore the settings or help panel the URL names.
   showHash(hash === undefined ? window.location.hash.slice(1) : hash);
@@ -1449,7 +1776,7 @@ function initPage(hash) {
   });
 }
 
-document.addEventListener('DOMContentLoaded', function() { initPage(); });
+document.addEventListener('DOMContentLoaded', function() { initPage(); explainLostAnswer(); });
 
 /* ─── Fields that depend on a choice ───────────────────────────
    <select data-shows="x-"> shows the element with id x-<value> and hides its

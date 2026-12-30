@@ -945,11 +945,13 @@ func (a *Admin) handleAPIKeyCreate(w http.ResponseWriter, r *http.Request) {
 		priority = "normal"
 	}
 	if label == "" {
+		atField(w, "label")
 		a.renderAPIKeys(w, r, u, "", "Label is required.")
 		return
 	}
 	owner, msg := a.credentialOwner(r, "key.create", r.FormValue("for_user"))
 	if msg != "" {
+		atField(w, "for_user")
 		a.renderAPIKeys(w, r, u, "", msg)
 		return
 	}
@@ -959,10 +961,12 @@ func (a *Admin) handleAPIKeyCreate(w http.ResponseWriter, r *http.Request) {
 		// Priority is a key limit; choosing it at creation takes the same
 		// permission as changing it afterwards.
 		if !a.can(r, "key.limits", ownedResource("key", "", owner)) {
+			atField(w, "priority")
 			a.renderAPIKeys(w, r, u, "", "You do not have permission to set a key's priority.")
 			return
 		}
 	default:
+		atField(w, "priority")
 		a.renderAPIKeys(w, r, u, "", "Priority must be high, normal, or low.")
 		return
 	}
@@ -995,13 +999,23 @@ func (a *Admin) handleAPIKeyCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	switch days, _ := strconv.Atoi(r.FormValue("expires_days")); {
 	case days < 0 || days > 3650:
+		atField(w, "expires_days")
 		a.renderAPIKeys(w, r, u, "", "Expiry must be between 0 (never) and 3650 days.")
 		return
 	case days > 0:
 		k.ExpiresAt = k.CreatedAt.Add(time.Duration(days) * 24 * time.Hour)
 	}
 	if err := a.state.AddAPIKey(k); err != nil {
-		a.renderAPIKeys(w, r, u, "", err.Error())
+		msg := err.Error()
+		for _, old := range a.state.APIKeysFor(owner, false) {
+			if old.Label == label && (owner == u.Username || old.CreatedBy == u.Username) {
+				if hint := unseenSecret(old.CreatedAt, "revoke it and create it again"); hint != "" {
+					msg += "." + hint
+				}
+			}
+		}
+		atFieldOf(w, err)
+		a.renderAPIKeys(w, r, u, "", msg)
 		return
 	}
 	a.audit(r, "api_key.create", owner+"/"+label)
@@ -1116,11 +1130,13 @@ func (a *Admin) handleClientTokenCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == "" {
+		atField(w, "name")
 		a.renderClientTokens(w, r, u, "", "Name is required.")
 		return
 	}
 	owner, msg := a.credentialOwner(r, "client.create", r.FormValue("for_user"))
 	if msg != "" {
+		atField(w, "for_user")
 		a.renderClientTokens(w, r, u, "", msg)
 		return
 	}
@@ -1140,7 +1156,16 @@ func (a *Admin) handleClientTokenCreate(w http.ResponseWriter, r *http.Request) 
 		t.CreatedBy = u.Username
 	}
 	if err := a.state.AddClientToken(t); err != nil {
-		a.renderClientTokens(w, r, u, "", err.Error())
+		msg := err.Error()
+		for _, old := range a.state.ClientTokensFor(owner, false) {
+			if old.Name == name && (owner == u.Username || old.CreatedBy == u.Username) {
+				if hint := unseenSecret(old.CreatedAt, "revoke it and create it again"); hint != "" {
+					msg += "." + hint
+				}
+			}
+		}
+		atFieldOf(w, err)
+		a.renderClientTokens(w, r, u, "", msg)
 		return
 	}
 	a.audit(r, "client_token.create", owner+"/"+name)
@@ -1300,6 +1325,7 @@ func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(r.FormValue("tier")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
+			atField(w, "tier")
 			http.Error(w, "tier must be a non-negative whole number", http.StatusBadRequest)
 			return
 		}
@@ -1307,6 +1333,7 @@ func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if alias != "" && model != "" {
 		if err := a.state.AddAliasWithPriority(alias, model, tier); err != nil {
+			atField(w, "alias")
 			http.Error(w, "could not add alias: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -1564,16 +1591,19 @@ func (a *Admin) handleModelPricingUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	inPPM, err := ParseRatePerMtok(r.FormValue("input_rate"))
 	if err != nil {
+		atField(w, "input_rate")
 		a.renderSettings(w, r, u, "", "input "+err.Error())
 		return
 	}
 	outPPM, err := ParseRatePerMtok(r.FormValue("output_rate"))
 	if err != nil {
+		atField(w, "output_rate")
 		a.renderSettings(w, r, u, "", "output "+err.Error())
 		return
 	}
 	cachedPPM, err := parseCachedRate(r.FormValue("cached_rate"))
 	if err != nil {
+		atField(w, "cached_rate")
 		a.renderSettings(w, r, u, "", "cached input "+err.Error())
 		return
 	}
@@ -1621,6 +1651,7 @@ func (a *Admin) handleCostCurrencyUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	code := strings.ToUpper(strings.TrimSpace(r.FormValue("currency")))
 	if err := a.state.SetCostCurrency(code); err != nil {
+		atField(w, "currency")
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
@@ -1678,10 +1709,12 @@ func (a *Admin) handleOptimizationUpdate(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if err := a.state.SetRequestOptNumbers(numbers); err != nil {
+		atFieldOf(w, err)
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
 	if err := a.state.SetDropSystemLines(r.FormValue("drop_system_lines")); err != nil {
+		atField(w, "drop_system_lines")
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
@@ -1732,6 +1765,7 @@ func (a *Admin) handleHostUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	host, err := normalizePortalHost(r.FormValue("host"))
 	if err != nil {
+		atField(w, "host")
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
@@ -1757,6 +1791,7 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	newPw := r.FormValue("new")
 	confirm := r.FormValue("confirm")
 	if newPw != confirm {
+		atField(w, "confirm")
 		a.renderSettings(w, r, u, "", "New passwords do not match.")
 		return
 	}
@@ -1767,10 +1802,12 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(fresh.PasswordHash), []byte(current)); err != nil {
+		atField(w, "current")
 		a.renderSettings(w, r, u, "", "Current password is incorrect.")
 		return
 	}
 	if err := checkNewPassword(newPw); err != nil {
+		atField(w, "new")
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
@@ -1802,14 +1839,21 @@ func (a *Admin) handleAddUser(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 	if username == "" || password == "" {
+		if username == "" {
+			atField(w, "username")
+		} else {
+			atField(w, "password")
+		}
 		a.renderSettings(w, r, u, "", "Username and password are required.")
 		return
 	}
 	if _, exists := a.state.LookupUser(username); exists {
+		atField(w, "username")
 		a.renderSettings(w, r, u, "", fmt.Sprintf("Username %q already exists.", username))
 		return
 	}
 	if err := checkNewPassword(password); err != nil {
+		atField(w, "password")
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
