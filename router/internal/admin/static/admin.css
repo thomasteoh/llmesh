@@ -126,12 +126,15 @@ code { background: var(--surface-alt); border-radius: 3px; padding: 1px 4px; ove
   color: var(--muted); text-decoration: none;
 }
 .navlink:hover { background: var(--surface-alt); color: var(--ink); }
+.user-link { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; min-height: 28px; color: var(--ink); }
+.user-link:not(:hover) { text-decoration: none; }
+.user-link[aria-current] { font-weight: 600; }
 .navlink[aria-current] { background: var(--surface-alt); color: var(--ink); font-weight: 600; }
 .sidebar-foot { margin-top: auto; padding: 0 var(--sp-2); }
 .sidebar-user { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-s); }
 .user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-tools { display: flex; margin-left: auto; }
-.sidebar-version { font-size: var(--fs-xs); color: var(--muted); }
+.sidebar-version { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--muted); }
 .nav-icon-btn {
   display: inline-flex; padding: 6px; cursor: pointer;
   background: none; border: 0; border-radius: var(--radius); color: var(--muted);
@@ -143,22 +146,32 @@ code { background: var(--surface-alt); border-radius: 3px; padding: 1px 4px; ove
 main { max-width: 1160px; margin: 0 auto; padding: var(--sp-5) var(--sp-5) 48px; }
 main > section { margin-bottom: var(--sp-6); }
 
+/* The title with one sentence under it. Whatever else is in the header, the
+   page's primary action or the time it was updated, goes to the right. */
 .page-head {
-  display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4);
-  margin-bottom: var(--sp-4);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: 2px var(--sp-4); margin-bottom: var(--sp-5);
 }
-.page-title { font-size: var(--fs-xl); }
-.page-sub, .last-updated, .log-updated { color: var(--muted); font-size: var(--fs-s); }
-.last-updated { margin-left: auto; font-size: var(--fs-xs); }
+.page-head > * { grid-column: 1; }
+.page-head > .btn, .page-head > .last-updated { grid-column: 2; grid-row: 1 / span 2; }
+.page-title { font-size: var(--fs-xl); overflow-wrap: anywhere; }
+.page-sub, .section-note, .hint, .table-hint, .field-desc { color: var(--muted); font-size: var(--fs-s); max-width: 80ch; }
+.last-updated, .log-updated { color: var(--muted); font-size: var(--fs-xs); }
+/* With scripting the header's button opens the form, so a closed one needs no
+   row of its own. */
+.js .action-panel:not([open]) { display: none; }
 
+/* A heading, its controls to the right, and one note on a line under both. */
 .section-header {
-  display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4);
   margin-bottom: var(--sp-3);
 }
-.section-header > .seg, .section-header > .flex { margin-left: auto; }
+.section-header > .section-title { margin-right: auto; }
+/* Padded rather than capped in width, which would let it sit beside the heading. */
+.section-header > .section-note { order: 1; flex: 0 0 100%; max-width: none; padding-right: max(0px, 100% - 90ch); }
+.section-link { font-size: var(--fs-s); }
 .section-title { font-size: var(--fs-l); }
-.section-note, .hint, .table-hint, .field-desc { color: var(--muted); font-size: var(--fs-s); max-width: 80ch; }
-.section-note, .table-hint { max-width: 120ch; }
+.page-note { margin: calc(-1 * var(--sp-3)) 0 var(--sp-5); }
 .table-hint { margin-top: var(--sp-2); }
 .field-desc { font-size: var(--fs-xs); margin-top: var(--sp-1); }
 .sub-title { font-size: var(--fs-m); margin: var(--sp-4) 0 var(--sp-1); }
@@ -187,13 +200,13 @@ main > section { margin-bottom: var(--sp-6); }
   background: var(--warn-soft); border: 1px solid var(--warn); border-radius: var(--radius);
   padding: var(--sp-4); margin-bottom: var(--sp-5);
 }
-.new-key-banner code {
+.new-key-banner > code {
   display: block; width: fit-content; max-width: 100%;
   margin: var(--sp-3) 0; padding: var(--sp-2) var(--sp-3);
   background: var(--surface); border: 1px solid var(--line-strong);
   font-size: var(--fs-m); user-select: all;
 }
-.new-key-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.new-key-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
 .form-error { color: var(--bad); font-size: var(--fs-s); margin-top: var(--sp-2); }
 
 /* ─── Panels, disclosures ───────────────────────────────────── */
@@ -205,7 +218,7 @@ main > section { margin-bottom: var(--sp-6); }
 main > section.panel { margin-bottom: var(--sp-4); }
 .panel > .section-title { margin-bottom: var(--sp-3); }
 
-summary { cursor: pointer; width: fit-content; color: var(--accent); font-size: var(--fs-s); }
+summary { cursor: pointer; width: fit-content; min-height: 24px; padding: 2px 0; color: var(--accent); font-size: var(--fs-s); }
 summary:hover { text-decoration: underline; }
 details[open] > summary { margin-bottom: var(--sp-3); }
 .disclosure > summary { color: var(--ink); font-size: var(--fs-m); font-weight: 600; width: auto; }
@@ -232,6 +245,7 @@ main > .disclosure:not(.panel) { margin-bottom: var(--sp-6); }
 
 .statline { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-5); margin-bottom: var(--sp-6); }
 .statline > div { display: flex; align-items: baseline; gap: var(--sp-2); }
+.statline a { display: inline-block; padding: 2px 0; }
 .statline dt { color: var(--muted); font-size: var(--fs-s); }
 .statline dd { font-weight: 600; font-variant-numeric: tabular-nums; }
 .statline-inset { margin: var(--sp-3) 0 0; padding-top: var(--sp-3); border-top: 1px solid var(--line); }
@@ -298,7 +312,11 @@ main > .disclosure:not(.panel) { margin-bottom: var(--sp-6); }
 /* A badge is a state, so it has a state colour. A tag is a fact, so it does not. */
 .bad { color: var(--bad); }
 .badge { white-space: nowrap; font-size: var(--fs-s); color: var(--muted); }
-.badge.connected, .badge.multi_connected, .badge.active { color: var(--ok); }
+.badge.ok { color: var(--ok); }
+.badge.warn { color: var(--warn); }
+.badge.bad { color: var(--bad); }
+/* The older names, still used by Settings. */
+.badge.connected, .badge.active { color: var(--ok); }
 .badge.offline, .badge-warning { color: var(--warn); }
 .tag {
   display: inline-block; white-space: nowrap; font-size: var(--fs-xs); font-weight: 400; line-height: 1.4;
@@ -325,15 +343,15 @@ button:disabled { opacity: .5; cursor: default; }
 
 .btn-quiet, .btn-copy, .chip-remove {
   background: none; border: 0; border-radius: var(--radius); cursor: pointer;
-  color: var(--muted); font-size: var(--fs-xs); padding: 3px 6px; white-space: nowrap;
+  color: var(--muted); font-size: var(--fs-xs); padding: 3px 6px; min-width: 24px; min-height: 24px; white-space: nowrap;
 }
 .btn-quiet:hover, .btn-copy:hover, .chip-remove:hover { background: var(--surface-alt); color: var(--ink); }
 .btn-quiet.danger:hover { background: var(--bad-soft); color: var(--bad); }
-.btn-copy { display: inline-flex; align-items: center; gap: 3px; vertical-align: -3px; }
+.btn-copy { display: inline-flex; align-items: center; justify-content: center; gap: 3px; vertical-align: middle; }
 .btn-copy .icon { width: 14px; height: 14px; }
-.btn-copy-text { display: inline; vertical-align: baseline; padding: 0 var(--sp-1); }
-.btn-copy-text .icon { display: inline-block; width: 12px; height: 12px; margin-right: 3px; vertical-align: -1px; }
-.chip-remove { padding: 0 2px; margin-left: 2px; font-size: var(--fs-s); line-height: 1; }
+.btn-copy-text { padding: 0 var(--sp-1); }
+.btn-copy-text .icon { width: 12px; height: 12px; }
+.chip-remove { padding: 0; margin-left: 2px; font-size: var(--fs-s); line-height: 1; }
 
 .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line-strong); border-radius: var(--radius); }
 .seg form { display: contents; }
@@ -342,7 +360,8 @@ button:disabled { opacity: .5; cursor: default; }
   padding: 3px 10px; min-height: 26px; font-size: var(--fs-xs); color: var(--muted);
 }
 .seg-btn:hover { color: var(--ink); }
-.seg-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* The ring is what marks the choice: the fill alone is too close to the page. */
+.seg-btn.active { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); color: var(--accent); font-weight: 600; }
 
 /* ─── Forms ─────────────────────────────────────────────────── */
 
@@ -390,19 +409,30 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .endpoint-display { display: flex; align-items: center; gap: var(--sp-2); max-width: 100%; }
 .endpoint-url { font-family: var(--mono); font-size: var(--fs-m); overflow-wrap: anywhere; }
 
-.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); }
-.filter-bar input { flex: 0 1 320px; }
+.endpoints { display: grid; gap: var(--sp-4); }
+.endpoints dt { font-size: var(--fs-s); font-weight: 600; margin-bottom: var(--sp-1); }
+
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); }
+.filter-bar input { width: 300px; }
 .pagination { display: flex; align-items: center; justify-content: center; gap: var(--sp-3); }
 
 /* ─── Aliases ───────────────────────────────────────────────── */
 
-.alias-chain { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: var(--sp-1) var(--sp-4); }
-.alias-chain + .alias-chain { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
-.alias-chain-name { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-1); align-self: start; font-weight: 600; }
-.alias-tier { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-2); min-height: 28px; }
-.alias-tier-num { color: var(--muted); font-size: var(--fs-xs); width: 1.5em; font-variant-numeric: tabular-nums; }
-.alias-tier-model { font-family: var(--mono); font-size: var(--fs-s); overflow-wrap: anywhere; }
-.alias-tier-actions { display: inline-flex; margin-left: auto; }
+.alias {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  margin-bottom: var(--sp-3); font-size: var(--fs-s);
+}
+.alias-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); padding: var(--sp-2) var(--sp-3); }
+.alias-name { display: flex; align-items: center; font-size: var(--fs-m); overflow-wrap: anywhere; }
+.alias-actions { display: flex; gap: var(--sp-2); margin-left: auto; }
+.alias-targets { list-style: none; padding: 0; }
+.alias-tier {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-3);
+  min-height: 36px; padding: var(--sp-1) var(--sp-3); border-top: 1px solid var(--line);
+}
+.alias-order { width: 130px; font-variant-numeric: tabular-nums; }
+.alias-tier-model { font-family: var(--mono); overflow-wrap: anywhere; }
+.alias-tier-actions { display: inline-flex; align-items: center; gap: var(--sp-1); margin-left: auto; }
 
 /* ─── Budgets ───────────────────────────────────────────────── */
 
@@ -419,8 +449,11 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 
 /* ─── Clients ───────────────────────────────────────────────── */
 
+.terms { display: grid; grid-template-columns: max-content 1fr; gap: 2px var(--sp-3); margin-bottom: var(--sp-5); color: var(--muted); font-size: var(--fs-s); }
+.terms > div { display: contents; }
+.terms dt { color: var(--ink); }
 .user-group { margin-bottom: var(--sp-5); }
-.user-group-name { font-size: var(--fs-l); margin-bottom: var(--sp-2); }
+.user-group-name { font-size: var(--fs-m); margin-bottom: var(--sp-2); }
 .client {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   margin-bottom: var(--sp-3); font-size: var(--fs-s);
@@ -473,7 +506,7 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .tab-panel, .docs-section { scroll-margin-top: 100vh; }
 .js .tab-panel:not(.active), .js .docs-section:not(.active) { display: none; }
 html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
-.settings-narrow { max-width: 640px; }
+.settings-narrow, main > section > .settings-narrow { max-width: 640px; }
 /* With a single panel the side list is hidden and its column goes too. */
 .settings-layout:has(> .settings-nav[hidden]) { grid-template-columns: minmax(0, 1fr); }
 
@@ -573,14 +606,23 @@ html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
   /* 16px keeps iOS from zooming the page when a field is focused. */
   input:not([type="checkbox"]), select, textarea { font-size: 16px; }
   .btn, .btn-secondary:not(.btn-xs), .btn-danger:not(.btn-xs) { min-height: 42px; }
-  .btn-xs, .seg-btn { min-height: 34px; }
-  .btn-quiet { padding: 8px; }
+  .btn-xs, .seg-btn, summary, .data-table input:not([type="checkbox"]), .data-table select { min-height: 34px; }
+  summary { padding: 6px 0; }
+  .btn-quiet { padding: 8px; min-height: 34px; }
+  .btn-copy, .chip-remove { min-width: 34px; min-height: 34px; }
+  .page-head { align-items: start; }
   .form-row > .form-group, .form-row > .flex-2, .form-row > .form-narrow { flex: 1 1 100%; }
   .form-row > button { margin-top: 0; }
   .client-actions { margin-left: 0; width: 100%; justify-content: space-between; }
-  .alias-chain { grid-template-columns: 1fr; }
-  .alias-tier-actions { margin-left: 1.5em; }
-  .filter-bar input { flex: 1 1 100%; }
+  .alias-order { width: 100%; }
+  .alias-tier { padding: var(--sp-2) var(--sp-3); }
+  .alias-tier-actions { width: 100%; margin-top: var(--sp-1); }
+  .terms { display: block; }
+  .terms > div { display: block; margin-bottom: 2px; }
+  .terms dt, .terms dd { display: inline; }
+  .terms dt { margin-right: 0.4em; }
+  .section-header > .filter-bar { order: 1; width: 100%; }
+  .filter-bar input { width: 100%; }
   .ref-list { grid-template-columns: 1fr; gap: 0; }
   .ref-list dd { margin-bottom: var(--sp-2); }
 
@@ -600,7 +642,7 @@ html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
   .data-table td.cell-name { padding-left: 0; font-weight: 600; overflow-wrap: anywhere; }
   .data-table td.cell-name::before { display: none; }
   .cell-actions { text-align: left; padding-top: var(--sp-1); }
-  .cell-actions:not(:has(*)) { display: none; }
+  .data-table .cell-actions:not(:has(*)) { display: none; }
   .actions { justify-content: flex-start; flex-wrap: wrap; }
   .js .data-table .save-on-change:not(.dirty) button { display: none; }
 }

@@ -10,54 +10,34 @@
         <td data-label="Input">{{range $i, $m := .Modalities}}{{if $i}}, {{end}}{{$m}}{{else}}<span class="muted" title="The machines serving this model did not say what it accepts.">unknown</span>{{end}}</td>
         <td data-label="Aliases" class="cell-wrap">{{range $i, $a := .Aliases}}{{if $i}}, {{end}}<span class="text-mono">{{$a}}</span>{{else}}<span class="muted">&ndash;</span>{{end}}</td>
         <td data-label="Availability">
-          {{- if eq .State "ready"}}<span class="badge connected">&#9679; ready</span> <span class="muted num">{{.Free}} of {{.Slots}} slot{{if ne .Slots 1}}s{{end}} free</span>
-          {{- else if eq .State "busy"}}<span class="badge offline">&#9679; busy</span> <span class="muted">requests will queue</span>
-          {{- else if eq .State "denied"}}<span class="badge muted-badge" title="A model access rule stops your keys using this model. It is listed because you manage the router.">not for you</span>
-          {{- else}}<span class="badge muted-badge" title="The machines serving this model are not shared with you, or not at the moment.">not shared with you</span>{{end}}</td>
+          {{- if eq .State "ready"}}<span class="badge ok">ready</span> <span class="muted num">{{.Free}} of {{.Slots}} slot{{if ne .Slots 1}}s{{end}} free</span>
+          {{- else if eq .State "busy"}}<span class="badge warn">busy</span> <span class="muted">requests will queue</span>
+          {{- else if eq .State "denied"}}<span class="badge">closed to you by a model access rule</span>
+          {{- else}}<span class="badge">not shared with you right now</span>{{end}}</td>
       </tr>
       {{end}}
 {{end}}
 
-{{- /* alias-chain-list: the rows inside the Alias fallback order card. Named for
-       the same reason as active-models-list — the reachable/no-worker badge on
-       each target changes as workers come and go, which is exactly what the
-       poll is for, and the reorder controls carry CSRF tokens that belong to
-       the server. Expects AliasChains, CanManageAliases and CSRFToken. */ -}}
-{{define "alias-chain-list"}}
-    {{range .AliasChains}}
-    {{$alias := .Alias}}
-    <div class="alias-chain">
-      <div class="alias-chain-name">
-        <span class="text-mono">{{$alias}}</span>{{template "copy-name" $alias}}
-        {{range .Tags}}<span class="tag">{{.}}</span>{{end}}
-        {{if $.CanManageAliases}}
-        <a class="btn-quiet" href="/portal/aliases?alias={{$alias}}" title="Instructions, settings and answer format for {{$alias}}">Behaviour</a>
-        {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias) "Confirm" (printf "Remove the whole %s alias?" $alias) "Class" "btn-quiet danger" "Label" "Remove alias" "Done" (printf "Alias %s removed." $alias)}}
-        {{end}}
-      </div>
-      <div class="alias-chain-targets">
-        {{range .Targets}}
-        <div class="alias-tier">
-          <span class="alias-tier-num" title="Tier {{.Tier}}. Lower tiers are tried first.">{{.Tier}}</span>
-          <span class="alias-tier-model">{{.Model}}</span>
-          {{if .Live}}
-          {{template "status-badge" dict "Class" "connected" "Label" "● reachable"}}
-          {{else}}
-          {{template "status-badge" dict "Class" "offline" "Label" "○ no worker"}}
+{{- /* queue-rows: the body of the Job queue table, re-rendered by the poll.
+       Expects QueueItems and CSRFToken. */ -}}
+{{define "queue-rows"}}
+      {{range .QueueItems}}
+      <tr>
+        <td data-label="User" class="cell-name">{{.Owner}}</td>
+        <td data-label="Key" class="muted">{{if .APIKeyLabel}}{{.APIKeyLabel}}{{else}}&ndash;{{end}}</td>
+        <td data-label="Model" class="text-mono cell-wrap">{{.Model}}</td>
+        <td data-label="Priority">{{.Priority}}</td>
+        <td data-label="Words" class="muted num">{{if .WordCount}}{{.WordCount}}{{else}}&ndash;{{end}}</td>
+        <td data-label="Waiting" class="num">
+          {{if .EnqueuedAtISO}}<span data-since="{{.EnqueuedAtISO}}">&ndash;</span>{{else}}{{.EnqueuedAt}}{{end}}
+        </td>
+        <td class="cell-actions">
+          {{if .CanCancel}}
+          {{template "action-button" dict "Action" "/portal/queue/cancel" "CSRF" $.CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Remove this request from the queue? Its caller gets an error." "Class" "btn-danger btn-xs" "Label" "Cancel" "Aria" (printf "Cancel %s's request for %s" .Owner .Model) "Done" "Request removed from the queue."}}
           {{end}}
-          {{if .Shared}}<span class="tag" title="Shares a tier with another target, so requests are spread across them.">shared tier</span>{{end}}
-          {{if $.CanManageAliases}}
-          <span class="alias-tier-actions">
-            {{if .CanUp}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "up") "Class" "btn-quiet" "Label" "Move up" "Title" (printf "Prefer %s sooner" .Model) "Done" "Order changed."}}{{end}}
-            {{if .CanDown}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "down") "Class" "btn-quiet" "Label" "Move down" "Title" (printf "Prefer %s later" .Model) "Done" "Order changed."}}{{end}}
-            {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model) "Confirm" (printf "Remove %s from alias %s?" .Model $alias) "Class" "btn-quiet danger" "Label" "Remove" "Title" (printf "Remove %s from %s" .Model $alias) "Done" (printf "%s removed from %s." .Model $alias)}}
-          </span>
-          {{end}}
-        </div>
-        {{end}}
-      </div>
-    </div>
-    {{end}}
+        </td>
+      </tr>
+      {{end}}
 {{end}}
 
 {{- /* client-rows: the body of the Clients table. Named so the poll that
@@ -75,8 +55,6 @@
         <td data-label="Models" class="muted cell-wrap"{{if .ModelsTitle}} title="{{.ModelsTitle}}"{{end}}>{{if .Models}}{{.Models}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
         <td data-label="Version" class="muted">{{if .Version}}{{.Version}}{{else}}<span class="muted">&ndash;</span>{{end}}</td>
       </tr>
-      {{else}}
-      <tr class="empty-row"><td colspan="5">No client tokens registered.</td></tr>
       {{end}}
 {{end}}
 
@@ -87,23 +65,24 @@
 </div>
 
 <dl class="statline">
-  <div><dt>Clients connected</dt><dd id="active-clients">{{.ActiveClients}}</dd></div>
-  <div><dt>Client tokens</dt><dd id="token-count">{{.TokenCount}}</dd></div>
-  <div><dt>API keys</dt><dd id="api-key-count">{{.APIKeyCount}}</dd></div>
-  <div><dt>Requests since start</dt><dd id="req-count">{{.TotalRequests}}</dd></div>
+  <div><dt><a href="/portal/clients">Clients connected</a></dt><dd id="active-clients">{{.ActiveClients}}</dd></div>
+  <div><dt><a href="/portal/api-keys">API keys</a></dt><dd id="api-key-count">{{.APIKeyCount}}</dd></div>
+  {{if .SeesAllUsage}}<div><dt><a href="/portal/performance">Requests since the router started</a></dt><dd id="req-count">{{.TotalRequests}}</dd></div>{{end}}
 </dl>
 
 <section>
   <div class="section-header">
     <h2 class="section-title">Models</h2>
-    <p class="section-note">Send either name in the <code>model</code> field of a request. Context is in tokens, as configured on the machines you can reach.</p>
+    {{/* The id keeps links to /portal/#aliases working from when the aliases were here. */}}
+    <a id="aliases" class="section-link" href="/portal/aliases">{{if .Can.alias_manage}}Manage aliases{{else}}All aliases{{end}}</a>
+    <p class="section-note">Send a model&rsquo;s name, or one of its aliases, in the <code>model</code> field of a request. A model missing here has no connected machine, or is not open to you.</p>
   </div>
   {{/* Rendered even with no models, and hidden instead: it is the container the
        poll swaps into, and a table that only exists once a worker is already
        connected can never show the first one arriving. */}}
   <div class="table-scroll" id="active-models-card"{{if .Models}}{{else}} hidden{{end}}>
     <table class="data-table">
-      <thead><tr><th>Model</th><th>Context</th><th>Input</th><th>Aliases</th><th>Availability</th></tr></thead>
+      <thead><tr><th>Model</th><th>Context, tokens</th><th>Input</th><th>Aliases</th><th>Availability</th></tr></thead>
       <tbody id="active-models">
         {{- template "active-models-list" . -}}
       </tbody>
@@ -112,6 +91,22 @@
   <p class="empty-note" id="active-models-empty"{{if .Models}} hidden{{end}}>
     No model you can use is being served right now. <a href="/portal/clients#add-client">Connect a machine</a> that runs one, or check back when someone&rsquo;s client is online.
   </p>
+</section>
+
+<section id="queue-section">
+  <div class="section-header">
+    <h2 class="section-title">Job queue <span class="count" id="queue-count">{{if .QueueItems}}{{len .QueueItems}}{{end}}</span></h2>
+    <p class="section-note">Requests waiting for a free slot.{{if .Can.job_view_any}}{{else}} Only yours and your teams&rsquo; are shown.{{end}}</p>
+  </div>
+  <div class="table-scroll" id="queue-tbody-card"{{if .QueueItems}}{{else}} hidden{{end}}>
+    <table class="data-table">
+      <thead><tr><th>User</th><th>Key</th><th>Model</th><th>Priority</th><th>Words</th><th>Waiting</th><th></th></tr></thead>
+      <tbody id="queue-tbody">
+        {{- template "queue-rows" . -}}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted" id="queue-tbody-empty"{{if .QueueItems}} hidden{{end}}>Nothing is waiting.</p>
 </section>
 
 <section id="usage-card">
@@ -160,71 +155,21 @@
 </section>
 <div class="usage-tip" id="usage-tip"></div>
 
-{{if or .Can.queue_cancel .QueueItems}}
-<details class="disclosure" id="queue-section"{{if gt .QueueLen 0}} open{{end}}>
-  <summary><span class="section-title">Job queue</span> <span class="count" id="queue-count">{{.QueueLen}}</span></summary>
-  <div class="table-scroll">
-    <table class="data-table">
-      <thead><tr><th>User</th><th>Key</th><th>Model</th><th>Priority</th><th>Words</th><th>Waiting</th><th></th></tr></thead>
-      <tbody id="queue-tbody">
-        {{range .QueueItems}}
-        <tr>
-          <td data-label="User" class="cell-name">{{.Owner}}</td>
-          <td data-label="Key" class="muted">{{if .APIKeyLabel}}{{.APIKeyLabel}}{{else}}&ndash;{{end}}</td>
-          <td data-label="Model" class="text-mono cell-wrap">{{.Model}}</td>
-          <td data-label="Priority">{{.Priority}}</td>
-          <td data-label="Words" class="muted num">{{if .WordCount}}{{.WordCount}}{{else}}&ndash;{{end}}</td>
-          <td data-label="Waiting" class="num">
-            {{if .EnqueuedAtISO}}<span data-since="{{.EnqueuedAtISO}}" title="queued {{.EnqueuedAt}}">&ndash;</span>{{else}}{{.EnqueuedAt}}{{end}}
-          </td>
-          <td class="cell-actions">
-            {{if .CanCancel}}
-            {{template "action-button" dict "Action" "/portal/queue/cancel" "CSRF" $.CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Remove this request from the queue? Its caller gets an error." "Class" "btn-danger btn-xs" "Label" "Cancel" "Done" "Request removed from the queue."}}
-            {{end}}
-          </td>
-        </tr>
-        {{else}}
-        <tr class="empty-row"><td colspan="7">Nothing is waiting.</td></tr>
-        {{end}}
-      </tbody>
-    </table>
-  </div>
-</details>
-{{end}}
-
 <section>
-  <div class="section-header"><h2 class="section-title">Clients</h2></div>
-  <div class="table-scroll">
+  <div class="section-header">
+    <h2 class="section-title">Clients</h2>
+    <a class="section-link" href="/portal/clients">Clients in detail</a>
+  </div>
+  <div class="table-scroll" id="client-tbody-card"{{if .Clients}}{{else}} hidden{{end}}>
     <table class="data-table">
       <thead><tr><th>Client</th><th>Status</th><th>Last seen</th><th>Models</th><th>Version</th></tr></thead>
       <tbody id="client-tbody">
-        {{template "client-rows" .}}
+        {{- template "client-rows" . -}}
       </tbody>
     </table>
   </div>
-</section>
-
-{{/* The list is present but hidden when empty, for the reason given at the
-     models table. Someone who can add an alias sees the section either way. */}}
-<section id="aliases"{{if .Can.alias_manage}}{{else if .AliasChains}}{{else}} hidden{{end}}>
-  <div class="section-header">
-    <h2 class="section-title">Aliases</h2>
-    <p class="section-note">An alias goes to the lowest tier with a free slot, and moves to the next while that one is busy or offline. Targets on the same tier share the load. An alias can also add instructions, set options and fix the answer format.</p>
-  </div>
-  <div class="panel" id="alias-chains-card"{{if .AliasChains}}{{else}} hidden{{end}}>
-    <div class="alias-chain-list" id="alias-chains">
-      {{- template "alias-chain-list" . -}}
-    </div>
-  </div>
-  {{if .Can.alias_manage}}
-  <form method="POST" action="/portal/model-aliases" class="form-row" data-done="Alias saved.">
-    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-    <div class="form-group"><label for="alias-name">Alias</label><input id="alias-name" name="alias" placeholder="fast" autocomplete="off" required></div>
-    <div class="form-group flex-2"><label for="alias-model">Model</label><input id="alias-model" name="model" list="alias-model-list" placeholder="model it stands for" autocomplete="off" required>
-      <datalist id="alias-model-list">{{range .Models}}<option value="{{.Name}}">{{end}}</datalist></div>
-    <div class="form-group form-narrow"><label for="alias-tier">Tier</label><input id="alias-tier" name="tier" type="number" min="0" placeholder="0" title="Lower tiers are tried first. Blank means 0."></div>
-    <button type="submit" class="btn-secondary">Add alias</button>
-  </form>
-  {{end}}
+  <p class="empty-note" id="client-tbody-empty"{{if .Clients}} hidden{{end}}>
+    {{if .Can.fleet_view}}No machine is registered. <a href="/portal/clients#add-client">Add a client</a> to connect the first one.{{else}}You have no machines here. You do not need one to use models that other people share.{{end}}
+  </p>
 </section>
 {{end}}

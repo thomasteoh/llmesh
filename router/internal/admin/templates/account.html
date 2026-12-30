@@ -1,0 +1,178 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">Account</h1>
+  <p class="page-sub">Signed in as {{.Username}}</p>
+</div>
+{{/* The ids tab-password, portal-tokens and portal-token-new come from Settings,
+     where these sections used to be, so that links to them keep working. */}}
+
+<section id="tab-password">
+  <div class="section-header">
+    <h2 class="section-title">Password</h2>
+    <p class="section-note">Changing it signs you out everywhere but here.</p>
+  </div>
+  <form method="POST" action="/portal/settings/password#tab-password" class="panel settings-narrow">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <input type="text" name="username" value="{{.Username}}" autocomplete="username" hidden>
+    <div class="form-group mb-3"><label for="f-current">Current password</label><input id="f-current" name="current" type="password" autocomplete="current-password"></div>
+    <div class="form-group mb-3"><label for="f-new">New password</label><input id="f-new" name="new" type="password" autocomplete="new-password"></div>
+    <div class="form-group mb-4"><label for="f-confirm">New password again</label><input id="f-confirm" name="confirm" type="password" autocomplete="new-password"></div>
+    <button type="submit" class="btn">Save</button>
+  </form>
+</section>
+
+{{/* Shown only for the methods an admin has switched on, so a password-only
+     router has no such section. */}}
+{{if or .Auth.AnyProviderConfigured .Auth.SMTPConfigured}}
+<section id="signin-methods">
+  <div class="section-header">
+    <h2 class="section-title">Sign-in methods</h2>
+    <p class="section-note">Ways to sign in without typing a password. Your password keeps working.</p>
+  </div>
+  <div class="panel settings-narrow">
+    {{if .Auth.SMTPConfigured}}
+    <form method="POST" action="/portal/settings/email#signin-methods">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <div class="form-row">
+        <div class="form-group">
+          <label for="f-email">Email address</label>
+          <input id="f-email" name="email" type="email" autocomplete="email" value="{{.Auth.Email}}" placeholder="you@example.com">
+        </div>
+        <button type="submit" class="btn">Save</button>
+      </div>
+    </form>
+    <div class="identity-row mt-2">
+      {{if .Auth.Email}}{{if .Auth.EmailVerified}}
+      <p class="field-desc">{{template "status-badge" dict "Class" "ok" "Label" "verified"}} You can ask for a sign-in link on the login page. To remove the address, clear the field and save.</p>
+      {{else}}
+      <p class="field-desc">{{template "status-badge" dict "Class" "warn" "Label" "unverified"}} Follow the link sent to this address. Until then it cannot be used to sign in.</p>
+      {{template "action-button" dict "Action" "/portal/settings/email/resend#signin-methods" "CSRF" $.CSRFToken "Class" "btn-secondary btn-xs" "Label" "Send the link again"}}
+      {{end}}{{else}}
+      <p class="field-desc">None set. Add one to sign in with an emailed link.</p>
+      {{end}}
+    </div>
+    {{end}}
+
+    {{range .Auth.Providers}}{{if .Configured}}
+    <h3 class="sub-title">{{.Name}}</h3>
+    <div class="identity-row">
+      {{if .Linked}}
+      <p class="field-desc">{{template "status-badge" dict "Class" "ok" "Label" "linked"}} to <strong>{{.Label}}</strong></p>
+      {{template "action-button" dict "Action" (printf "/portal/settings/%s/unlink#signin-methods" .Key) "CSRF" $.CSRFToken "Confirm" (printf "Unlink this %s account? You will no longer be able to sign in with it." .Name) "Class" "btn-danger btn-xs" "Label" "Unlink" "Aria" (printf "Unlink %s" .Name)}}
+      {{else}}
+      <p class="field-desc">Not linked. {{.Name}} asks you to authorize this router, then sends you back.</p>
+      {{template "action-button" dict "Action" (printf "/portal/settings/%s/link" .Key) "CSRF" $.CSRFToken "Class" "btn-secondary btn-xs" "Label" (printf "Link %s account" .Name)}}
+      {{end}}
+    </div>
+    {{end}}{{end}}
+  </div>
+</section>
+{{end}}
+
+<section id="sessions">
+  <div class="section-header">
+    <h2 class="section-title">Sessions</h2>
+    {{if gt (len .MySessions) 1}}{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#sessions" "CSRF" $.CSRFToken "Fields" (dict "all_others" "1") "Confirm" "Sign out every other session?" "Class" "btn-secondary btn-xs" "Label" "Sign out everywhere else" "Done" "Signed out everywhere else."}}{{end}}
+    <p class="section-note">Where you are signed in.</p>
+  </div>
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>Device</th><th>Address</th><th>Signed in</th><th>Last active</th><th></th></tr></thead>
+      <tbody>
+        {{range .MySessions}}
+        <tr>
+          <td data-label="Device" class="cell-name"{{if .UserAgent}} title="{{.UserAgent}}"{{end}}>{{if .UserAgent}}{{.Device}}{{else}}<span class="muted">unknown</span>{{end}}</td>
+          <td data-label="Address" class="text-mono">{{.IP}}</td>
+          <td data-label="Signed in" class="muted num">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+          <td data-label="Last active" class="muted num">{{.LastSeenAt.Format "2006-01-02 15:04"}}</td>
+          <td class="cell-actions">{{if eq .IDHash $.CurrentSession}}<span class="muted">this session</span>{{else}}{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#sessions" "CSRF" $.CSRFToken "Fields" (dict "session" .IDHash) "Class" "btn-secondary btn-xs" "Label" "Sign out" "Aria" (printf "Sign out the session from %s" .IP) "Done" "Session signed out."}}{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="my-teams">
+  <div class="section-header">
+    <h2 class="section-title">Teams</h2>
+    <p class="section-note">You can use the keys and clients of the teams you belong to.</p>
+  </div>
+  {{if .MyTeams}}
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>Team</th><th>ID</th><th>Your role in it</th></tr></thead>
+      <tbody>
+        {{range .MyTeams}}
+        <tr>
+          <td data-label="Team" class="cell-name"><a href="/portal/teams#team-{{.ID}}">{{.Name}}</a></td>
+          <td data-label="ID" class="text-mono">team:{{.ID}}</td>
+          <td data-label="Your role in it">{{if .Maintainer}}maintainer{{else}}member{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <p class="empty-note">You are not in a team. A team&rsquo;s maintainer or an admin can add you.</p>
+  {{end}}
+</section>
+
+<section id="portal-tokens">
+  <div class="section-header">
+    <h2 class="section-title">Portal tokens</h2>
+    <p class="section-note">For scripts that manage this router. A token acts as you, within the permissions you give it. To send requests to models, use an <a href="/portal/api-keys">API key</a>. <a href="/portal/help#portal-tokens">What tokens can call</a></p>
+  </div>
+  {{if .NewPortalToken}}
+  <div class="new-key-banner" role="alert">
+    <p><strong>Token created.</strong> Copy it now. It cannot be shown again.</p>
+    <code id="new-portal-token-val">{{.NewPortalToken}}</code>
+    <div class="new-key-actions">
+      <button type="button" class="btn-secondary" data-copy-from="new-portal-token-val">Copy token</button>
+    </div>
+  </div>
+  {{end}}
+  <details class="disclosure panel" id="portal-token-new">
+    <summary>Create a token</summary>
+    <form method="POST" action="/portal/settings/tokens#portal-tokens">
+      <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+      <div class="form-row mb-3">
+        <div class="form-group flex-2"><label for="pt-name">Name</label><input id="pt-name" name="name" placeholder="nightly-report" maxlength="48" autocomplete="off"></div>
+        <div class="form-group">
+          <label for="pt-expires">Expires</label>
+          <select id="pt-expires" name="expires_days"><option value="7">in 7 days</option><option value="30" selected>in 30 days</option><option value="90">in 90 days</option><option value="365">in 1 year</option></select>
+        </div>
+      </div>
+      <p class="field-desc mb-2">Tick only what the script needs. <code>.own</code> covers what you own, <code>.team</code> what your teams own, <code>.any</code> everything.</p>
+      <div class="perm-grid mb-3">
+        {{range .TokenPermissions}}
+        <fieldset class="perm-group">
+          <legend>{{.Resource}}</legend>
+          {{range .Permissions}}<label class="check"><input type="checkbox" name="perm" value="{{.}}"> <code>{{.}}</code></label>{{end}}
+        </fieldset>
+        {{end}}
+      </div>
+      <button type="submit" class="btn">Create token</button>
+    </form>
+  </details>
+  {{if .PortalTokens}}
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Token</th><th>Permissions</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+      <tbody>
+        {{range .PortalTokens}}
+        <tr>
+          <td data-label="Name" class="cell-name">{{.Name}}</td>
+          <td data-label="Token" class="text-mono">{{.TokenPrefix}}</td>
+          <td data-label="Permissions" class="cell-wrap">{{if .Unreadable}}<span class="bad">unreadable, so this token does not work</span>{{else}}{{range $i, $p := .Permissions}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}{{end}}</td>
+          <td data-label="Expires" class="muted num">{{if .ExpiresAt.IsZero}}unknown{{else}}{{if .Expired}}expired {{end}}{{.ExpiresAt.Format "2006-01-02"}}{{end}}</td>
+          <td data-label="Last used" class="muted num">{{if .LastUsedAt.IsZero}}never{{else}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{end}}</td>
+          <td class="cell-actions">{{template "action-button" dict "Action" "/portal/settings/tokens/revoke#portal-tokens" "CSRF" $.CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" (printf "Revoke the token %s? Anything using it stops working." .Name) "Class" "btn-danger btn-xs" "Label" "Revoke" "Aria" (printf "Revoke %s" .Name)}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+</section>
+{{end}}

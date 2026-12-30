@@ -38,7 +38,7 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 			InFlight: 0, MaxConcurrent: 2,
 		}
 		row := ClientTokenRow{
-			Status: "connected", StatusClass: "connected", StatusLabel: "● connected",
+			Status: "connected", StatusClass: "ok", StatusLabel: "● connected",
 			CSRFToken:   "csrf",
 			Connections: []ConnectedClientRow{conn, conn2},
 			Models: []ClientModelRow{
@@ -50,19 +50,19 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 				Requests: 42, GenTPS: "38.4 tok/s", AvgTTFT: "412 ms", WindowDesc: "24h", Est: true,
 			},
 			SharingMode: "idle", SharingWith: "team:research, user:bob", PerRequesterMax: 2,
-			ReservedDefault: 1, CanShare: true,
+			ReservedDefault: 1, CanShare: true, CanRevoke: true,
 		}
 		row.Owner = "team:research"
 		// An offline token whose only model rows come from a slot limit and past
 		// traffic exercises the not-served branch and the single-connection
 		// layout, where the "Served by" column is suppressed.
 		offline := ClientTokenRow{
-			Status: "offline", StatusClass: "offline", StatusLabel: "○ offline",
+			Status: "offline", StatusClass: "warn", StatusLabel: "○ offline",
 			LastSeen: "3m ago", CSRFToken: "csrf",
 			Models: []ClientModelRow{{Name: "retired-model", OwnerSlots: 1, Requests: 3}},
 		}
 		router := ClientTokenRow{
-			Status: "connected", StatusClass: "connected", StatusLabel: "● connected",
+			Status: "connected", StatusClass: "ok", StatusLabel: "● connected",
 			IsRouter: true, CSRFToken: "csrf", SharingMode: "private",
 		}
 		tokens := []ClientTokenRow{row, offline, router}
@@ -77,7 +77,7 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 
 		memberBase := bp
 		memberBase.Can, memberBase.RoleBadge = allCaps(false), ""
-		renderPage(t, "clients", ClientTokensPage{basePage: memberBase, Tokens: tokens})
+		renderPage(t, "clients", ClientTokensPage{basePage: memberBase, Groups: adminPage.Groups})
 	})
 
 	// The settings page grew a section per sign-in method, each rendered only
@@ -157,6 +157,17 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 			page := base
 			page.Auth = auth
 			t.Run(name, func(t *testing.T) { renderPage(t, "settings", page) })
+			ab := bp
+			ab.Page = "account"
+			t.Run(name+"/account", func(t *testing.T) {
+				renderPage(t, "account", AccountPage{
+					basePage: ab, Auth: auth, CurrentSession: "h1",
+					MySessions:       []SessionInfo{{IDHash: "h1"}, {IDHash: "h2"}},
+					MyTeams:          []AccountTeam{{ID: "research", Name: "Research"}},
+					PortalTokens:     []PortalToken{{Name: "ci"}, {Name: "bad", Unreadable: true}},
+					TokenPermissions: permissionGroups(), NewPortalToken: "pt-x",
+				})
+			})
 
 			member := page
 			member.Can, member.RoleBadge = allCaps(false), ""
@@ -196,30 +207,18 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 		db := bp
 		db.Page = "dashboard"
 		page := DashboardPage{
-			basePage:      db,
-			TotalRequests: 1234,
-			ActiveClients: 2,
-			APIKeyCount:   3,
-			TokenCount:    4,
+			basePage:        db,
+			dashboardCounts: dashboardCounts{TotalRequests: 1234, ActiveClients: 2, APIKeyCount: 3, SeesAllUsage: true},
 			Models: []ModelViewRow{
 				{Name: "llama3", Context: contextWindow{Size: "32,768", Min: "8,192", Trained: "131,072"},
 					Modalities: []string{"text", "vision"}, Aliases: []string{"fast"}, State: "ready", Free: 1, Slots: 2},
 				{Name: "qwen", State: "busy", Slots: 1}, {Name: "mine", State: "unshared"}, {Name: "gpt", State: "denied"},
 			},
-			AliasChains: []AliasChainRow{{
-				Alias: "fast",
-				Targets: []AliasTargetRow{
-					{Model: "llama3", Tier: 0, Live: true, Shared: true, CanDown: true},
-					{Model: "qwen", Tier: 1, Live: false, CanUp: true},
-				},
-			}},
 			Clients: []ClientRow{
-				{Name: "alice/gpu-box", StatusClass: "connected", StatusLabel: "● connected",
+				{Name: "alice/gpu-box", StatusClass: "ok", StatusLabel: "● connected",
 					Models: "llama3, qwen", Version: "v1.2.3"},
-				{Name: "alice/mini", StatusClass: "offline", StatusLabel: "○ offline", LastSeen: "3m ago"},
+				{Name: "alice/mini", StatusClass: "warn", StatusLabel: "○ offline", LastSeen: "3m ago"},
 			},
-			StatsByModel: []StatRow{{Name: "llama3", Requests: 40, PromptTokens: 100, CompletionTokens: 200}},
-			QueueLen:     1,
 			QueueItems: []QueuedJobRow{{
 				ID: "q-1", Model: "llama3", Owner: "alice", APIKeyLabel: "prod",
 				Priority: "high", EnqueuedAt: "2s ago", EnqueuedAtISO: now.Format(time.RFC3339),
@@ -227,5 +226,18 @@ func TestTemplatesRenderAgainstRealStructs(t *testing.T) {
 			}},
 		}
 		renderPage(t, "dashboard", page)
+
+		ab := bp
+		ab.Page = "aliases"
+		renderPage(t, "aliases", AliasesPage{
+			basePage: ab, CanManageAliases: true, Models: page.Models, FormError: "Not added",
+			AliasChains: []AliasChainRow{{
+				Alias: "fast",
+				Targets: []AliasTargetRow{
+					{Model: "llama3", Order: "1st", Live: true, Shared: true, CanDown: true},
+					{Model: "qwen", Order: "2nd", Tier: 1, CanUp: true},
+				},
+			}},
+		})
 	})
 }

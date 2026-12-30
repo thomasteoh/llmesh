@@ -124,40 +124,40 @@ func (a *Admin) handleEmailUpdate(w http.ResponseWriter, r *http.Request) {
 			user.Email = ""
 			user.EmailVerified = false
 		}); err != nil {
-			a.renderSettings(w, r, u, "", err.Error())
+			a.renderAccount(w, r, u, "", err.Error())
 			return
 		}
 		a.authTokens.revoke(u.Username, purposeLogin)
 		a.authTokens.revoke(u.Username, purposeVerify)
 		a.state.RecordAudit(u.Username, "auth.email.clear", "", a.clientIP(r))
-		a.renderSettings(w, r, u, "Email address removed.", "")
+		a.renderAccount(w, r, u, "Email address removed.", "")
 		return
 	}
 	if !ValidEmail(email) {
-		a.renderSettings(w, r, u, "", fmt.Sprintf("%q is not a valid email address.", r.FormValue("email")))
+		a.renderAccount(w, r, u, "", fmt.Sprintf("%q is not a valid email address.", r.FormValue("email")))
 		return
 	}
 	if email == u.Email && u.EmailVerified {
-		a.renderSettings(w, r, u, "That address is already verified.", "")
+		a.renderAccount(w, r, u, "That address is already verified.", "")
 		return
 	}
 	// Refuse early with a clear message when the address is already somebody
 	// else's verified identity. The unique index would refuse it too, but only
 	// at the point of writing, and only in the words SQLite uses.
 	if other, taken := a.state.LookupUserByVerifiedEmail(email); taken && other.Username != u.Username {
-		a.renderSettings(w, r, u, "", "That email address is already in use by another user.")
+		a.renderAccount(w, r, u, "", "That email address is already in use by another user.")
 		return
 	}
 	cfg := a.state.SMTP()
 	if !cfg.Configured() {
-		a.renderSettings(w, r, u, "", "Email sign-in is not configured on this router, so an address cannot be verified.")
+		a.renderAccount(w, r, u, "", "Email sign-in is not configured on this router, so an address cannot be verified.")
 		return
 	}
 	if err := a.state.UpdateUser(u.Username, func(user *User) {
 		user.Email = email
 		user.EmailVerified = false
 	}); err != nil {
-		a.renderSettings(w, r, u, "", err.Error())
+		a.renderAccount(w, r, u, "", err.Error())
 		return
 	}
 	// The old address is no longer an identity, so links issued against it go.
@@ -172,23 +172,23 @@ func (a *Admin) handleEmailResend(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	fresh, ok := a.state.LookupUser(u.Username)
 	if !ok || fresh.Email == "" {
-		a.renderSettings(w, r, u, "", "Set an email address first.")
+		a.renderAccount(w, r, u, "", "Set an email address first.")
 		return
 	}
 	if fresh.EmailVerified {
-		a.renderSettings(w, r, u, "That address is already verified.", "")
+		a.renderAccount(w, r, u, "That address is already verified.", "")
 		return
 	}
 	cfg := a.state.SMTP()
 	if !cfg.Configured() {
-		a.renderSettings(w, r, u, "", "Email sign-in is not configured on this router.")
+		a.renderAccount(w, r, u, "", "Email sign-in is not configured on this router.")
 		return
 	}
 	a.sendVerification(w, r, cfg, u.Username, fresh.Email)
 }
 
 // sendVerification issues a verification link and reports the outcome on the
-// settings page. Unlike a sign-in link this one is sent synchronously: the user
+// Account page. Unlike a sign-in link this one is sent synchronously: the user
 // is looking at the page that asked for it, and a relay that rejects the message
 // should say so here rather than in a log the user cannot read. There is no
 // enumeration concern — the address is one they just typed into their own
@@ -197,7 +197,7 @@ func (a *Admin) sendVerification(w http.ResponseWriter, r *http.Request, cfg SMT
 	u, _ := a.state.LookupUser(username)
 	base, ok := a.mailBaseURL(r)
 	if !ok {
-		a.renderSettings(w, r, u, "", "Address saved, but not verified. "+noMailHost)
+		a.renderAccount(w, r, u, "", "Address saved, but not verified. "+noMailHost)
 		return
 	}
 	a.authTokens.revoke(username, purposeVerify)
@@ -207,11 +207,11 @@ func (a *Admin) sendVerification(w http.ResponseWriter, r *http.Request, cfg SMT
 		verifyBody(a.name, username, link), time.Now())
 	if err != nil {
 		a.log.Error("admin: send verification mail", "user", username, "error", err)
-		a.renderSettings(w, r, u, "",
+		a.renderAccount(w, r, u, "",
 			"Address saved, but the verification email could not be sent: "+err.Error())
 		return
 	}
-	a.renderSettings(w, r, u,
+	a.renderAccount(w, r, u,
 		"A verification link has been sent to "+email+". Follow it to finish enabling email sign-in.", "")
 }
 
@@ -225,7 +225,7 @@ func (a *Admin) sendVerification(w http.ResponseWriter, r *http.Request, cfg SMT
 func (a *Admin) handleEmailVerify(w http.ResponseWriter, r *http.Request) {
 	entry, ok := a.authTokens.lookup(r.FormValue("token"), purposeVerify)
 	if !ok {
-		a.renderLogin(w, r, "", "That verification link is invalid or has expired. Request a new one from Settings.")
+		a.renderLogin(w, r, "", "That verification link is invalid or has expired. Request a new one from your account page.")
 		return
 	}
 	u, found := a.state.LookupUser(entry.Username)
@@ -243,9 +243,9 @@ func (a *Admin) handleEmailVerify(w http.ResponseWriter, r *http.Request) {
 		a.state.RecordAudit(u.Username, "auth.email.verify", entry.Email, a.clientIP(r))
 	}
 	// Whoever followed the link may not be signed in here, so send them to the
-	// login page with the good news rather than to a settings page they cannot see.
+	// login page with the good news rather than to an account page they cannot see.
 	if _, signedIn := a.sessionUser(r); signedIn {
-		http.Redirect(w, r, "/portal/settings", http.StatusFound)
+		http.Redirect(w, r, "/portal/account#signin-methods", http.StatusFound)
 		return
 	}
 	a.renderLogin(w, r, entry.Email+" is verified. You can now sign in with an email link.", "")

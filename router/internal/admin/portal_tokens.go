@@ -451,7 +451,7 @@ type clientJSON struct {
 }
 
 func clientsJSON(p ClientTokensPage) []clientJSON {
-	rows := p.Tokens
+	var rows []ClientTokenRow
 	for _, g := range p.Groups {
 		rows = append(rows, g.Tokens...)
 	}
@@ -467,7 +467,7 @@ func clientsJSON(p ClientTokensPage) []clientJSON {
 	return out
 }
 
-// --- Settings > Account ---
+// --- The Account page ---
 
 // tokenPermissionChoices lists what the signed-in user can give a token: each
 // permission a token may have that they hold themselves.
@@ -509,7 +509,7 @@ var portalTokenName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$`)
 func (a *Admin) handlePortalTokenCreate(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	secret, msg := a.createPortalToken(r, u)
-	a.renderSettingsWith(w, r, u, "", msg, func(p *SettingsPage) { p.NewPortalToken = secret })
+	a.renderAccountWith(w, r, u, "", msg, secret)
 }
 
 func (a *Admin) createPortalToken(r *http.Request, u User) (secret, errMsg string) {
@@ -563,12 +563,12 @@ func (a *Admin) handlePortalTokenRevoke(w http.ResponseWriter, r *http.Request) 
 	name, err := a.state.RevokePortalToken(u.Username, r.PostFormValue("token_hash"))
 	switch {
 	case err != nil:
-		a.renderSettings(w, r, u, "", "Token not revoked: "+err.Error())
+		a.renderAccount(w, r, u, "", "Token not revoked: "+err.Error())
 	case name == "":
-		a.renderSettings(w, r, u, "", "You have no such token. It may have been revoked already.")
+		a.renderAccount(w, r, u, "", "You have no such token. It may have been revoked already.")
 	default:
 		a.audit(r, "portal_token.revoke", name)
-		a.renderSettings(w, r, u, "Token "+name+" revoked.", "")
+		a.renderAccount(w, r, u, "Token "+name+" revoked.", "")
 	}
 }
 

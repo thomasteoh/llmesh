@@ -23,14 +23,14 @@ import (
 func clientStatusBadge(connCount int, hasLastSeen bool) (status, class, label string) {
 	switch {
 	case connCount == 1:
-		return "connected", "connected", "● connected"
+		return "connected", "ok", "● connected"
 	case connCount > 1:
 		s := fmt.Sprintf("%d connected", connCount)
-		return s, "multi_connected", "● " + s
+		return s, "ok", "● " + s
 	case hasLastSeen:
-		return "offline", "offline", "○ offline"
+		return "offline", "warn", "○ offline"
 	default:
-		return "never_connected", "never_connected", "○ never connected"
+		return "never_connected", "", "○ never connected"
 	}
 }
 
@@ -62,19 +62,31 @@ type StatRow struct {
 
 type DashboardPage struct {
 	basePage
-	TotalRequests int64
+	dashboardCounts
+	Models     []ModelViewRow // what is served, as the viewer can use it
+	Clients    []ClientRow
+	QueueItems []QueuedJobRow // the waiting requests the viewer may see
+}
+
+// dashboardCounts are the figures at the top of the Dashboard. Each counts
+// only what the viewer may see, so it agrees with the page it links to.
+type dashboardCounts struct {
 	ActiveClients int
 	APIKeyCount   int
-	TokenCount    int
-	Models        []ModelViewRow  // what is served, as the viewer can use it
-	AliasChains   []AliasChainRow // alias → ordered fallback chain (for the preference UI)
-	Clients       []ClientRow
-	StatsByModel  []StatRow
-	QueueLen      int
-	QueueItems    []QueuedJobRow // filtered to the jobs the viewer may see
-	// CanManageAliases draws the alias controls; shared with the poll's
-	// fragment data, which carries the same flag.
+	// TotalRequests is router-wide, so it is shown only where SeesAllUsage.
+	TotalRequests int64
+	SeesAllUsage  bool
+}
+
+// AliasesPage lists every alias the viewer can use, or manage.
+type AliasesPage struct {
+	basePage
+	AliasChains []AliasChainRow
+	Models      []ModelViewRow // offered when adding a target
+	// CanManageAliases draws the controls; shared with the poll's fragment
+	// data, which carries the same flag.
 	CanManageAliases bool
+	FormError        string
 }
 
 // AliasChainRow is one alias and its preference-ordered targets, for the
@@ -89,7 +101,10 @@ type AliasChainRow struct {
 // AliasTargetRow is one model in an alias's chain, decorated for display.
 type AliasTargetRow struct {
 	Model string
-	Tier  int  // preference tier as stored; lower is preferred
+	Tier  int // preference tier as stored; lower is preferred
+	// Order is the tier's place in the chain in words. Stored tiers may skip
+	// numbers, so the second to be tried is not always tier 1.
+	Order string
 	Live  bool // a connected client currently serves this model
 	// Shared marks a target that shares its tier with another target, meaning the
 	// two are load-spread rather than ordered. Worth surfacing, since it is the
@@ -101,6 +116,7 @@ type AliasTargetRow struct {
 
 type ClientRow struct {
 	Name        string
+	Connected   bool
 	Status      string // "connected" | "offline" | "never_connected"
 	StatusClass string // CSS badge class
 	StatusLabel string // display label with symbol
@@ -118,6 +134,12 @@ type APIKeysPage struct {
 	NewKey    string
 	FormError string
 	Users     []string // all usernames, for admin "create on behalf of" datalist
+	CanCreate bool
+	// SeesAllKeys and SeesTeamKeys say whose keys the list holds besides the
+	// viewer's own.
+	SeesAllKeys  bool
+	SeesTeamKeys bool
+	Revocable    map[string]bool // by key hash
 	// CanSetPriority offers the priority choice when creating a key.
 	CanSetPriority bool
 	Budgets        map[string]BudgetView // by key hash
@@ -134,10 +156,10 @@ type ClientUserGroup struct {
 
 type ClientTokensPage struct {
 	basePage
-	Groups    []ClientUserGroup // admin view: tokens grouped by owner
-	Tokens    []ClientTokenRow  // non-admin view: own tokens only
+	Groups    []ClientUserGroup // the tokens the viewer may see, by owner
 	NewToken  string
 	FormError string
+	CanCreate bool
 	Users     []string // all usernames, for admin "create on behalf of" datalist
 }
 
@@ -240,6 +262,7 @@ type ClientTokenRow struct {
 	PerRequesterMax int
 	ReservedDefault int // reserved slots for models not listed ("*")
 	CanShare        bool
+	CanRevoke       bool
 }
 
 // buildConnRow assembles one live connection and the jobs it is running. Shared
@@ -519,24 +542,14 @@ type SettingsPage struct {
 	PortalHost string
 	Pricing    []ModelPricingRow
 	Currency   string
-	// Auth carries both halves of sign-in configuration: the router-wide
-	// settings only an admin sees, and the identities the viewing user has
-	// linked to their own account.
+	// Auth is the router-wide sign-in configuration. It also carries the
+	// viewer's own identities, which the Account page shows.
 	Auth AuthSettings
 
 	// Access management: every role (for the Users tab's picker and the Roles
-	// tab), the permission catalogue for the role editor, and the viewer's own
-	// sessions and teams for the Account tab.
+	// tab), and the permission catalogue for the role editor.
 	Roles            []RoleOption
 	PermissionGroups []PermissionGroup
-	MySessions       []SessionInfo
-	CurrentSession   string // id hash of the session viewing the page
-	MyTeams          []string
-	// The viewer's portal tokens, what they can give a new one, and the secret
-	// of one just made, shown this once.
-	PortalTokens     []PortalToken
-	TokenPermissions []PermissionGroup
-	NewPortalToken   string
 
 	// The Webhooks tab. OpenWebhook is the one to show unfolded.
 	Webhooks         []WebhookRow
@@ -721,12 +734,17 @@ func aliasChainRows(targets map[string][]types.AliasTarget, liveModels []string)
 	rows := make([]AliasChainRow, 0, len(targets))
 	for alias, ts := range targets {
 		out := make([]AliasTargetRow, 0, len(ts))
+		place := 0
 		for i, t := range ts {
+			if i == 0 || ts[i-1].Priority != t.Priority {
+				place++
+			}
 			shared := (i > 0 && ts[i-1].Priority == t.Priority) ||
 				(i+1 < len(ts) && ts[i+1].Priority == t.Priority)
 			out = append(out, AliasTargetRow{
 				Model:   t.Model,
 				Tier:    t.Priority,
+				Order:   ordinal(place),
 				Live:    live[t.Model],
 				Shared:  shared,
 				CanUp:   i > 0,
@@ -737,6 +755,22 @@ func aliasChainRows(targets map[string][]types.AliasTarget, liveModels []string)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Alias < rows[j].Alias })
 	return rows
+}
+
+// ordinal writes a place in an order: 1st, 2nd, 3rd, 4th.
+func ordinal(n int) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return strconv.Itoa(n) + suffix
 }
 
 func (a *Admin) newBasePage(page string, u User, r *http.Request) basePage {
@@ -809,6 +843,7 @@ func (a *Admin) dashboardClientRows(r *http.Request) []ClientRow {
 		row.Status, row.StatusClass, row.StatusLabel = clientStatusBadge(st.Connections, !st.LastSeen.IsZero())
 		var mods []string
 		if st.Connections > 0 {
+			row.Connected = true
 			mods = st.Models
 			for _, m := range mods {
 				fleet[m] = true
@@ -868,43 +903,53 @@ func summariseModels(mine []string, fleet map[string]bool) (label, title string)
 	return title, title
 }
 
-func (a *Admin) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	u := ctxGetUser(r)
-	clients := a.dashboardClientRows(r)
-	models := a.dashboardModels(r)
-	data := DashboardPage{
-		basePage:      a.newBasePage("dashboard", u, r),
-		TotalRequests: a.reqCount(),
-		ActiveClients: a.hub.ActiveClientCount(),
-		APIKeyCount:   a.state.APIKeyCount(),
-		TokenCount:    a.state.ClientTokenCount(),
-		Models:        models.Models,
-		AliasChains:   models.AliasChains,
-		Clients:       clients,
-		StatsByModel:  statsRows(a.stats),
-	}
-	data.CanManageAliases = a.canDo(r, "alias.manage")
-	if a.queue != nil {
-		snap := a.queue.Snapshot()
-		visible := a.filterQueue(r, snap)
-		canCancel := a.canDo(r, "queue.cancel")
-		data.QueueLen = len(snap) // total depth for header badge
-		data.QueueItems = make([]QueuedJobRow, 0, len(visible))
-		for _, req := range visible {
-			data.QueueItems = append(data.QueueItems, QueuedJobRow{
-				ID:            req.ID,
-				Owner:         req.Owner,
-				APIKeyLabel:   req.APIKeyLabel,
-				Model:         req.Model,
-				Priority:      priorityName(int(req.Priority)),
-				EnqueuedAt:    humanTime(req.EnqueuedAt),
-				EnqueuedAtISO: req.EnqueuedAt.UTC().Format(time.RFC3339),
-				WordCount:     req.WordCount,
-				CanCancel:     canCancel,
-			})
+// countsFor builds the Dashboard's figures, given the client rows it lists.
+// Shared by the page and its poll.
+func (a *Admin) countsFor(r *http.Request, clients []ClientRow) dashboardCounts {
+	c := dashboardCounts{APIKeyCount: len(a.visibleAPIKeys(r)), SeesAllUsage: a.canAny(r, "usage.view")}
+	for _, row := range clients {
+		if row.Connected {
+			c.ActiveClients++
 		}
 	}
-	a.render(w, "dashboard", data)
+	if c.SeesAllUsage {
+		c.TotalRequests = a.reqCount()
+	}
+	return c
+}
+
+// queueRows lists the waiting requests the viewer may see.
+func (a *Admin) queueRows(r *http.Request) []QueuedJobRow {
+	if a.queue == nil {
+		return nil
+	}
+	canCancel := a.canDo(r, "queue.cancel")
+	var rows []QueuedJobRow
+	for _, req := range a.filterQueue(r, a.queue.Snapshot()) {
+		rows = append(rows, QueuedJobRow{
+			ID:            req.ID,
+			Owner:         req.Owner,
+			APIKeyLabel:   req.APIKeyLabel,
+			Model:         req.Model,
+			Priority:      priorityName(int(req.Priority)),
+			EnqueuedAt:    humanTime(req.EnqueuedAt),
+			EnqueuedAtISO: req.EnqueuedAt.UTC().Format(time.RFC3339),
+			WordCount:     req.WordCount,
+			CanCancel:     canCancel,
+		})
+	}
+	return rows
+}
+
+func (a *Admin) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	clients := a.dashboardClientRows(r)
+	a.render(w, "dashboard", DashboardPage{
+		basePage:        a.newBasePage("dashboard", ctxGetUser(r), r),
+		dashboardCounts: a.countsFor(r, clients),
+		Models:          a.dashboardModels(r).Models,
+		Clients:         clients,
+		QueueItems:      a.queueRows(r),
+	})
 }
 
 // --- API Keys ---
@@ -926,10 +971,20 @@ func (a *Admin) renderAPIKeysWith(w http.ResponseWriter, r *http.Request, u User
 
 		CanSetPriority: a.canSetKeyPriority(r),
 	}
+	page.CanCreate = len(page.Users) > 0 || a.can(r, "key.create", ownedResource("key", "", u.Username))
+	page.SeesAllKeys, page.Revocable = a.canAny(r, "key.view"), map[string]bool{}
+	for _, k := range page.Keys {
+		page.SeesTeamKeys = page.SeesTeamKeys || strings.HasPrefix(k.Owner, "team:")
+		page.Revocable[k.KeyHash] = a.can(r, "key.manage", ownedResource("key", k.KeyHash, k.Owner))
+	}
 	page.Budgets = a.keyBudgetViews(r, page.CSRFToken, page.Keys)
 	page.OwnBudget = a.budgetViewer(r, "")(ownerBudgetView(u.Username, "", "", false),
 		ownerSubject(u.Username), ownerSubject(u.Username), u.Username)
 	adjust(&page)
+	if !page.CanCreate {
+		// There is no form to put the reason under.
+		page.Error, page.FormError = page.FormError, ""
+	}
 	a.render(w, "api-keys", page)
 }
 
@@ -1092,6 +1147,7 @@ func (a *Admin) renderClientTokens(w http.ResponseWriter, r *http.Request, u Use
 			row.ReservedDefault = sh.ReservedSlots["*"]
 		}
 		row.CanShare = a.can(r, "client.share", ownedResource("client", t.TokenHash, t.Owner))
+		row.CanRevoke = a.can(r, "client.manage", ownedResource("client", t.TokenHash, t.Owner))
 		rows = append(rows, row)
 	}
 	page := ClientTokensPage{
@@ -1100,10 +1156,10 @@ func (a *Admin) renderClientTokens(w http.ResponseWriter, r *http.Request, u Use
 		FormError: formErr,
 	}
 	page.Users = a.ownerChoices(r, "client.create")
-	if a.canDo(r, "fleet.view") {
-		page.Groups = buildClientGroups(rows)
-	} else {
-		page.Tokens = rows
+	page.CanCreate = len(page.Users) > 0 || a.can(r, "client.create", ownedResource("client", "", u.Username))
+	page.Groups = buildClientGroups(rows)
+	if !page.CanCreate {
+		page.Error, page.FormError = page.FormError, ""
 	}
 	a.render(w, "clients", page)
 }
@@ -1292,6 +1348,14 @@ func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	// A script gets the reason as text; a person gets the page back with it.
+	fail := func(msg string) {
+		if _, token := w.(*tokenResponse); token {
+			http.Error(w, msg, http.StatusBadRequest)
+			return
+		}
+		a.renderAliases(w, r, "Not added: "+msg)
+	}
 	alias := strings.TrimSpace(r.FormValue("alias"))
 	model := strings.TrimSpace(r.FormValue("model"))
 	// Blank tier means tier 0, so adding a second target to an alias load-spreads
@@ -1300,20 +1364,20 @@ func (a *Admin) handleModelAliasCreate(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(r.FormValue("tier")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 {
-			http.Error(w, "tier must be a non-negative whole number", http.StatusBadRequest)
+			fail("tier must be a non-negative whole number")
 			return
 		}
 		tier = n
 	}
 	if alias != "" && model != "" {
 		if err := a.state.AddAliasWithPriority(alias, model, tier); err != nil {
-			http.Error(w, "could not add alias: "+err.Error(), http.StatusBadRequest)
+			fail(err.Error())
 			return
 		}
 		a.audit(r, "alias.create",
 			fmt.Sprintf("%s=%s@%d", alias, model, tier))
 	}
-	redirectOrRefresh(w, r, "/portal/")
+	redirectOrRefresh(w, r, "/portal/aliases")
 }
 
 // handleModelAliasReorder promotes or demotes one target within its alias's
@@ -1345,7 +1409,7 @@ func (a *Admin) handleModelAliasReorder(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	a.audit(r, "alias.reorder", alias+"="+model+" "+dir)
-	redirectOrRefresh(w, r, "/portal/")
+	redirectOrRefresh(w, r, "/portal/aliases")
 }
 
 func (a *Admin) handleModelAliasDelete(w http.ResponseWriter, r *http.Request) {
@@ -1368,13 +1432,13 @@ func (a *Admin) handleModelAliasDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		a.audit(r, "alias.delete_group", alias)
 	}
-	// Redirect back to the originating page (dashboard or clients)
+	// Back to the page the form was on.
 	ref := r.FormValue("ref")
 	if ref == "clients" {
 		redirectOrRefresh(w, r, "/portal/clients")
 		return
 	}
-	redirectOrRefresh(w, r, "/portal/")
+	redirectOrRefresh(w, r, "/portal/aliases")
 }
 
 // --- Help ---
@@ -1392,6 +1456,12 @@ func (a *Admin) handleHelp(w http.ResponseWriter, r *http.Request) {
 
 func (a *Admin) handleSettings(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
+	// Someone with no panel here followed a link from before the Account page
+	// split off. A browser keeps the #fragment over the redirect.
+	if !a.hasSettings(r) {
+		http.Redirect(w, r, "/portal/account", http.StatusFound)
+		return
+	}
 	a.renderSettings(w, r, u, "", "")
 }
 
@@ -1425,16 +1495,6 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 	if err != nil {
 		a.log.Error("admin: usage models query", "error", err)
 	}
-	mySessions, _ := a.state.Sessions(u.Username)
-	current := ""
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		current = hashToken(c.Value)
-	}
-	myTeams, _ := a.state.TeamsOf(u.Username)
-	myTokens, err := a.state.PortalTokens(u.Username)
-	if err != nil {
-		a.log.Error("admin: portal tokens query", "error", err)
-	}
 	actions := authz.Actions()
 	sort.Strings(actions)
 	page := SettingsPage{
@@ -1449,11 +1509,6 @@ func (a *Admin) renderSettingsWith(w http.ResponseWriter, r *http.Request, u Use
 
 		Roles:            a.roleOptions(),
 		PermissionGroups: permissionGroups(),
-		MySessions:       mySessions,
-		CurrentSession:   current,
-		MyTeams:          myTeams,
-		PortalTokens:     myTokens,
-		TokenPermissions: a.tokenPermissionChoices(r),
 		ModelRules:       a.modelRules(),
 
 		Policies:       a.policyRows(),
@@ -1757,30 +1812,30 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	newPw := r.FormValue("new")
 	confirm := r.FormValue("confirm")
 	if newPw != confirm {
-		a.renderSettings(w, r, u, "", "New passwords do not match.")
+		a.renderAccount(w, r, u, "", "New passwords do not match.")
 		return
 	}
 	// Re-fetch from store to get current hash (context copy may be stale after a prior change).
 	fresh, ok := a.state.LookupUser(u.Username)
 	if !ok {
-		a.renderSettings(w, r, u, "", "Internal error.")
+		a.renderAccount(w, r, u, "", "Internal error.")
 		return
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(fresh.PasswordHash), []byte(current)); err != nil {
-		a.renderSettings(w, r, u, "", "Current password is incorrect.")
+		a.renderAccount(w, r, u, "", "Current password is incorrect.")
 		return
 	}
 	if err := checkNewPassword(newPw); err != nil {
-		a.renderSettings(w, r, u, "", err.Error())
+		a.renderAccount(w, r, u, "", err.Error())
 		return
 	}
 	hash, err := HashPassword(newPw)
 	if err != nil {
-		a.renderSettings(w, r, u, "", "Internal error.")
+		a.renderAccount(w, r, u, "", "Internal error.")
 		return
 	}
 	if err := a.state.UpdateUser(u.Username, func(user *User) { user.PasswordHash = hash }); err != nil {
-		a.renderSettings(w, r, u, "", "Password not changed: "+err.Error())
+		a.renderAccount(w, r, u, "", "Password not changed: "+err.Error())
 		return
 	}
 	// Whoever knew the old password may hold a session; keep only this one.
@@ -1790,7 +1845,7 @@ func (a *Admin) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.state.RevokeSessions(u.Username, keep)
 	a.audit(r, "user.password_change", u.Username)
-	a.renderSettings(w, r, u, "Password updated. Your other sessions have been signed out.", "")
+	a.renderAccount(w, r, u, "Password updated. Your other sessions have been signed out.", "")
 }
 
 func (a *Admin) handleAddUser(w http.ResponseWriter, r *http.Request) {
@@ -1892,7 +1947,7 @@ func (a *Admin) handleUserResetPassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if target == u.Username {
-		a.renderSettings(w, r, u, "", "Use Change Password to update your own account.")
+		a.renderSettings(w, r, u, "", "Change your own password on your account page.")
 		return
 	}
 	if _, ok := a.state.LookupUser(target); !ok {

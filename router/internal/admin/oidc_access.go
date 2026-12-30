@@ -208,7 +208,7 @@ func (a *Admin) completeOIDCLogin(w http.ResponseWriter, r *http.Request, p oaut
 	if !ok {
 		if !cfg.Provision {
 			a.log.Info("admin: sign-in refused for unlinked account", "provider", p.key, "label", ident.Label)
-			a.renderLogin(w, r, "", "That "+p.name+" account is not linked to an llmesh account. Sign in with your password, then link it under Settings.")
+			a.renderLogin(w, r, "", "That "+p.name+" account is not linked to an llmesh account. Sign in with your password, then link it on your account page.")
 			return
 		}
 		var err error
