@@ -57,4 +57,8 @@ func TestShutdownFinishesBeforeExit(t *testing.T) {
 	if !strings.Contains(out.String(), "shutdown complete") {
 		t.Errorf("exited before the shutdown work was done:\n%s", out.String())
 	}
+	// Someone who stops the router and copies state.db alone must get everything.
+	if fi, err := os.Stat(filepath.Join(filepath.Dir(cfg), "state.db-wal")); err == nil && fi.Size() > 0 {
+		t.Errorf("%d bytes left outside the state file", fi.Size())
+	}
 }

@@ -393,5 +393,16 @@ func TestClientTokenCreationAndDownload(t *testing.T) {
 		if rr := postAs(t, a, "bob", "/", url.Values{"token": {tok}}, h); rr.Code != 200 || !strings.Contains(rr.Body.String(), tok) {
 			t.Errorf("download: %d %s", rr.Code, rr.Body.String())
 		}
+		for origin, want := range map[string]string{"http://box:53002": `"ws://`, "https://box": `"wss://`, "null": `"wss://`, "": `"wss://`} {
+			r := httptest.NewRequest("POST", "/", strings.NewReader(url.Values{"token": {tok}}.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", origin)
+			r.AddCookie(signIn(a, "bob"))
+			rr := httptest.NewRecorder()
+			a.requireAuth(h)(rr, r)
+			if !strings.Contains(rr.Body.String(), "router_url: "+want) {
+				t.Errorf("origin %q: want %s in %s", origin, want, rr.Body.String())
+			}
+		}
 	}
 }
