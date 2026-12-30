@@ -31,6 +31,7 @@
   --primary:     #e4e8e3;
   --on-primary:  #121412;
   --shadow:      0 4px 16px rgba(0, 0, 0, .5);
+  --chart-band: color-mix(in srgb, #338ced 32%, transparent);
   --chart-1: #338ced; --chart-2: #e76624; --chart-3: #00a888; --chart-4: #d28e05;
   --chart-5: #e24d8b; --chart-6: #0aac23; --chart-7: #9887ef; --chart-8: #eb6263;
   --chart-other: #7c857e;
@@ -61,6 +62,7 @@
   --primary:     #1b1f1d;
   --on-primary:  #ffffff;
   --shadow:      0 4px 16px rgba(20, 30, 20, .16);
+  --chart-band: color-mix(in srgb, #257de0 28%, transparent);
   --chart-1: #257de0; --chart-2: #f47230; --chart-3: #00b894; --chart-4: #f2a600;
   --chart-5: #ee7fac; --chart-6: #008a17; --chart-7: #6a4ce2; --chart-8: #ec4647;
   --chart-other: #9aa29b;
@@ -618,7 +620,16 @@ html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
 #perf-page.loading .perf-plot { opacity: .5; }
 .perf-plot { position: relative; margin-top: var(--sp-2); cursor: pointer; }
 .perf-svg { display: block; height: 170px; }
-.perf-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.perf-line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.perf-band { fill: var(--chart-band); shape-rendering: crispEdges; }
+.usage-totals[hidden] { display: none; }
+.usage-options { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.usage-options select { width: auto; min-height: 0; padding-top: 3px; padding-bottom: 3px; }
+.tip-note { margin-top: var(--sp-1); color: var(--muted); }
+.cell-two { display: inline-flex; flex-direction: column; }
+.cell-under { color: var(--muted); font-size: var(--fs-xs); }
+#pf-requests td { white-space: nowrap; }
+#pf-more { margin-top: var(--sp-3); }
 .perf-cross { stroke: var(--muted); stroke-width: 1; }
 .perf-selected { fill: var(--accent-soft); }
 .btn-link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; overflow-wrap: anywhere; }

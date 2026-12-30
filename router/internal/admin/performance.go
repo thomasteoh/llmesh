@@ -13,25 +13,20 @@ import (
 	"llmesh/pkg/types"
 )
 
-// perfRange is a period the Performance page offers and the width of its points.
+// perfRange is a period the Performance page offers, and the steps its charts
+// can be divided into. Each step is a multiple of the first.
 type perfRange struct {
 	Name, Label string
 	Length      time.Duration
-	Step        time.Duration
+	Steps       []string
 }
 
 var perfRanges = []perfRange{
-	{"1h", "1 hour", time.Hour, time.Minute},
-	{"6h", "6 hours", 6 * time.Hour, 5 * time.Minute},
-	{"24h", "24 hours", 24 * time.Hour, 15 * time.Minute},
-	{"7d", "7 days", 7 * 24 * time.Hour, 2 * time.Hour},
-	{"30d", "30 days", 30 * 24 * time.Hour, 8 * time.Hour},
-}
-
-// window is the period up to now, on whole steps.
-func (p perfRange) window(now time.Time) (since, until time.Time) {
-	until = now.UTC().Truncate(p.Step).Add(p.Step)
-	return until.Add(-p.Length), until
+	{"1h", "1 hour", time.Hour, []string{"1m", "5m", "15m"}},
+	{"6h", "6 hours", 6 * time.Hour, []string{"5m", "15m", "30m", "1h"}},
+	{"24h", "24 hours", day, []string{"15m", "1h", "3h", "6h"}},
+	{"7d", "7 days", 7 * day, []string{"1h", "3h", "6h", "1d"}},
+	{"30d", "30 days", 30 * day, []string{"6h", "1d", "7d"}},
 }
 
 // A speed over a handful of tokens is mostly timer noise.
@@ -98,6 +93,15 @@ type perfGroup struct {
 	values                    [5][]float64 // by perfMeasures
 }
 
+// merge adds the attempts of another group.
+func (g *perfGroup) merge(o *perfGroup) {
+	g.Requests, g.Failed, g.Stopped = g.Requests+o.Requests, g.Failed+o.Failed, g.Stopped+o.Stopped
+	g.prompt, g.cached = g.prompt+o.prompt, g.cached+o.cached
+	for i := range g.values {
+		g.values[i] = append(g.values[i], o.values[i]...)
+	}
+}
+
 func (g *perfGroup) add(a *types.Attempt) {
 	g.Requests++
 	switch {
@@ -147,10 +151,14 @@ type perfLine struct {
 }
 
 type performanceJSON struct {
-	Range  string `json:"range"`
-	Since  int64  `json:"since"`
-	StepMS int64  `json:"step_ms"`
-	Points int    `json:"points"`
+	Range string `json:"range"`
+	// Since is when the first point begins, which is up to a step before the
+	// period does.
+	Since  int64    `json:"since"`
+	Step   string   `json:"step"`
+	StepMS int64    `json:"step_ms"`
+	Steps  []string `json:"steps"` // to choose from
+	Points int      `json:"points"`
 	// LogStart is when the log begins, if that is inside the period.
 	LogStart int64         `json:"log_start,omitempty"`
 	KeepsLog bool          `json:"keeps_log"`
@@ -200,7 +208,8 @@ func (a *Admin) readAttemptFilter(w http.ResponseWriter, r *http.Request) (f att
 		http.Error(w, "invalid range", http.StatusBadRequest)
 		return f, rng, false
 	}
-	f.since, f.until = rng.window(time.Now())
+	f.until = time.Now().UTC().Truncate(time.Second).Add(time.Second)
+	f.since = f.until.Add(-rng.Length)
 	f.model, f.client = q.Get("model"), q.Get("client")
 	f.owners = a.ownerScope(r, "usage.view")
 	// Client names say whose machines exist, which not everyone may know.
@@ -239,8 +248,17 @@ func (a *Admin) handlePerformanceJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seesClients := a.canDo(r, "fleet.view")
-
-	points := int(rng.Length / rng.Step)
+	step, okStep := readStep(r, rng.Steps)
+	offset, okTZ := readOffset(r)
+	if !okStep || !okTZ {
+		http.Error(w, "invalid step or tz", http.StatusBadRequest)
+		return
+	}
+	auto := step.Name == ""
+	if auto {
+		step = binSteps[rng.Steps[0]] // to be widened once the attempts are known
+	}
+	grid := newBins(f.since, f.until, step.Length, offset)
 	lines := map[string][]perfGroup{}
 	total := &perfGroup{}
 	byModel, byClient := map[string]*perfGroup{}, map[string]*perfGroup{}
@@ -255,9 +273,9 @@ func (a *Admin) handlePerformanceJSON(w http.ResponseWriter, r *http.Request) {
 	err := a.state.eachAttempt(f, "recent", requestLogMaxRows, func(at *types.Attempt) error {
 		name := lineOf(at)
 		if lines[name] == nil {
-			lines[name] = make([]perfGroup, points)
+			lines[name] = make([]perfGroup, grid.n)
 		}
-		if i := int(at.At.Sub(f.since) / rng.Step); i >= 0 && i < points {
+		if i, ok := grid.index(at.At); ok {
 			lines[name][i].add(at)
 		}
 		total.add(at)
@@ -294,7 +312,29 @@ func (a *Admin) handlePerformanceJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := performanceJSON{Range: rng.Name, Since: f.since.UnixMilli(), StepMS: rng.Step.Milliseconds(), Points: points, KeepsLog: a.RequestLogDays > 0,
+	if auto {
+		counts := make([]int, grid.n)
+		for _, groups := range lines {
+			for i := range groups {
+				counts[i] += groups[i].Requests
+			}
+		}
+		fine := grid
+		step = autoStep(fine, counts, max(1, min(len(lines), maxPerfSeries)), f.since, f.until, offset, rng.Steps)
+		grid = newBins(f.since, f.until, step.Length, offset)
+		for name, groups := range lines {
+			wide := make([]perfGroup, grid.n)
+			for i := range groups {
+				if j, ok := grid.index(fine.at(i)); ok && groups[i].Requests > 0 {
+					wide[j].merge(&groups[i])
+				}
+			}
+			lines[name] = wide
+		}
+	}
+	points := grid.n
+
+	out := performanceJSON{Range: rng.Name, Since: grid.start.UnixMilli(), Step: step.Name, StepMS: step.Length.Milliseconds(), Steps: rng.Steps, Points: points, KeepsLog: a.RequestLogDays > 0,
 		Total: total.summary(""), ByModel: summaries(byModel), ByClient: summaries(byClient),
 		BySize: []perfSummary{}, ByLoad: []perfSummary{}, Lines: []perfLine{}}
 	for i, b := range sizeBands {

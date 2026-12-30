@@ -5,7 +5,7 @@
   var page = document.getElementById('perf-page');
   if (!page) return;
 
-  var KEYS = ['range', 'model', 'client', 'split', 'sort', 'outcome', 'from', 'to'];
+  var KEYS = ['range', 'step', 'model', 'client', 'split', 'by', 'sort', 'outcome', 'from', 'to'];
   var state = {};
   new URLSearchParams(location.search).forEach(function(v, k) { if (KEYS.indexOf(k) >= 0) state[k] = v; });
   state.range = state.range || '24h';
@@ -15,6 +15,7 @@
   var byId = function(id) { return document.getElementById(id); };
   var tip = byId('pf-tip');
   var data = null, dataSeq = 0, listSeq = 0;
+  var shown = window.innerWidth < 700 ? 10 : 20; // rows of the request list
   var colours = {}; // series name -> palette slot, for as long as the page is open
 
   function el(tag, cls, text) {
@@ -57,10 +58,6 @@
     if (seconds) o.second = '2-digit';
     return new Date(ms).toLocaleString(undefined, o);
   }
-  function tick(ms) {
-    var long = state.range === '7d' || state.range === '30d';
-    return new Date(ms).toLocaleString(undefined, long ? { day: 'numeric', month: 'short' } : { hour: '2-digit', minute: '2-digit' });
-  }
   function bucketStart(i) { return data.since + i * data.step_ms; }
 
   /* What a chart draws: [{name, color, values}], stacked bars for attempts. */
@@ -81,20 +78,8 @@
     if (!data.lines[0]) return [];
     return [
       { name: 'Median', color: 'var(--chart-1)', values: pick(data.lines[0], 'median') },
-      { name: 'Slowest 5%', color: 'var(--chart-2)', values: pick(data.lines[0], 'tail') },
+      { name: 'To the slowest 5%', color: 'var(--chart-band)', values: pick(data.lines[0], 'tail'), band: true },
     ];
-  }
-
-  // niceStep picks an axis step of 1, 2 or 5 times a power of ten, or for times
-  // above a minute one that divides minutes and hours.
-  function niceStep(max, time) {
-    var raw = max / 3;
-    if (time && max > 60000) {
-      var steps = [30, 60, 120, 300, 600, 1200, 1800, 3600];
-      for (var i = 0; i < steps.length; i++) if (raw <= steps[i] * 1000) return steps[i] * 1000;
-    }
-    var p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
-    return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
   }
 
   function legend(box, series) {
@@ -141,21 +126,22 @@
     var step = niceStep(max || 1, key === 'ttft' || key === 'queue' || key === 'run');
     if (bars) step = Math.max(1, step);
     var top = Math.ceil((max || 1) / step) * step;
-    var x = function(i) { return L + (W - L - R) * (i + 0.5) / n; };
+    var left = function(i) { return L + (W - L - R) * i / n; };
+    var x = function(i) { return left(i + 0.5); };
     var y = function(v) { return T + (H - T - B) * (1 - v / top); };
     for (var g = 0; g <= top + step / 2; g += step) {
       svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(g), y2: y(g) }, 'grid-line'));
       var t = svgEl('text', { x: L - 6, y: y(g) + 4, 'text-anchor': 'end' }, 'axis-label');
-      t.textContent = g === 0 ? '0' : fmt(key, g).replace(' tok/s', '/s').replace('.0', '');
+      t.textContent = g === 0 ? '0' : fmt(key, g).replace(' tok/s', '/s').replace(/(\.\d*?)0+(?=\D|$)/, '$1').replace(/\.(?=\D|$)/, '');
       svg.append(t);
     }
-    var ticks = Math.max(2, Math.min(6, Math.floor((W - L) / 80)));
-    for (var k = 0; k < ticks; k++) {
-      var at = Math.floor(n * k / ticks);
-      var tx = svgEl('text', { x: x(at), y: H - 6, 'text-anchor': k ? 'middle' : 'start' }, 'axis-label');
-      tx.textContent = tick(bucketStart(at));
+    timeTicks(data.since, data.step_ms, n, W - L - R).forEach(function(t) {
+      // A day or a week is named under its middle, an hour where it begins.
+      var at = data.step_ms >= DAY ? x(t.i) : left(t.i);
+      var tx = svgEl('text', { x: at, y: H - 6, 'text-anchor': at > W - R - 24 ? 'end' : 'middle' }, 'axis-label');
+      tx.textContent = t.text;
       svg.append(tx);
-    }
+    });
     if (bars) {
       var bw = Math.max(1, (W - L - R) / n - 2);
       for (var b = 0; b < n; b++) {
@@ -169,26 +155,15 @@
         });
       }
     } else {
-      // The tail first, so that the median is on top where they meet.
-      series.slice().reverse().forEach(function(s) {
-        var path = '', run = 0;
-        var dot = function(i) {
-          var c = svgEl('circle', { cx: x(i), cy: y(s.values[i]), r: 2.5 });
-          c.style.fill = s.color;
-          svg.append(c);
-        };
-        for (var i = 0; i <= n; i++) {
-          var v = i < n ? s.values[i] : null;
-          if (v === null) {
-            // A point with a gap on either side has no line to show it.
-            if (run === 1) dot(i - 1);
-            run = 0;
-            continue;
-          }
-          path += (run ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1);
-          run++;
-        }
-        var line = svgEl('path', { d: path }, 'perf-line');
+      var band = series.filter(function(s) { return s.band; })[0];
+      if (band) band.values.forEach(function(v, i) {
+        var m = series[0].values[i];
+        if (v === null || m === null || v === m) return;
+        svg.append(svgEl('rect', { x: left(i), width: Math.max(1, left(i + 1) - left(i)), y: y(Math.max(v, m)), height: Math.max(1, Math.abs(y(v) - y(m))) }, 'perf-band'));
+      });
+      series.forEach(function(s) {
+        if (s.band) return;
+        var line = svgEl('path', { d: stepPath(s.values, left, y) }, 'perf-line');
         line.style.stroke = s.color;
         svg.append(line);
       });
@@ -212,14 +187,18 @@
       p.cross.setAttribute('x1', p.x(i));
       p.cross.setAttribute('x2', p.x(i));
       p.cross.setAttribute('visibility', 'visible');
-      tip.replaceChildren(el('div', 'tip-title', when(bucketStart(i)) + ' to ' + new Date(bucketStart(i + 1)).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })));
+      tip.replaceChildren(el('div', 'tip-title', fmtPeriod(bucketStart(i), data.step_ms)));
       p.series.forEach(function(s) {
         var row = el('div', 'tip-row'), name = el('span', 'tip-name'), sw = el('span', 'tip-swatch');
         sw.style.background = s.color;
-        name.append(sw, el('span', '', s.name));
+        name.append(sw, el('span', '', s.band ? 'Slowest 5%' : s.name));
         row.append(name, el('b', 'tip-val', fmt(key, s.values[i])));
         tip.append(row);
       });
+      if (key !== 'attempts') {
+        var count = data.lines.reduce(function(n, l) { return n + l.attempts[i]; }, 0);
+        tip.append(el('div', 'tip-note', count === 0 ? 'No attempts' : count + (count === 1 ? ' attempt' : ' attempts')));
+      }
       tip.style.display = 'block';
       tip.style.left = Math.max(4, Math.min(cx + 14, window.innerWidth - tip.offsetWidth - 8)) + 'px';
       tip.style.top = Math.max(4, Math.min(cy + 14, window.innerHeight - tip.offsetHeight - 8)) + 'px';
@@ -289,7 +268,7 @@
       return [[label, name], ['Attempts', fmtNum(s.attempts)],
         ['Failed', table === 'size' ? '–' : s.failed ? s.failed + ' (' + (pct < 1 ? '<1' : Math.round(pct)) + '%)' : '0', s.failed ? 'num bad' : 'num'],
         ['Generation', fmt('generation', m.generation.median)], ['Slowest 5%', fmt('generation', m.generation.tail)],
-        ['First token', fmt('ttft', m.ttft.median)], ['Slowest 5%', fmt('ttft', m.ttft.tail)], ['Queue, slowest 5%', fmt('queue', m.queue.tail)],
+        ['First token', fmt('ttft', m.ttft.median)], ['Slowest 5%', fmt('ttft', m.ttft.tail)], ['Queue, slowest', fmt('queue', m.queue.tail)],
         ['Prompt speed', fmt('prompt', m.prompt.median)], ['Cached', s.cached_pct === null ? '–' : Math.round(s.cached_pct) + '%']];
     };
   }
@@ -318,6 +297,7 @@
     if (data.log_start) notes.push('The log starts at ' + when(data.log_start) + '.');
     if (data.dropped) notes.push('Charts show the busiest ' + data.lines.length + '; ' + data.dropped + ' more are in the table.');
     if (state.split) notes.push('Lines are medians.');
+    steps();
     if (data.router_timed > 0.01) notes.push(Math.max(1, Math.round(data.router_timed * 100)) + '% of speeds were timed by the router, because the model server did not report them.');
     byId('pf-note').textContent = notes.join(' ');
     byId('pf-attempts-hint').textContent = state.split ? 'Every attempt, however it ended.' : 'Every attempt, by how it ended.';
@@ -327,6 +307,15 @@
     rows('client', data.by_client, summaryCells('client', 'Client', 'client'));
     rows('size', data.by_size, summaryCells('size', 'Tokens'), 'No finished request reported its prompt size.');
     rows('load', data.by_load, summaryCells('load', 'Jobs'));
+  }
+
+  // The router offers steps that suit the range, and picks one if none is chosen.
+  function steps() {
+    var select = byId('pf-step'), chosen = data.steps.indexOf(state.step) >= 0 ? state.step : '';
+    var list = [new Option('Auto: per ' + STEP_NAMES[data.step], '')].concat(data.steps.map(function(s) { return new Option('Per ' + STEP_NAMES[s], s); }));
+    if (chosen) list[0].text = 'Auto';
+    if (Array.from(select.options, function(o) { return o.text; }).join() !== list.map(function(o) { return o.text; }).join()) select.replaceChildren.apply(select, list);
+    select.value = chosen;
   }
 
   function fail(e) {
@@ -343,7 +332,7 @@
   function loadCharts() {
     var seq = ++dataSeq;
     page.classList.add('loading');
-    return get('/portal/api/performance?' + query(['range', 'model', 'client', 'split'])).then(function(d) {
+    return get('/portal/api/performance?' + query(['range', 'step', 'model', 'client', 'split'], { tz: tzMinutes() })).then(function(d) {
       if (seq !== dataSeq) return; // something else has been chosen since
       data = d;
       byId('pf-error').hidden = true;
@@ -352,23 +341,34 @@
     }).catch(function(e) { if (seq === dataSeq) { page.classList.remove('loading'); fail(e); } });
   }
 
+  // two is a value with a lesser one under it.
+  function two(main, under) {
+    var box = el('span', 'cell-two');
+    box.append(main);
+    if (under) box.append(el('span', 'cell-under', under));
+    return box;
+  }
+
   function loadList() {
     var seq = ++listSeq, sees = !!byId('pf-client'), keys = ['range', 'model', 'client', 'sort', 'outcome', 'from', 'to'];
     byId('pf-export').href = '/portal/api/requests?' + query(keys, { format: 'csv' });
-    // On a phone each row is a block of lines.
-    var limit = window.innerWidth < 700 ? 10 : 50;
-    return get('/portal/api/requests?' + query(keys, { limit: limit })).then(function(d) {
+    // One more than is shown tells whether there are more.
+    return get('/portal/api/requests?' + query(keys, { limit: Math.min(500, shown + 1) })).then(function(d) {
       if (seq !== listSeq) return;
+      byId('pf-more').hidden = d.requests.length <= shown;
+      d.requests.length = Math.min(d.requests.length, shown);
       rows('requests', d.requests, function(r) {
-        var cells = [['Ended', when(r.at, true)], ['Model', r.model + (r.requested_as ? ' (as ' + r.requested_as + ')' : ''), 'text-mono cell-wrap']];
-        if (sees) cells.push(['Client', r.client, 'cell-wrap']);
+        var model = el('span', 'text-mono', r.model), where = [];
+        if (r.requested_as) where.push('as ' + r.requested_as);
+        if (sees) where.push(r.client);
+        var cells = [['Ended', when(r.at)], ['Model', two(model, where.join(', ')), '']];
         var how = FAILED[r.outcome] || (r.outcome === 'stopped' ? 'Stopped' : 'Finished');
         if (r.status) how += ' ' + r.status;
         if (r.finish_reason === 'length') how += ', cut off';
         if (r.attempt > 1) how += ', try ' + r.attempt;
-        cells.push(['User', r.user, 'cell-wrap'], ['Outcome', how, FAILED[r.outcome] ? 'bad' : ''],
+        cells.push(['User', r.user, ''], ['Outcome', how, FAILED[r.outcome] ? 'bad' : ''],
           ['Queue', fmt('queue', r.queue_ms)], ['First token', r.ttft_ms ? fmt('ttft', r.ttft_ms) : '–'], ['Response', fmt('run', r.run_ms)],
-          ['Prompt', fmtNum(r.prompt_tokens) + (r.cached_tokens ? ' (' + fmtNum(r.cached_tokens) + ' cached)' : '')], ['Answer', fmtNum(r.completion_tokens)],
+          ['Prompt', two(fmtNum(r.prompt_tokens), r.cached_tokens ? fmtNum(r.cached_tokens) + ' cached' : '')], ['Answer', fmtNum(r.completion_tokens)],
           ['Generation', r.gen_tok_per_sec ? fmt('generation', r.gen_tok_per_sec) : '–'], ['Jobs', String(r.running)]);
         return cells;
       }, state.outcome ? 'No failed attempts in this period.' : 'Nothing to list.');
@@ -387,8 +387,10 @@
   }
 
   function controls() {
-    page.querySelectorAll('[data-range], [data-split]').forEach(function(b) {
-      var on = 'range' in b.dataset ? b.dataset.range === state.range : b.dataset.split === (state.split || '');
+    var by = state.by || 'model';
+    page.querySelectorAll('[data-by-table]').forEach(function(t) { t.hidden = t.dataset.byTable !== by; });
+    page.querySelectorAll('[data-range], [data-split], [data-by]').forEach(function(b) {
+      var on = 'range' in b.dataset ? b.dataset.range === state.range : 'by' in b.dataset ? b.dataset.by === by : b.dataset.split === (state.split || '');
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', on);
     });
@@ -401,10 +403,18 @@
   page.addEventListener('click', function(e) {
     var b = e.target.closest('[data-range], [data-split]');
     if (!b) return;
-    if ('range' in b.dataset) state.range = b.dataset.range; else state.split = b.dataset.split;
+    if ('range' in b.dataset) { state.range = b.dataset.range; delete state.step; } else state.split = b.dataset.split;
     clearBucket();
     changed(true);
   });
+  byId('pf-step').onchange = function() { state.step = this.value; clearBucket(); changed(true); };
+  page.addEventListener('click', function(e) {
+    var b = e.target.closest('[data-by]');
+    if (!b) return;
+    state.by = b.dataset.by === 'model' ? '' : b.dataset.by;
+    changed(false);
+  });
+  byId('pf-more').onclick = function() { shown += 50; loadList(); };
   ['model', 'client'].forEach(function(k) {
     var s = byId('pf-' + k);
     if (s) s.onchange = function() { state[k] = s.value; changed(true); };

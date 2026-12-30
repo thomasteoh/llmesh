@@ -69,7 +69,7 @@ func TestPerformance_Percentiles(t *testing.T) {
 	short.DecodeTokens, short.TTFTMS = 2, 0
 	stopped := failed
 	stopped.Outcome, stopped.Number, stopped.QueueMS = types.OutcomeStopped, 2, 5000
-	got := performance(t, logAdmin(t, append(as, failed, short, stopped)...), root, "range=1h")
+	got := performance(t, logAdmin(t, append(as, failed, short, stopped)...), root, "range=1h&step=1m")
 
 	m := got.ByModel[0]
 	if m.Attempts != 103 || m.Failed != 1 || m.Stopped != 1 || *m.CachedPct != 75 {
@@ -93,7 +93,8 @@ func TestPerformance_Percentiles(t *testing.T) {
 			t.Error("a period with no requests has a speed")
 		}
 	}
-	if filled != 1 || got.Points != 60 || got.StepMS != 60_000 {
+	// An hour that begins inside a minute touches 61.
+	if filled != 1 || got.Points < 60 || got.Points > 61 || got.StepMS != 60_000 {
 		t.Errorf("filled %d of %d points of %d ms", filled, got.Points, got.StepMS)
 	}
 	if got.LogStart == 0 {

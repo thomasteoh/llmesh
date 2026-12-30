@@ -135,10 +135,14 @@
         <button class="seg-btn" data-usage-metric="prompt_tps" title="Prompt evaluation speed">Prompt speed</button>
         <button class="seg-btn" data-usage-metric="ttft" title="Time to first token">First token</button>
       </div>
+      <div class="usage-options">
+      <label for="usage-step" class="visually-hidden">Time each bar covers</label>
+      <select id="usage-step"></select>
       <div class="seg" id="usage-group" role="group" aria-label="Split by">
         <button class="seg-btn active" data-usage-group="model">By model</button>
         <button class="seg-btn" data-usage-group="user">By user</button>
         <button class="seg-btn" data-usage-group="key">By key</button>
+      </div>
       </div>
     </div>
     <div class="usage-chart-wrap">

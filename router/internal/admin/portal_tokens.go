@@ -82,9 +82,9 @@ type tokenRoute struct {
 // tokenRoutes is the whole of what portal tokens can do, and the Help page's
 // table of it.
 var tokenRoutes = []tokenRoute{
-	{"GET", "/portal/api/usage", []string{"usage.view"}, "range, group", "Token, request and cost figures over time"},
-	{"GET", "/portal/api/perf", []string{"usage.view"}, "range, group, metric", "Speed and waiting times over time"},
-	{"GET", "/portal/api/performance", []string{"usage.view"}, "range (1h, 6h, 24h, 7d, 30d), model, client, split (model, client)", "Speeds, waits and failures over time, with medians and the slowest 5%"},
+	{"GET", "/portal/api/usage", []string{"usage.view"}, "range (24h, 7d, 30d, 90d), group, step, tz", "Token, request and cost figures over time"},
+	{"GET", "/portal/api/perf", []string{"usage.view"}, "range (24h, 7d, 30d, 90d), group, metric, step, tz", "Speed and waiting times over time"},
+	{"GET", "/portal/api/performance", []string{"usage.view"}, "range (1h, 6h, 24h, 7d, 30d), model, client, split (model, client), step, tz", "Speeds, waits and failures over time, with medians and the slowest 5%"},
 	{"GET", "/portal/api/requests", []string{"usage.view"}, "range, from, to, model, client, outcome (failed), sort (recent, ttft, queue, run, generation), limit, format (csv)", "Single requests with their timings"},
 	{"GET", "/portal/api/jobs", []string{"job.view", "client.manage"}, "", "Requests running now"},
 	{"GET", "/portal/api/connections", []string{"client.view"}, "", "Connected clients"},

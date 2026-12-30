@@ -116,13 +116,14 @@ function initPanelSelect() {
 var _pollers = [];
 
 function poll(url, intervalMs, onData) {
-  var timer = null, busy = false, disposed = false;
+  var timer = null, busy = false, again = false, disposed = false;
   function resolveUrl() { return typeof url === 'function' ? url() : url; }
   function tick() {
     // One request at a time. setInterval does not wait, so a response slower
     // than the interval would otherwise overlap the next and the two could be
     // applied out of order, reviving rows the later one had already dropped.
-    if (busy || disposed) return;
+    if (disposed) return;
+    if (busy) { again = true; return; } // for what has been chosen since
     busy = true;
     fetch(resolveUrl())
       .then(function(r) { if (!r.ok) throw new Error('non-ok'); return r.json(); })
@@ -131,7 +132,7 @@ function poll(url, intervalMs, onData) {
       // flight, so the callback has to check for itself.
       .then(function(d) { if (!disposed) onData(d); })
       .catch(function() {})
-      .then(function() { busy = false; });
+      .then(function() { busy = false; if (again) { again = false; tick(); } });
   }
   function start() { if (!timer) { tick(); timer = setInterval(tick, intervalMs); } }
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
@@ -572,6 +573,68 @@ function fmtMoney(micro) {
 /* fmtMetricValue formats a chart/legend value for whichever metric is showing.
    The metric is passed in rather than read from state so a value can never be
    rendered in the unit of a metric the data on screen is not for. */
+/* ─── Chart periods ─────────────────────────────────────────── */
+
+var MINUTE = 60000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+var STEP_NAMES = { '1m': 'minute', '5m': '5 minutes', '15m': '15 minutes', '30m': '30 minutes', '1h': 'hour',
+  '3h': '3 hours', '6h': '6 hours', '1d': 'day', '7d': 'week' };
+
+/* tzMinutes is this clock ahead of UTC, which charts are lined up with. */
+function tzMinutes() { return -new Date().getTimezoneOffset(); }
+
+/* fmtPeriod names the time from ms to ms + step. */
+function fmtPeriod(ms, step) {
+  var from = new Date(ms), to = new Date(ms + step), date = { weekday: 'short', day: 'numeric', month: 'short' }, time = { hour: '2-digit', minute: '2-digit' };
+  var text = step === DAY ? from.toLocaleDateString(undefined, date)
+    : step > DAY ? from.toLocaleDateString(undefined, date) + ' to ' + new Date(to - 1).toLocaleDateString(undefined, date)
+    : from.toLocaleDateString(undefined, date) + ', ' + from.toLocaleTimeString(undefined, time) + ' to ' + to.toLocaleTimeString(undefined, time);
+  return to > Date.now() ? text + ' (so far)' : text;
+}
+
+// niceStep picks an axis step of 1, 2 or 5 times a power of ten, or for times
+// above a minute one that divides minutes and hours.
+function niceStep(max, time) {
+  var raw = max / 3;
+  if (time && max > 60000) {
+    var steps = [30, 60, 120, 300, 600, 1200, 1800, 3600];
+    for (var i = 0; i < steps.length; i++) if (raw <= steps[i] * 1000) return steps[i] * 1000;
+  }
+  var p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+/* timeTicks picks what to write under a chart: the points that begin on whole
+   hours, days or weeks, as many as fit. Returns [{i, text}]. */
+function timeTicks(since, step, n, width) {
+  var every = [1, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 20160, 40320].map(function(m) { return m * MINUTE; });
+  var room = Math.max(2, Math.floor(width / 72)), gap = every[every.length - 1];
+  for (var k = 0; k < every.length; k++) {
+    if (every[k] >= step && every[k] % step === 0 && n * step / every[k] <= room) { gap = every[k]; break; }
+  }
+  var monday = 4 * DAY, out = [];
+  for (var i = 0; i < n; i++) {
+    var ms = since + i * step;
+    if ((ms + tzMinutes() * MINUTE - monday) % gap !== 0) continue;
+    var d = new Date(ms);
+    out.push({ i: i, text: gap >= DAY ? d.toLocaleDateString(undefined, n * step > 8 * DAY ? { day: 'numeric', month: 'short' } : { weekday: 'short', day: 'numeric' })
+      : d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) });
+  }
+  return out;
+}
+
+/* stepPath draws values as flat lines, each as wide as the time it covers, so
+   that one with nothing on either side is still seen. left and y map a point's
+   index and value to pixels; null is a gap. */
+function stepPath(values, left, y) {
+  var d = '', on = false;
+  values.forEach(function(v, i) {
+    if (v === null || v === undefined) { on = false; return; }
+    d += (on ? 'V' : 'M' + left(i).toFixed(1) + ' ') + y(v).toFixed(1) + 'H' + left(i + 1).toFixed(1);
+    on = true;
+  });
+  return d;
+}
+
 function fmtMetricValue(metric, v) {
   if (v === null || v === undefined) return '—';
   if (metric === 'ttft') return fmtDur(v);
@@ -580,31 +643,29 @@ function fmtMetricValue(metric, v) {
   return fmtNum(v);
 }
 
-/* fmtTick labels the time axis. Over several days the date is what places a
-   bar; the hour alone repeats and says nothing. */
-function fmtTick(b, range) {
-  if (range !== '7d') return fmtBucket(b, range === '24h');
-  return new Date(b).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
-}
-
-function fmtBucket(b, hourly) {
-  var d = new Date(hourly ? b : b + 'T00:00:00Z');
-  if (hourly) {
-    return d.toLocaleString(undefined, { weekday: 'short', day: 'numeric', hour: 'numeric' });
-  }
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-}
-
 function initUsage() {
   var svg = document.getElementById('usage-chart');
   if (!svg) return;
 
+  // The steps offered for each range, the default first; the same list as the router's.
+  var STEPS = { '24h': ['1h', '3h', '6h'], '7d': ['6h', '1h', '1d'], '30d': ['1d', '7d'], '90d': ['7d', '1d'] };
+  var stepSelect = document.getElementById('usage-step');
   var state = { range: '7d', group: 'model', metric: 'tokens', data: null, perf: null };
   try {
     state.range  = localStorage.getItem('llmesh-usage-range')  || state.range;
     state.group  = localStorage.getItem('llmesh-usage-group')  || state.group;
     state.metric = localStorage.getItem('llmesh-usage-metric') || state.metric;
   } catch (e) {}
+  if (!STEPS[state.range]) state.range = '7d';
+
+  /* currentStep is remembered for each range, since one that suits a day does
+     not suit a quarter. */
+  var chosenStep = {};
+  function currentStep() {
+    var s = chosenStep[state.range];
+    try { s = s || localStorage.getItem('llmesh-usage-step-' + state.range); } catch (e) {}
+    return STEPS[state.range].indexOf(s) >= 0 ? s : STEPS[state.range][0];
+  }
 
   /* chartData returns whichever payload backs the selected metric, or null when it
      has not arrived yet. The two share an envelope shape (range/buckets/series) so
@@ -617,6 +678,7 @@ function initUsage() {
      ms. The server echoes `metric` back precisely so this is checkable. */
   function chartData() {
     if (!isPerfMetric(state.metric)) return state.data;
+    if (state.perf && (state.perf.step !== currentStep() || state.perf.range !== state.range)) return null;
     if (!state.perf || state.perf.metric !== state.metric) return null;
     return state.perf;
   }
@@ -630,6 +692,9 @@ function initUsage() {
   }
 
   function syncButtons() {
+    var names = STEPS[state.range].slice().sort(function(a, b) { return parseInt(a, 10) * (a.slice(-1) === 'd' ? 24 : 1) - parseInt(b, 10) * (b.slice(-1) === 'd' ? 24 : 1); });
+    stepSelect.replaceChildren.apply(stepSelect, names.map(function(s) { return new Option('Per ' + STEP_NAMES[s], s); }));
+    stepSelect.value = currentStep();
     [['usage-range','data-usage-range',state.range],
      ['usage-group','data-usage-group',state.group],
      ['usage-metric','data-usage-metric',state.metric]].forEach(function(cfg) {
@@ -678,7 +743,7 @@ function initUsage() {
     var wrap = svg.parentElement;
     var W = Math.max(280, wrap.clientWidth);
     var H = 240;
-    var padL = 44, padR = 6, padT = 8, padB = 22;
+    var padL = 58, padR = 6, padT = 8, padB = 22;
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
     svg.removeAttribute('preserveAspectRatio');
     svg.innerHTML = '';
@@ -699,7 +764,10 @@ function initUsage() {
       });
       peaks.push(t);
     }
-    var maxV = Math.max.apply(null, [1].concat(peaks));
+    // The axis ends on a round number, with two to four lines on the way.
+    var most = Math.max.apply(null, peaks), yStep = niceStep(most || 1, metric === 'ttft');
+    if (!perf) yStep = Math.max(1, yStep);
+    var maxV = Math.ceil((most || 1) / yStep) * yStep;
 
     if (empty) {
       empty.textContent = perf
@@ -711,9 +779,8 @@ function initUsage() {
     var plotW = W - padL - padR, plotH = H - padT - padB;
     var ns = 'http://www.w3.org/2000/svg';
 
-    // Horizontal grid lines + y labels at 0 / half / max.
-    [0, 0.5, 1].forEach(function(f) {
-      var y = padT + plotH * (1 - f);
+    for (var g = 0; g <= maxV + yStep / 2; g += yStep) {
+      var y = yFor(g);
       var line = document.createElementNS(ns, 'line');
       line.setAttribute('class', 'grid-line');
       line.setAttribute('x1', padL); line.setAttribute('x2', W - padR);
@@ -723,62 +790,36 @@ function initUsage() {
       lbl.setAttribute('class', 'axis-label');
       lbl.setAttribute('x', padL - 6); lbl.setAttribute('y', y + 3.5);
       lbl.setAttribute('text-anchor', 'end');
-      lbl.textContent = fmtMetricValue(metric, Math.round(maxV * f));
+      lbl.textContent = g === 0 ? '0' : fmtMetricValue(metric, g).replace(' tok/s', '/s').replace(/(\.\d*?)0+(?=\D|$)/, '$1').replace(/\.(?=\D|$)/, '');
       svg.appendChild(lbl);
-    });
+    }
 
     var slot = plotW / n;
     var barW = Math.max(1, Math.min(slot * 0.72, 40));
 
-    // X labels: ~6 evenly spaced.
-    var step = Math.max(1, Math.ceil(n / 6));
-    for (var bi = 0; bi < n; bi += step) {
+    // A day or a week is named under its middle, an hour where it begins.
+    var under = d.step_ms >= DAY ? slot / 2 : 0;
+    timeTicks(Date.parse(d.buckets[0]), d.step_ms, n, plotW).forEach(function(t) {
+      var at = padL + slot * t.i + under;
       var tx = document.createElementNS(ns, 'text');
       tx.setAttribute('class', 'axis-label');
-      tx.setAttribute('x', padL + slot * bi + slot / 2);
+      tx.setAttribute('x', at);
       tx.setAttribute('y', H - 7);
-      tx.setAttribute('text-anchor', 'middle');
-      tx.textContent = fmtTick(d.buckets[bi], d.range);
+      tx.setAttribute('text-anchor', at > W - padR - 24 ? 'end' : 'middle');
+      tx.textContent = t.text;
       svg.appendChild(tx);
-    }
+    });
 
     function yFor(v) { return padT + plotH * (1 - v / maxV); }
 
     if (perf) {
-      // One polyline per series. A null value ends the current run and starts a
-      // fresh one after the gap, so idle periods read as absent rather than slow.
+      // A period with no requests is a gap, which is not the same as slow.
       series.forEach(function(s, si) {
-        var vals = seriesValues(s) || [];
-        var colour = usageColor(si, s.name);
-        var run = [];
-        function flushRun() {
-          if (run.length === 1) {
-            // A lone point has no segment to draw; mark it so it stays visible.
-            var dot = document.createElementNS(ns, 'circle');
-            dot.setAttribute('class', 'perf-point');
-            dot.setAttribute('cx', run[0][0]); dot.setAttribute('cy', run[0][1]);
-            dot.setAttribute('r', 2);
-            dot.setAttribute('fill', colour);
-            svg.appendChild(dot);
-          } else if (run.length > 1) {
-            var pl = document.createElementNS(ns, 'polyline');
-            pl.setAttribute('class', 'perf-line');
-            pl.setAttribute('points', run.map(function(p) { return p[0] + ',' + p[1]; }).join(' '));
-            pl.setAttribute('fill', 'none');
-            pl.setAttribute('stroke', colour);
-            pl.setAttribute('stroke-width', '2');
-            pl.setAttribute('stroke-linejoin', 'round');
-            pl.setAttribute('stroke-linecap', 'round');
-            svg.appendChild(pl);
-          }
-          run = [];
-        }
-        for (var b = 0; b < n; b++) {
-          var v = vals[b];
-          if (v === null || v === undefined) { flushRun(); continue; }
-          run.push([padL + slot * b + slot / 2, yFor(v)]);
-        }
-        flushRun();
+        var path = document.createElementNS(ns, 'path');
+        path.setAttribute('class', 'perf-line');
+        path.setAttribute('d', stepPath(seriesValues(s) || [], function(i) { return padL + slot * i; }, yFor));
+        path.style.stroke = usageColor(si, s.name);
+        svg.appendChild(path);
       });
     } else {
       // Stacked bars.
@@ -842,14 +883,12 @@ function initUsage() {
     var totals = document.getElementById('usage-totals');
     if (totals) {
       totals.innerHTML = '';
+      totals.hidden = perf;
       /* Each entry is [value, label]. */
       var cur = d.currency ? ' ' + d.currency : '';
       var parts;
       if (perf) {
-        // Rates are window-wide figures rather than sums of the buckets.
-        parts = [[fmtNum(d.totals.samples), 'requests measured'],
-                 [fmtRate(d.totals.gen_tokens_per_sec), 'generation'],
-                 [fmtRate(d.totals.prompt_tokens_per_sec), 'prompt eval']];
+        parts = []; // the line below has them
       } else if (metric === 'cost') {
         /* Charged and estimated are never summed into one headline figure. A
            modelled number added to a real invoice produces something that is
@@ -933,11 +972,10 @@ function initUsage() {
     var t = e.target.closest('[data-bucket-idx]');
     if (!t) { tip.style.display = 'none'; return; }
     var b = parseInt(t.getAttribute('data-bucket-idx'), 10);
-    var hourly = d.range === '24h' || d.range === '7d';
     tip.innerHTML = '';
     var title = document.createElement('div');
     title.className = 'tip-title';
-    title.textContent = fmtBucket(d.buckets[b], hourly);
+    title.textContent = fmtPeriod(Date.parse(d.buckets[b]), d.step_ms);
     tip.appendChild(title);
     var any = false;
     (d.series || []).forEach(function(s, si) {
@@ -975,7 +1013,7 @@ function initUsage() {
   svg.addEventListener('mouseleave', function() { if (tip) tip.style.display = 'none'; });
 
   var usagePoller = poll(function() {
-    return '/portal/api/usage?range=' + encodeURIComponent(state.range) +
+    return '/portal/api/usage?range=' + encodeURIComponent(state.range) + '&step=' + currentStep() + '&tz=' + tzMinutes() +
            '&group=' + encodeURIComponent(state.group);
   }, 60000, function(d) {
     state.data = d;
@@ -987,13 +1025,21 @@ function initUsage() {
   // selects which series the chart half of the payload carries.
   var perfPoller = poll(function() {
     var m = isPerfMetric(state.metric) ? state.metric : 'gen_tps';
-    return '/portal/api/perf?range=' + encodeURIComponent(state.range) +
+    return '/portal/api/perf?range=' + encodeURIComponent(state.range) + '&step=' + currentStep() + '&tz=' + tzMinutes() +
            '&group=' + encodeURIComponent(state.group) +
            '&metric=' + encodeURIComponent(m);
   }, 60000, function(d) {
     state.perf = d;
     renderPerfTiles();
     if (isPerfMetric(state.metric)) render();
+  });
+
+  stepSelect.addEventListener('change', function() {
+    chosenStep[state.range] = stepSelect.value;
+    try { localStorage.setItem('llmesh-usage-step-' + state.range, stepSelect.value); } catch (e) {}
+    render();
+    usagePoller.tick();
+    perfPoller.tick();
   });
 
   document.addEventListener('click', function(e) {
