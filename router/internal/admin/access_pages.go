@@ -204,11 +204,13 @@ func (a *Admin) handleRoleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, p := range role.Permissions {
 		if perm, err := authz.ParsePermission(p); err == nil && !a.holdsPermission(r, perm) {
+			atField(w, "perm")
 			a.renderSettings(w, r, u, "", "You cannot grant "+p+", which you do not hold yourself.")
 			return
 		}
 	}
 	if err := a.state.SaveRole(role); err != nil {
+		atFieldOf(w, err)
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
@@ -337,6 +339,7 @@ func (a *Admin) handleTeamCreate(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
 	t, err := a.state.CreateTeam(r.FormValue("id"), r.FormValue("name"), r.FormValue("description"), u.Username)
 	if err != nil {
+		atFieldOf(w, err)
 		page := a.teamsPage(r, u, "", "")
 		page.FormError = err.Error()
 		a.render(w, "teams", page)
@@ -359,10 +362,12 @@ func (a *Admin) handleTeamMemberAdd(w http.ResponseWriter, r *http.Request) {
 	// maintainer could hand a restricted user a way around their
 	// restrictions. Maintainers may add plain members.
 	if maintainer && !a.canAny(r, "team.manage") {
+		atField(w, "maintainer")
 		a.renderTeams(w, r, u, "", "Only an admin can appoint team maintainers.")
 		return
 	}
 	if err := a.state.AddTeamMember(t.ID, username, maintainer); err != nil {
+		atFieldOf(w, err)
 		a.renderTeams(w, r, u, "", err.Error())
 		return
 	}
@@ -445,12 +450,14 @@ func (a *Admin) handleUserAttrs(w http.ResponseWriter, r *http.Request) {
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
+			atField(w, "attrs")
 			a.renderSettings(w, r, u, "", fmt.Sprintf("%q is not key=value.", line))
 			return
 		}
 		attrs[strings.TrimSpace(k)] = strings.TrimSpace(v)
 	}
 	if err := a.state.SetUserAttrs(target, attrs); err != nil {
+		atField(w, "attrs")
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}

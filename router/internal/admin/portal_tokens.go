@@ -508,46 +508,57 @@ var portalTokenName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$`)
 
 func (a *Admin) handlePortalTokenCreate(w http.ResponseWriter, r *http.Request) {
 	u := ctxGetUser(r)
-	secret, msg := a.createPortalToken(r, u)
+	secret, field, msg := a.createPortalToken(r, u)
+	if field != "" {
+		atField(w, field)
+	}
 	a.renderAccountWith(w, r, u, "", msg, secret)
 }
 
-func (a *Admin) createPortalToken(r *http.Request, u User) (secret, errMsg string) {
+func (a *Admin) createPortalToken(r *http.Request, u User) (secret, field, errMsg string) {
 	const failed = "Token not created: "
 	if err := r.ParseForm(); err != nil {
-		return "", failed + "the form could not be read."
+		return "", "", failed + "the form could not be read."
 	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	if !portalTokenName.MatchString(name) {
-		return "", failed + "give it a name of up to 48 letters, digits, spaces, dots, dashes and underscores."
+		return "", "name", failed + "give it a name of up to 48 letters, digits, spaces, dots, dashes and underscores."
 	}
 	days, err := strconv.Atoi(r.PostFormValue("expires_days"))
 	if err != nil || days < 1 || days > maxPortalTokenDays {
-		return "", failed + fmt.Sprintf("it must expire in 1 to %d days.", maxPortalTokenDays)
+		return "", "expires_days", failed + fmt.Sprintf("it must expire in 1 to %d days.", maxPortalTokenDays)
 	}
 	if len(r.PostForm["perm"]) == 0 {
-		return "", failed + "tick at least one permission."
+		return "", "perm", failed + "tick at least one permission."
 	}
 	perms, err := parseTokenPermissions(r.PostForm["perm"])
 	if err != nil {
-		return "", failed + err.Error() + "."
+		return "", "perm", failed + err.Error() + "."
 	}
 	for _, p := range perms {
 		if !a.canGiveToken(r, p) {
-			return "", failed + "you do not hold the permission " + p.String() + "."
+			return "", "perm", failed + "you do not hold the permission " + p.String() + "."
 		}
 	}
 	if secret, err = GenPortalTokenValue(u.Username); err != nil {
-		return "", failed + "no secret could be generated."
+		return "", "", failed + "no secret could be generated."
 	}
 	now := time.Now().UTC()
 	t := PortalToken{TokenHash: HashSecret(secret), TokenPrefix: SecretPrefix(secret), Name: name, Owner: u.Username,
 		Permissions: perms, CreatedAt: now, ExpiresAt: now.AddDate(0, 0, days)}
 	if err := a.state.AddPortalToken(t); err != nil {
-		return "", failed + err.Error() + "."
+		msg, field := failed+err.Error()+".", ""
+		tokens, _ := a.state.PortalTokens(u.Username)
+		for _, old := range tokens {
+			if old.Name == name {
+				field = "name"
+				msg += unseenSecret(old.CreatedAt, "revoke it and create it again")
+			}
+		}
+		return "", field, msg
 	}
 	a.audit(r, "portal_token.create", fmt.Sprintf("%s for %d days: %s", name, days, joinPermissions(perms)))
-	return secret, ""
+	return secret, "", ""
 }
 
 func joinPermissions(perms []authz.Permission) string {

@@ -317,10 +317,10 @@ func aliasBehaviourFromForm(form url.Values) (types.AliasBehaviour, error) {
 		}
 	}
 	if err := parseSettingLines(form.Get("defaults"), b.Defaults); err != nil {
-		return b, err
+		return b, inField("defaults", err)
 	}
 	if err := parseSettingLines(form.Get("fixed"), b.Fixed); err != nil {
-		return b, err
+		return b, inField("fixed", err)
 	}
 	switch format := form.Get("format"); format {
 	case "":
@@ -332,12 +332,12 @@ func aliasBehaviourFromForm(form url.Values) (types.AliasBehaviour, error) {
 			}
 		}
 		if len(b.Labels) == 0 {
-			return b, errors.New("list at least one label")
+			return b, inField("labels", errors.New("list at least one label"))
 		}
 	case "schema":
 		b.Schema = json.RawMessage(strings.TrimSpace(form.Get("schema")))
 		if !json.Valid(b.Schema) {
-			return b, errors.New("the schema is not valid JSON")
+			return b, inField("schema", errors.New("the schema is not valid JSON"))
 		}
 	default:
 		return b, fmt.Errorf("format must be labels, schema or blank, not %q", format)
@@ -346,12 +346,43 @@ func aliasBehaviourFromForm(form url.Values) (types.AliasBehaviour, error) {
 		if v := strings.TrimSpace(form.Get("retries")); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil {
-				return b, errors.New("retries must be a whole number")
+				return b, inField("retries", errors.New("retries must be a whole number"))
 			}
 			b.Retries = n
 		}
 	}
 	return b, nil
+}
+
+// inAliasField finds which field a behaviour was refused for, by checking each
+// part on its own. An error no single part explains is left as it is.
+func inAliasField(b types.AliasBehaviour, err error) error {
+	refused := func(part types.AliasBehaviour) bool {
+		_, e := behaviour.Compile(part)
+		return e != nil
+	}
+	for _, c := range commonSettings {
+		for _, set := range []map[string]json.RawMessage{b.Fixed, b.Defaults} {
+			if v, ok := set[c.Name]; ok && refused(types.AliasBehaviour{Defaults: map[string]json.RawMessage{c.Name: v}}) {
+				return inField(c.Name, err)
+			}
+		}
+	}
+	switch {
+	case refused(types.AliasBehaviour{Instructions: b.Instructions}):
+		return inField("instructions", err)
+	case refused(types.AliasBehaviour{Defaults: b.Defaults}):
+		return inField("defaults", err)
+	case refused(types.AliasBehaviour{Defaults: b.Fixed}):
+		return inField("fixed", err)
+	case b.Retries < 0 || b.Retries > behaviour.MaxRetries:
+		return inField("retries", err)
+	case refused(types.AliasBehaviour{Labels: b.Labels}):
+		return inField("labels", err)
+	case refused(types.AliasBehaviour{Schema: b.Schema}):
+		return inField("schema", err)
+	}
+	return err
 }
 
 func (a *Admin) handleAliasBehaviour(w http.ResponseWriter, r *http.Request) {
@@ -362,13 +393,16 @@ func (a *Admin) handleAliasBehaviour(w http.ResponseWriter, r *http.Request) {
 	alias := strings.TrimSpace(r.FormValue("alias"))
 	b, err := aliasBehaviourFromForm(r.PostForm)
 	if err == nil {
-		err = a.state.SetAliasBehaviour(alias, b)
+		if err = a.state.SetAliasBehaviour(alias, b); err != nil {
+			err = inAliasField(b, err)
+		}
 	}
 	if err != nil {
 		if _, token := w.(*tokenResponse); token || !a.state.isAlias(alias) {
 			http.Error(w, "could not save: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		atFieldOf(w, err)
 		a.renderAliasPage(w, r, alias, "Not saved: "+err.Error())
 		return
 	}
