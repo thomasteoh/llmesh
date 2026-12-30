@@ -22,27 +22,40 @@ tracks are not maintained.
 
 ## Deployment hardening
 
-llmesh is self-hosted and its security depends on how it is deployed:
+llmesh is self-hosted and its security depends on how it is deployed. The
+[security page](https://thomasteoh.github.io/llmesh/architecture/security/) of
+the documentation explains the design behind these points.
 
+- **Create the first account before others can reach the router.** While no
+  account exists, whoever opens the portal can create one, and it owns the
+  router.
+- **Decide who may reach the open endpoints.** `/health`, `/metrics` and
+  `/downloads/` need no credentials. The first two name the models being
+  served, with counts and speeds, but no user, key or client.
 - **Terminate TLS** in front of the router (reverse proxy) and set
-  `server.trust_proxy_headers: true` only when that proxy is trusted — this is
-  what lets per-IP rate limiting and the session cookie's `Secure` flag work
-  correctly. Leave it `false` when the router is directly exposed. With more
+  `server.trust_proxy_headers: true` only when that proxy is trusted. Per-IP rate
+  limiting and the session cookie's `Secure` flag then work from the headers it
+  sets. Leave it `false` when the router is directly exposed. With more
   than one proxy in a row, also set `server.trusted_proxy_hops`.
+- **Treat a client as able to read what it is sent.** The machine that runs a
+  request receives its prompt, though not the sender's name. A shared client
+  belongs to someone else, and a shim passes prompts to the API it is set up
+  for. Sharing settings and policies decide who may use which client.
 - **Keep API keys and client tokens secret.** They authenticate callers and
   workers respectively; anyone holding one can use the corresponding capability.
   The router stores only SHA-256 hashes of keys and tokens, so they cannot be
-  recovered from a stolen state database — but they are shown exactly once at
-  creation and travel in request headers, so protect them in transit and at
-  the caller.
+  recovered from a stolen state database. They are shown once, at creation, and
+  travel in request headers, so protect them in transit and at the caller.
 - **Guard the sign-in secrets in the state database.** OAuth client secrets
   (GitHub, Google, OpenID Connect), OIDC refresh tokens for revalidated
   accounts, and an SMTP password, if you configure those sign-in
-  methods, are stored in the settings table in plaintext — the router has no
-  key to encrypt them under that it would not also store beside them. None is
-  ever rendered back into the portal or written to the log, but anyone who can
-  read the database file can read them. Clear any of them from
-  **Settings → Sign-in** when rotating or decommissioning the credential.
+  methods, are stored in the state database as plain text, because the router has
+  no key to encrypt them under that it would not also store beside them. So
+  are webhook addresses and signing secrets. The portal does not show the
+  sign-in secrets again and the router does not log them, but anyone who can
+  read the database file can read them. Clear a sign-in secret from
+  **Settings → Sign-in** when you rotate or retire it, and delete a webhook
+  under **Settings → Webhooks**.
 - **Serve the portal over TLS before enabling email or OAuth sign-in.** A
   sign-in link is a bearer credential in transit; it lasts 15 minutes, works
   once, and is invalidated by requesting another, but over plain HTTP it is
@@ -52,7 +65,7 @@ llmesh is self-hosted and its security depends on how it is deployed:
 - **Provider roles take effect at sign-in, or at the next revalidation.**
   With OpenID Connect access control on, removing a user's role at the
   provider stops their next sign-in. Turn on revalidation to have llmesh
-  also disable the account — ending sessions and stopping keys — within
+  also disable the account, which ends its sessions and stops its keys, within
   the interval; otherwise disable the user here when access must end now.
 - **Allow token sign-in only for machine accounts.** With OpenID Connect on,
   subjects listed under *Machine accounts allowed to sign in with a token* can
@@ -63,7 +76,7 @@ llmesh is self-hosted and its security depends on how it is deployed:
   people, and give machine accounts the smallest role that works.
 - **Give portal tokens few permissions and a short life.** A portal token acts
   as the user who made it, within the permissions chosen for it, until it
-  expires or is revoked under **Settings → Account**. Signing out or changing
+  expires or is revoked on the user's **Account** page. Signing out or changing
   a password does not stop it; disabling the user does. An account managed by
   an identity provider and removed there loses its tokens only once it is
   disabled here, by revalidation or by you. API keys and clients that a token
@@ -92,13 +105,12 @@ llmesh is self-hosted and its security depends on how it is deployed:
   client already connected with one. Re-enabling restores them unchanged;
   deleting the user (only possible once disabled) destroys them.
 - **Restrict the local client API** (`local_api_addr`) to a loopback bind, or
-  set `local_api_token`, since it serves unauthenticated inference otherwise.
+  set `local_api_token`, since anyone who can reach it can run requests otherwise.
   It refuses browser requests, so a web page open on the machine cannot reach
   it through cross-site requests or DNS rebinding.
-- **Clients never update themselves.** A router cannot change the code running
-  on a client machine; upgrade a client by pulling a new image or replacing the
-  binary yourself.
+- **Upgrade clients and shims yourself,** by pulling a new image or replacing
+  the program. Neither updates itself.
 - **Containers run as non-root** (uid 10001) for the router, client, and shim
-  images. Keep it that way — for bind-mounted state, chown the host directory
+  images. For bind-mounted state, chown the host directory
   to 10001 (rootful docker) or map your user with
   `--userns=keep-id:uid=10001,gid=10001` (rootless podman).
