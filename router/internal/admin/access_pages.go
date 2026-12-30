@@ -3,6 +3,7 @@ package admin
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -164,22 +165,22 @@ func (a *Admin) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.FormValue("all_others") != "" {
 		if err := a.state.RevokeSessions(u.Username, keep); err != nil {
-			a.renderSettings(w, r, u, "", err.Error())
+			a.renderAccount(w, r, u, "", err.Error())
 			return
 		}
 		a.audit(r, "session.revoke_others", u.Username)
-		a.renderSettings(w, r, u, "Your other sessions have been signed out.", "")
+		a.renderAccount(w, r, u, "Your other sessions have been signed out.", "")
 		return
 	}
 	idHash := r.FormValue("session")
 	// Scoped to the user's own sessions: a hash belonging to anyone else
 	// matches no row.
 	if _, err := a.state.db.Exec(`DELETE FROM sessions WHERE id_hash = ? AND username = ?`, idHash, u.Username); err != nil {
-		a.renderSettings(w, r, u, "", err.Error())
+		a.renderAccount(w, r, u, "", err.Error())
 		return
 	}
 	a.audit(r, "session.revoke", u.Username)
-	a.renderSettings(w, r, u, "Session signed out.", "")
+	a.renderAccount(w, r, u, "Session signed out.", "")
 }
 
 // handleRoleSave creates or replaces a custom role.
@@ -283,6 +284,7 @@ type TeamsPage struct {
 	// Users is offered when adding a member.
 	Users     []string
 	CanCreate bool
+	FormError string // why a team was not created
 }
 
 func (a *Admin) handleTeams(w http.ResponseWriter, r *http.Request) {
@@ -290,6 +292,10 @@ func (a *Admin) handleTeams(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Admin) renderTeams(w http.ResponseWriter, r *http.Request, u User, flash, errMsg string) {
+	a.render(w, "teams", a.teamsPage(r, u, flash, errMsg))
+}
+
+func (a *Admin) teamsPage(r *http.Request, u User, flash, errMsg string) TeamsPage {
 	bp := a.newBasePage("teams", u, r)
 	bp.Flash, bp.Error = flash, errMsg
 	page := TeamsPage{basePage: bp, CanCreate: a.canDo(r, "team.create")}
@@ -309,10 +315,13 @@ func (a *Admin) renderTeams(w http.ResponseWriter, r *http.Request, u User, flas
 			Budget: budget(ownerBudgetView(owner, t.Name, "/portal/budgets/owner", canBudget),
 				ownerSubject(owner), ownerSubject(owner), owner)})
 	}
-	for _, us := range a.state.Users() {
-		page.Users = append(page.Users, us.Username)
+	// The names are for adding members, so only someone who can gets them.
+	if slices.ContainsFunc(page.Teams, func(t TeamRow) bool { return t.CanManage }) {
+		for _, us := range a.state.Users() {
+			page.Users = append(page.Users, us.Username)
+		}
 	}
-	a.render(w, "teams", page)
+	return page
 }
 
 // teamFromForm loads the team a team action targets and checks the user may
@@ -331,7 +340,9 @@ func (a *Admin) handleTeamCreate(w http.ResponseWriter, r *http.Request) {
 	t, err := a.state.CreateTeam(r.FormValue("id"), r.FormValue("name"), r.FormValue("description"), u.Username)
 	if err != nil {
 		atFieldOf(w, err)
-		a.renderTeams(w, r, u, "", err.Error())
+		page := a.teamsPage(r, u, "", "")
+		page.FormError = err.Error()
+		a.render(w, "teams", page)
 		return
 	}
 	a.audit(r, "team.create", t.ID)

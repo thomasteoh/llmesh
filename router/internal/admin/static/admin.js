@@ -61,7 +61,7 @@ function showHash(hash) {
     if (link) activateTab(link);
   }
   if (doc) showDoc(doc.id);
-  if (el.tagName === 'DETAILS') el.open = true;
+  for (var d = el.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
   if (el !== tab && el !== doc) el.scrollIntoView();
 }
 
@@ -72,12 +72,25 @@ function goToHash(hash) {
 }
 
 if (window.addEventListener) window.addEventListener('popstate', function() {
-  showHash(window.location.hash.slice(1) || firstPanel());
+  var hash = window.location.hash.slice(1);
+  if (!followMoved(hash)) showHash(hash || firstPanel());
 });
 
+/* firstPanel is the first the side list offers, whatever order the panels are
+   in. */
 function firstPanel() {
-  var p = document.querySelector('.tab-panel, .docs-section');
-  return p ? p.id : '';
+  var link = document.querySelector('.tab-btn[data-tab-target], .docs-link[data-doc]');
+  return link ? link.getAttribute('data-tab-target') || link.getAttribute('data-doc') : '';
+}
+
+/* movedPanels were sections of Settings and are now on the Account page, under
+   the same ids. The server never sees a #fragment, so it is followed here. */
+var movedPanels = ['tab-password', 'portal-tokens', 'portal-token-new'];
+
+function followMoved(hash) {
+  if (window.location.pathname !== '/portal/settings' || movedPanels.indexOf(hash) === -1) return false;
+  window.location.replace('/portal/account#' + hash);
+  return true;
 }
 
 /* openPanel is the panel on show, which the URL need not name: it names nothing
@@ -320,8 +333,8 @@ var _clientFilter = '', _clientPage = 0;
 /* ─── Dashboard polling ─────────────────────────────────────── */
 
 function initDashboard() {
-  var tbody = document.getElementById('client-tbody');
-  if (!tbody) return;
+  // The Dashboard, or the Aliases page, which shows one of its regions.
+  if (!document.getElementById('client-tbody') && !document.getElementById('alias-chains')) return;
 
   /* swapRegion replaces a region's contents with server-rendered markup.
      Skipped when the server sent what it sent last time, which is the usual
@@ -360,13 +373,16 @@ function initDashboard() {
     el = document.getElementById('req-count');      if (el) el.textContent = d.total_requests;
     el = document.getElementById('active-clients'); if (el) el.textContent = d.active_clients;
     el = document.getElementById('api-key-count');  if (el) el.textContent = d.api_key_count;
-    el = document.getElementById('token-count');    if (el) el.textContent = d.token_count;
+    el = document.getElementById('queue-count');    if (el) el.textContent = d.queue_count || '';
 
     // Which models are being served, and whether each alias target is
     // reachable, change as workers come and go — the same events the client
     // table below is polling for.
     swapRegion('active-models', d.active_models_html);
     swapRegion('alias-chains', d.alias_chains_html);
+
+    swapRegion('queue-tbody', d.queue_rows_html);
+    updateElapsed();
 
     swapRegion('client-tbody', d.client_rows_html);
 
@@ -1118,6 +1134,19 @@ document.addEventListener('click', function(e) {
     return;
   }
 
+  // The button in a page's header that opens the form under it
+  var opener = e.target.closest('[data-opens]');
+  if (opener && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    var target = document.getElementById(opener.getAttribute('data-opens'));
+    if (target) {
+      e.preventDefault();
+      target.open = !target.open;
+      var field = target.open && target.querySelector('input:not([type="hidden"]), select, textarea');
+      if (field) field.focus();
+    }
+    return;
+  }
+
   // Log category selector
   var logCatBtn = e.target.closest('[data-log-cat]');
   if (logCatBtn) {
@@ -1159,7 +1188,25 @@ document.addEventListener('click', function(e) {
   }
 });
 
+/* syncPageAction tells assistive technology whether the header's button has its
+   form open. The toggle event does not bubble, so it is caught going down. */
+function syncPageAction() {
+  document.querySelectorAll('[data-opens]').forEach(function(b) {
+    var target = document.getElementById(b.getAttribute('data-opens'));
+    b.setAttribute('role', 'button');
+    if (target) b.setAttribute('aria-expanded', target.open ? 'true' : 'false');
+  });
+}
+
+document.addEventListener('toggle', syncPageAction, true);
+
 document.addEventListener('keydown', function(e) {
+  // A link made into a button has to answer to the space bar too.
+  if (e.key === ' ' && e.target.closest && e.target.closest('[data-opens]')) {
+    e.preventDefault();
+    e.target.click();
+    return;
+  }
   if (e.key !== 'Escape') return;
   var links = document.getElementById('nav-links');
   if (!links || !links.classList.contains('open')) return;
@@ -1329,10 +1376,16 @@ function findForm(root, key) {
 
 /* pageState and restorePageState carry what the reader was doing over a swap:
    which <details> were open, which control had focus and where its cursor was. */
-function pageState(main) {
+function pageState(main, sent) {
   var active = document.activeElement;
   var state = { open: [], form: null, index: -1, hadFocus: !!active && main.contains(active) };
-  Array.prototype.forEach.call(main.querySelectorAll('details[id][open]'), function(d) { state.open.push(d.id); });
+  Array.prototype.forEach.call(main.querySelectorAll('details[id][open]'), function(d) {
+    // The server decides about a page's own form when that is what was sent:
+    // open again after an error, closed once it has done its job.
+    var done = sent && d.classList.contains('action-panel') &&
+      Array.prototype.some.call(d.querySelectorAll('form'), function(f) { return formKey(f) === sent.key; });
+    if (!done) state.open.push(d.id);
+  });
   if (state.hadFocus && active.form) {
     state.form = formKey(active.form);
     state.index = Array.prototype.indexOf.call(active.form.elements, active);
@@ -1547,7 +1600,7 @@ function swapMain(html, hash, sent) {
   var current = document.querySelector('main');
   if (!next || !current) throw new Error('no main');
   stopPollers();
-  var kept = pageState(current), edits = unsavedEdits(current, sent);
+  var kept = pageState(current, sent), edits = unsavedEdits(current, sent);
   // Another action was answered while this one was on its way. What that answer
   // showed once, a new key or a temporary password, has been on the page for a
   // moment at most, and this answer does not repeat it.
@@ -1802,8 +1855,12 @@ function initPage(hash) {
   initPanelSelect();
   syncAllEdited();
 
-  // Restore the settings or help panel the URL names.
-  showHash(hash === undefined ? window.location.hash.slice(1) : hash);
+  // Restore the settings or help panel the URL names, or open the first.
+  if (hash === undefined) hash = window.location.hash.slice(1);
+  if (followMoved(hash)) return;
+  showHash(hash);
+  if (!document.querySelector('.tab-panel.active, .docs-section.active')) showHash(firstPanel());
+  syncPageAction();
 
   // Give every code block a copy button.
   document.querySelectorAll('.docs-code').forEach(function(el, i) {

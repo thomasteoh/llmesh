@@ -18,11 +18,14 @@ type statRowJSON struct {
 }
 
 type dashboardJSON struct {
+	// The counts cover what the caller may see. TotalRequests is router-wide,
+	// and 0 for a caller who may not see everyone's usage.
 	TotalRequests int64 `json:"total_requests"`
 	ActiveClients int   `json:"active_clients"`
 	APIKeyCount   int   `json:"api_key_count"`
 	TokenCount    int   `json:"token_count"`
-	// The three refreshed regions, each rendered through the page's own
+	QueueCount    int   `json:"queue_count"`
+	// The refreshed regions, each rendered through the page's own
 	// templates, so the script swaps in markup it did not have to know how to
 	// build. The alias badges carry admin forms and CSRF tokens, which belong to
 	// the server; the client rows carry status-badge classes and fallbacks that
@@ -35,6 +38,7 @@ type dashboardJSON struct {
 	// alias→models, where the card needs model→aliases.
 	ClientRowsHTML   string        `json:"client_rows_html"`
 	ActiveModelsHTML string        `json:"active_models_html"`
+	QueueRowsHTML    string        `json:"queue_rows_html"`
 	AliasChainsHTML  string        `json:"alias_chains_html"`
 	StatsByModel     []statRowJSON `json:"stats_by_model,omitempty"`
 }
@@ -120,44 +124,51 @@ func (a *Admin) handleDashboardJSON(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	frag := dashboardFragmentData{
-		// Built by the same function the page uses, so a row the poll swaps in
+		// Built by the same functions the page uses, so a row the poll swaps in
 		// describes the fleet exactly as a rendered one does.
 		Clients:          a.dashboardClientRows(r),
 		Models:           models.Models,
+		QueueItems:       a.queueRows(r),
 		AliasChains:      models.AliasChains,
 		CanManageAliases: a.canDo(r, "alias.manage"),
 		CSRFToken:        csrf,
 	}
+	counts := a.countsFor(r, frag.Clients)
 
 	resp := dashboardJSON{
-		TotalRequests:    a.reqCount(),
-		ActiveClients:    a.hub.ActiveClientCount(),
-		APIKeyCount:      a.state.APIKeyCount(),
-		TokenCount:       a.state.ClientTokenCount(),
-		ClientRowsHTML:   a.renderDashboardFragment("client-rows", frag),
-		ActiveModelsHTML: a.renderDashboardFragment("active-models-list", frag),
-		AliasChainsHTML:  a.renderDashboardFragment("alias-chain-list", frag),
-		StatsByModel:     toStatRowJSON(statsRows(a.stats)),
+		TotalRequests:    counts.TotalRequests,
+		ActiveClients:    counts.ActiveClients,
+		APIKeyCount:      counts.APIKeyCount,
+		TokenCount:       len(frag.Clients),
+		QueueCount:       len(frag.QueueItems),
+		ClientRowsHTML:   a.renderFragment("dashboard", "client-rows", frag),
+		ActiveModelsHTML: a.renderFragment("dashboard", "active-models-list", frag),
+		QueueRowsHTML:    a.renderFragment("dashboard", "queue-rows", frag),
+		AliasChainsHTML:  a.renderFragment("aliases", "alias-chain-list", frag),
+	}
+	if counts.SeesAllUsage {
+		resp.StatsByModel = toStatRowJSON(statsRows(a.stats))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
 }
 
-// dashboardFragmentData is the subset of DashboardPage the refreshed templates
-// read, so the poll can render them without assembling a whole page.
+// dashboardFragmentData is what the refreshed templates of the Dashboard and
+// the Aliases page read, so the poll can render them without a whole page.
 type dashboardFragmentData struct {
 	Clients          []ClientRow
 	Models           []ModelViewRow
+	QueueItems       []QueuedJobRow
 	AliasChains      []AliasChainRow
 	CanManageAliases bool
 	CSRFToken        string
 }
 
-// renderDashboardFragment renders one of the Dashboard's named list templates.
+// renderFragment renders one of a page's named list templates.
 // Returns "" if rendering fails, which the page treats as "leave what is on
 // screen alone" rather than blanking a card.
-func (a *Admin) renderDashboardFragment(name string, data dashboardFragmentData) string {
-	t := a.tmpls["dashboard"]
+func (a *Admin) renderFragment(page, name string, data dashboardFragmentData) string {
+	t := a.tmpls[page]
 	if t == nil {
 		return ""
 	}

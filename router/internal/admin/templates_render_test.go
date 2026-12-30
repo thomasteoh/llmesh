@@ -113,6 +113,7 @@ func TestTemplatesRender(t *testing.T) {
 		d := base("api-keys")
 		d["NewKey"] = "sk-alice-abc123"
 		d["Users"] = []any{"alice", "bob"}
+		d["CanCreate"], d["Revocable"] = true, map[string]bool{"deadbeef": true}
 		d["Keys"] = []any{map[string]any{
 			"Owner": "alice", "Label": "prod", "KeyHash": "deadbeef", "KeyPrefix": "sk-alice-1a2b…",
 			"Priority": "high", "CreatedAt": now, "ExpiresAt": time.Time{}, "LastUsedAt": now, "Scope": KeyScope{},
@@ -147,9 +148,10 @@ func TestTemplatesRender(t *testing.T) {
 			AvgQueue: "18 ms", Est: true, WindowDesc: "24h",
 		}
 		row := map[string]any{
-			"Name": "macbook", "TokenHash": "aabbcc", "TokenPrefix": "ct-alice-1a2b…", "StatusClass": "connected",
+			"Name": "macbook", "TokenHash": "aabbcc", "TokenPrefix": "ct-alice-1a2b…", "StatusClass": "ok",
 			"StatusLabel": "● connected", "LastSeen": "", "IsRouter": false,
 			"CSRFToken":   "csrf",
+			"CanRevoke":   true,
 			"Connections": []any{conn},
 			"Models": []any{
 				map[string]any{"Name": "llama3", "Live": true, "OwnerSlots": 2,
@@ -162,11 +164,11 @@ func TestTemplatesRender(t *testing.T) {
 		// with no traffic exercises the nil-Perf path (routerRow, below).
 		singleRow := map[string]any{
 			"Name": "mini", "TokenHash": "112233", "TokenPrefix": "ct-alice-9z8y…",
-			"StatusClass": "connected", "StatusLabel": "● connected", "CSRFToken": "csrf",
+			"StatusClass": "ok", "StatusLabel": "● connected", "CSRFToken": "csrf",
 			"Perf": &ClientPerfRow{Requests: 1, GenTPS: "12.0 tok/s", WindowDesc: "24h"},
 		}
 		routerRow := map[string]any{
-			"Name": "downstream", "TokenHash": "ddeeff", "TokenPrefix": "ct-alice-3c4d…", "StatusClass": "connected",
+			"Name": "downstream", "TokenHash": "ddeeff", "TokenPrefix": "ct-alice-3c4d…", "StatusClass": "ok",
 			"StatusLabel": "● connected", "IsRouter": true, "CSRFToken": "csrf",
 		}
 		d := base("clients")
@@ -175,10 +177,11 @@ func TestTemplatesRender(t *testing.T) {
 		d["Groups"] = []any{map[string]any{
 			"Username": "alice", "HasLive": true, "Tokens": []any{row, singleRow, routerRow},
 		}}
-		// also exercise the non-admin flat view
+		d["CanCreate"] = true
+		// also exercise what a member gets
 		dFlat := base("clients")
 		dFlat["Can"] = allCaps(false)
-		dFlat["Tokens"] = []any{row, singleRow, routerRow}
+		dFlat["Groups"] = d["Groups"]
 		renderPage(t, "clients", d)
 		renderPage(t, "clients", dFlat)
 	})
@@ -188,35 +191,51 @@ func TestTemplatesRender(t *testing.T) {
 		d["TotalRequests"] = 10
 		d["ActiveClients"] = 1
 		d["APIKeyCount"] = 2
-		d["TokenCount"] = 3
+		d["SeesAllUsage"] = true
 		d["Models"] = []any{
 			map[string]any{"Name": "llama3", "Aliases": []string{"small"}, "State": "ready", "Free": 1, "Slots": 2,
 				"Context": contextWindow{Size: "8,192"}, "Modalities": []string{"text"}},
 			map[string]any{"Name": "qwen", "State": "denied", "Context": contextWindow{}},
 		}
-		// A chain covering every decorated state: a tied pair (shared tier, one
-		// reachable and one not) plus a lone fallback at the end.
-		d["AliasChains"] = []any{map[string]any{
-			"Alias": "chat", "Tags": []string{"instructions", "labels, checked"},
-			"Targets": []any{
-				map[string]any{"Model": "llama3", "Tier": 0, "Live": true, "Shared": true, "CanUp": false, "CanDown": true},
-				map[string]any{"Model": "mistral", "Tier": 0, "Live": false, "Shared": true, "CanUp": true, "CanDown": true},
-				map[string]any{"Model": "gpt-4o", "Tier": 1, "Live": true, "Shared": false, "CanUp": true, "CanDown": false},
-			},
-		}}
-		d["StatsByModel"] = []any{map[string]any{"Name": "llama3", "Requests": 5, "PromptTokens": 100, "CompletionTokens": 50}}
-		d["StatsByUser"] = []any{map[string]any{"Name": "alice", "Requests": 5, "PromptTokens": 100, "CompletionTokens": 50}}
 		d["Clients"] = []any{map[string]any{
-			"Name": "alice/macbook", "StatusClass": "connected", "StatusLabel": "● connected",
+			"Name": "alice/macbook", "StatusClass": "ok", "StatusLabel": "● connected",
 			"LastSeen": "", "Models": "llama3", "Version": "v1.2.3",
 		}}
-		d["QueueLen"] = 1
 		d["QueueItems"] = []any{map[string]any{
 			"Owner": "alice", "APIKeyLabel": "prod", "Model": "llama3", "Priority": "high",
 			"WordCount": 8, "EnqueuedAtISO": now.Format(time.RFC3339), "EnqueuedAt": "now",
 			"CanCancel": true, "ID": "req-1",
 		}}
 		renderPage(t, "dashboard", d)
+	})
+
+	t.Run("aliases", func(t *testing.T) {
+		d := base("aliases")
+		d["Models"] = []any{map[string]any{"Name": "llama3"}}
+		// A chain covering every decorated state: a tied pair (shared tier, one
+		// reachable and one not) plus a lone fallback at the end.
+		d["AliasChains"] = []any{map[string]any{
+			"Alias": "chat", "Tags": []string{"instructions", "labels, checked"},
+			"Targets": []any{
+				map[string]any{"Model": "llama3", "Tier": 0, "Order": "1st", "Live": true, "Shared": true, "CanUp": false, "CanDown": true},
+				map[string]any{"Model": "mistral", "Tier": 0, "Order": "1st", "Live": false, "Shared": true, "CanUp": true, "CanDown": true},
+				map[string]any{"Model": "gpt-4o", "Tier": 1, "Order": "2nd", "Live": true, "Shared": false, "CanUp": true, "CanDown": false},
+			},
+		}}
+		d["FormError"] = "Not added: tier must be a non-negative whole number"
+		renderPage(t, "aliases", d)
+	})
+
+	t.Run("account", func(t *testing.T) {
+		d := base("account")
+		d["MySessions"] = []any{
+			map[string]any{"IDHash": "h1", "IP": "10.0.0.1", "UserAgent": "Firefox", "Device": "Firefox on Linux", "CreatedAt": now, "LastSeenAt": now},
+			map[string]any{"IDHash": "h2", "IP": "10.0.0.2", "UserAgent": "", "CreatedAt": now, "LastSeenAt": now},
+		}
+		d["CurrentSession"] = "h1"
+		d["MyTeams"] = []AccountTeam{{ID: "research", Name: "Research", Maintainer: true}, {ID: "ops", Name: "Ops"}}
+		d["Auth"] = AuthSettings{}
+		renderPage(t, "account", d)
 	})
 
 	t.Run("teams", func(t *testing.T) {
@@ -252,12 +271,6 @@ func TestTemplatesRender(t *testing.T) {
 			map[string]any{"ID": "billing", "Name": "Billing", "Description": "Pricing", "Builtin": false, "TeamRole": false, "Permissions": []string{"pricing.manage", "usage.view.any"}},
 		}
 		d["PermissionGroups"] = permissionGroups()
-		d["MySessions"] = []any{
-			map[string]any{"IDHash": "h1", "IP": "10.0.0.1", "UserAgent": "Firefox", "Device": "Firefox on Linux", "CreatedAt": now, "LastSeenAt": now},
-			map[string]any{"IDHash": "h2", "IP": "10.0.0.2", "UserAgent": "", "CreatedAt": now, "LastSeenAt": now},
-		}
-		d["CurrentSession"] = "h1"
-		d["MyTeams"] = []string{"research"}
 		d["Policies"] = []any{map[string]any{"ID": "p1", "Name": "P1", "Effect": "deny", "Actions": "model.use",
 			"Summary": "who: everyone", "Enabled": true, "JSON": `{"id":"p1"}`}}
 		d["PolicyTemplate"] = policyTemplate

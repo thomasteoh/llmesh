@@ -169,7 +169,7 @@ func TestDashboardJSON_CarriesRenderedClientRows(t *testing.T) {
 
 	for _, want := range []string{
 		"alice/full", "alice/partial",
-		"badge connected", // the status badge, previously rebuilt in JS
+		"badge ok", // the status badge, previously rebuilt in JS
 		"all except medium",
 		`title="gemma, qwen"`, // the summary's full list stays reachable
 	} {
@@ -179,9 +179,9 @@ func TestDashboardJSON_CarriesRenderedClientRows(t *testing.T) {
 	}
 }
 
-// With no tokens at all the rows still have to say so, or the table is silently
-// blank after the first poll.
-func TestDashboardJSON_ClientRowsRenderTheEmptyState(t *testing.T) {
+// With no tokens at all the rows come back as whitespace, on which the script
+// hides the table and shows the note that is in the page.
+func TestDashboardJSON_ClientRowsAreBlankWithNoTokens(t *testing.T) {
 	a, _ := connTestAdmin(t)
 	if err := a.state.AddUser(User{Username: "root", Role: "admin"}); err != nil {
 		t.Fatal(err)
@@ -189,7 +189,10 @@ func TestDashboardJSON_ClientRowsRenderTheEmptyState(t *testing.T) {
 
 	html := getDashboard(t, a, "root").ClientRowsHTML
 
-	if !strings.Contains(html, "No client tokens registered.") {
-		t.Errorf("empty fleet did not render the empty row:\n%s", html)
+	if html == "" || strings.TrimSpace(html) != "" {
+		t.Errorf("want whitespace, which is not a failed render; got %q", html)
+	}
+	if page := pageAs(t, a, "root", "/portal/"); !strings.Contains(page, `id="client-tbody-empty">`) || !strings.Contains(page, `id="client-tbody-card" hidden`) {
+		t.Error("the page does not show the note in place of the table")
 	}
 }

@@ -110,7 +110,7 @@ func TestAliasBehaviour_Page(t *testing.T) {
 		r := requestAs(t, a, user)
 		r.URL.Path, r.URL.RawQuery = "/portal/aliases", "alias=triage"
 		w := httptest.NewRecorder()
-		a.handleAliasPage(w, r)
+		a.handleAliases(w, r)
 		return w
 	}
 	html := page("root").Body.String()

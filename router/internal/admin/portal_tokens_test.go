@@ -491,7 +491,7 @@ func TestPortalToken_Create(t *testing.T) {
 func TestPortalToken_Choices(t *testing.T) {
 	a := tokenPortal(t)
 	page := submitAs(t, a, "bob", "/portal/settings/tokens", url.Values{}).Body.String()
-	form := page[strings.Index(page, `action="/portal/settings/tokens#tab-password"`):]
+	form := page[strings.Index(page, `action="/portal/settings/tokens#portal-tokens"`):]
 	form = form[:strings.Index(form, "</form>")]
 	for text, shown := range map[string]bool{"key.create.own": true, "usage.view.own": true, "key.view.team": false,
 		"key.view.any": false, "audit.view": false, "user.manage": false, "checked": false} {

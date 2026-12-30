@@ -175,8 +175,29 @@ type aliasPageData struct {
 	FormError     string
 }
 
-func (a *Admin) handleAliasPage(w http.ResponseWriter, r *http.Request) {
+// handleAliases lists the aliases for anyone signed in, and with ?alias= opens
+// one for whoever may change it.
+func (a *Admin) handleAliases(w http.ResponseWriter, r *http.Request) {
+	if !r.URL.Query().Has("alias") {
+		a.renderAliases(w, r, "")
+		return
+	}
+	if !a.canDo(r, "alias.manage") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	a.renderAliasPage(w, r, r.URL.Query().Get("alias"), "")
+}
+
+func (a *Admin) renderAliases(w http.ResponseWriter, r *http.Request, formErr string) {
+	models := a.dashboardModels(r)
+	a.render(w, "aliases", AliasesPage{
+		basePage:         a.newBasePage("aliases", ctxGetUser(r), r),
+		AliasChains:      models.AliasChains,
+		Models:           models.Models,
+		CanManageAliases: a.canDo(r, "alias.manage"),
+		FormError:        formErr,
+	})
 }
 
 // renderAliasPage shows what is stored for an alias. formErr is why a change to

@@ -116,7 +116,7 @@ func TestDashboardModels_ShowEachViewerTheirOwn(t *testing.T) {
 
 	// Whoever runs the router sees all of it, marked where it is closed to them.
 	root := getDashboard(t, a, "root").ActiveModelsHTML
-	for _, want := range []string{"secret-model", "not shared with you", "paid-model", "not for you"} {
+	for _, want := range []string{"secret-model", "not shared with you", "paid-model", "closed to you by a model access rule"} {
 		if !strings.Contains(root, want) {
 			t.Errorf("admin's list lacks %q:\n%s", want, root)
 		}

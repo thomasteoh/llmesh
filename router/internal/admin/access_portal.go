@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,7 +157,18 @@ func (a *Admin) capabilities(r *http.Request) map[string]bool {
 	out["key_create_any"] = a.canAny(r, "key.create")
 	out["client_create_any"] = a.canAny(r, "client.create")
 	out["job_cancel_any"] = a.canAny(r, "job.cancel")
+	out["job_view_any"] = a.canAny(r, "job.view")
+	out["settings_page"] = a.hasSettings(r)
 	return out
+}
+
+// settingsPanelActions each open at least one panel of the Settings page. Add
+// the action here when a panel is guarded by another.
+var settingsPanelActions = []string{"user.view", "policy.view", "settings.manage", "pricing.manage", "settings.view"}
+
+// hasSettings reports whether the Settings page has anything for the viewer.
+func (a *Admin) hasSettings(r *http.Request) bool {
+	return slices.ContainsFunc(settingsPanelActions, func(action string) bool { return a.canDo(r, action) })
 }
 
 // topRole names the most senior router-wide role a user holds, for the badge

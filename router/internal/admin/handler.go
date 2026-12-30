@@ -238,7 +238,7 @@ func (a *Admin) parseTemplates() error {
 		},
 	}
 
-	layoutPages := []string{"dashboard", "api-keys", "clients", "teams", "settings", "help", "alias", "performance"}
+	layoutPages := []string{"dashboard", "api-keys", "clients", "teams", "settings", "account", "help", "aliases", "alias", "performance"}
 	a.tmpls = make(map[string]*template.Template)
 	for _, name := range layoutPages {
 		t, err := template.New("layout.html").Funcs(funcMap).ParseFS(
@@ -363,7 +363,7 @@ func (a *Admin) registerRoutes() {
 
 	mux.HandleFunc("/portal/model-aliases", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasCreate)), 20))
 	mux.HandleFunc("/portal/model-aliases/delete", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasDelete)), 20))
-	mux.HandleFunc("/portal/aliases", a.requirePerm("alias.manage", a.handleAliasPage))
+	mux.HandleFunc("/portal/aliases", a.requireAuth(a.handleAliases))
 	mux.HandleFunc("/portal/model-aliases/behaviour", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleAliasBehaviour)), 20))
 	mux.HandleFunc("/portal/model-aliases/reorder", a.requireRateLimit(a.requirePerm("alias.manage", a.postWithCSRF(a.handleModelAliasReorder)), 30))
 
@@ -374,6 +374,7 @@ func (a *Admin) registerRoutes() {
 	mux.HandleFunc("/portal/help", a.requireAuth(a.handleHelp))
 
 	mux.HandleFunc("/portal/settings", a.requireAuth(a.handleSettings))
+	mux.HandleFunc("/portal/account", a.requireAuth(a.handleAccount))
 	mux.HandleFunc("/portal/settings/password", a.requireRateLimit(a.requireAuth(a.postWithCSRF(a.handleChangePassword)), 10))
 	mux.HandleFunc("/portal/settings/users", a.requireRateLimit(a.requirePerm("user.manage", a.postWithCSRF(a.handleAddUser)), 20))
 	mux.HandleFunc("/portal/settings/users/disable", a.requireRateLimit(a.requirePerm("user.manage", a.postWithCSRF(a.handleUserDisable)), 20))
