@@ -1,0 +1,147 @@
+:root {
+  --md-text-font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --md-code-font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #ffffff;
+  --md-primary-fg-color--light: #ffffff;
+  --md-primary-fg-color--dark: #f3f5f6;
+  --md-primary-bg-color: #1d272b;
+  --md-primary-bg-color--light: #56646a;
+  --md-accent-fg-color: #0b5a62;
+  --md-typeset-a-color: #0b6873;
+  --line: #d5dcdf;
+  --d-fill: #f3f6f7;
+  --d-mark: #e0eff0;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-hue: 200;
+  --md-default-bg-color: #12181b;
+  --md-code-bg-color: #1b2327;
+  --md-primary-fg-color: #12181b;
+  --md-primary-fg-color--light: #12181b;
+  --md-primary-fg-color--dark: #0d1214;
+  --md-primary-bg-color: #e4eaec;
+  --md-primary-bg-color--light: #9fadb2;
+  --md-accent-fg-color: #8fd6dc;
+  --md-typeset-a-color: #6fc2ca;
+  --md-footer-bg-color: #0d1214;
+  --md-footer-bg-color--dark: #0d1214;
+  --line: #334147;
+  --d-fill: #1b2327;
+  --d-mark: #17363a;
+}
+
+.md-header,
+.md-header--shadow {
+  box-shadow: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.md-tabs {
+  border-bottom: 1px solid var(--line);
+}
+
+.md-header--lifted .md-tabs {
+  border-bottom: 0;
+}
+
+.md-typeset h1 {
+  color: inherit;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.md-typeset h2,
+.md-typeset h3 {
+  font-weight: 650;
+}
+
+/* Links in prose are told apart by more than colour. */
+.md-content .md-typeset p a:not(.md-button),
+.md-content .md-typeset li a,
+.md-content .md-typeset td a {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+
+@media screen and (min-width: 60em) {
+  .md-search__form {
+    background-color: var(--d-fill);
+    border: 1px solid var(--line);
+  }
+}
+
+.md-typeset table:not([class]) {
+  font-size: 0.7rem;
+}
+
+.md-typeset table:not([class]) th {
+  min-width: 4rem;
+}
+
+/* Names are not broken in the middle; a wide table scrolls instead. */
+.md-typeset table:not([class]) code {
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.md-typeset table:not([class]) td:first-child code {
+  white-space: nowrap;
+}
+
+.md-typeset table:not([class]) td:last-child {
+  min-width: 12rem;
+}
+
+/* Diagrams: inlined SVG, scrolled sideways on a narrow screen. */
+.md-typeset .diagram {
+  width: 100%;
+  max-width: none;
+  margin: 1.5em 0;
+  overflow-x: auto;
+}
+
+.md-typeset .diagram svg {
+  display: block;
+  width: 100%;
+  min-width: 34rem;
+  max-width: 44rem;
+  height: auto;
+  margin: 0 auto;
+}
+
+.md-typeset .diagram figcaption {
+  max-width: none;
+  font-style: normal;
+  font-size: 0.68rem;
+  color: var(--md-default-fg-color--light);
+  text-align: left;
+}
+
+.diagram text {
+  font-family: var(--md-text-font-family);
+  font-size: 13px;
+  fill: var(--md-default-fg-color);
+}
+
+.diagram .t { font-weight: 650; }
+.diagram .s { font-size: 11.5px; fill: var(--md-default-fg-color--light); }
+.diagram .m { text-anchor: middle; }
+.diagram .box { fill: var(--d-fill); stroke: var(--line); }
+.diagram .mark { fill: var(--d-mark); stroke: var(--md-typeset-a-color); }
+.diagram .zone { fill: none; stroke: var(--md-default-fg-color--light); stroke-dasharray: 5 4; }
+.diagram .line { fill: none; stroke: var(--md-default-fg-color--light); stroke-width: 1.3; }
+.diagram .dash { stroke-dasharray: 4 4; }
+.diagram .life { stroke: var(--line); }
+.diagram .head { fill: var(--md-default-fg-color--light); }
+.diagram .bg { fill: var(--md-default-bg-color); }
+
+@media screen and (max-width: 44.984375em) {
+  .md-typeset table:not([class]) td:not(:first-child):not(:last-child) {
+    min-width: 6rem;
+  }
+}

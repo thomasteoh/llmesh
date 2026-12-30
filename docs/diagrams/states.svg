@@ -1,0 +1,36 @@
+<figure class="diagram" tabindex="0" role="group" aria-label="What can happen to a request once it is accepted">
+<svg viewBox="0 0 640 255" role="img" aria-labelledby="states-t states-d" xmlns="http://www.w3.org/2000/svg">
+<title id="states-t">What can happen to a request once it is accepted</title>
+<desc id="states-d">A queued request is dispatched and runs. Before any output a retryable failure returns it to the queue, for at most three attempts. Once output has been sent, any failure ends the request with an error.</desc>
+<defs><marker id="states-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+<rect x="20" y="90" width="110" height="44" rx="5" class="box"/>
+<text x="75.0" y="116.5" class="t m">Queued</text>
+<rect x="240" y="90" width="130" height="44" rx="5" class="box"/>
+<text x="305.0" y="108.5" class="t m">Running</text>
+<text x="305.0" y="124.5" class="s m">no output yet</text>
+<rect x="480" y="90" width="130" height="44" rx="5" class="box"/>
+<text x="545.0" y="108.5" class="t m">Running</text>
+<text x="545.0" y="124.5" class="s m">output sent</text>
+<rect x="480" y="195" width="130" height="44" rx="5" class="mark"/>
+<text x="545.0" y="221.5" class="t m">Answered</text>
+<rect x="240" y="195" width="130" height="44" rx="5" class="box"/>
+<text x="305.0" y="213.5" class="t m">Failed</text>
+<text x="305.0" y="229.5" class="s m">caller gets an error</text>
+<path d="M130 112L240 112" class="line" marker-end="url(#states-a)"/>
+<text x="185" y="104" class="s m">dispatch</text>
+<path d="M370 112L480 112" class="line" marker-end="url(#states-a)"/>
+<text x="425" y="104" class="s m">output</text>
+<path d="M305 90L305 45L75 45L75 90" class="line dash" marker-end="url(#states-a)"/>
+<text x="190" y="37" class="s m">retryable failure, attempts left</text>
+<path d="M545 134L545 195" class="line" marker-end="url(#states-a)"/>
+<text x="552" y="168" class="s">done</text>
+<path d="M305 134L305 195" class="line" marker-end="url(#states-a)"/>
+<text x="298" y="160" class="s" text-anchor="end">final error, or</text>
+<text x="298" y="175" class="s" text-anchor="end">third attempt</text>
+<path d="M500 134L370 205" class="line" marker-end="url(#states-a)"/>
+<text x="440" y="190" class="s m">any failure</text>
+<path d="M75 134L75 217L240 217" class="line" marker-end="url(#states-a)"/>
+<text x="83" y="235" class="s">timeout or shutdown</text>
+</svg>
+<figcaption>A streaming request can be retried only until its first output has gone to the caller.</figcaption>
+</figure>

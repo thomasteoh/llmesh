@@ -1,0 +1,119 @@
+site_name: llmesh
+site_description: Technical documentation for llmesh, a self-hosted router for LLM inference.
+site_url: https://thomasteoh.github.io/llmesh/
+repo_url: https://github.com/thomasteoh/llmesh
+repo_name: thomasteoh/llmesh
+edit_uri: edit/main/docs/site/
+docs_dir: docs/site
+
+theme:
+  name: material
+  custom_dir: docs/theme
+  language: en
+  # System fonts, so that a page asks no other host for anything.
+  font: false
+  icon:
+    logo: material/lan
+    repo: fontawesome/brands/github
+  palette:
+    - media: "(prefers-color-scheme)"
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Follow the system setting
+  features:
+    - content.action.edit
+    - content.code.copy
+    - navigation.footer
+    - navigation.indexes
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.tracking
+    - search.highlight
+    - toc.follow
+
+extra_css:
+  - assets/extra.css
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+      permalink_title: Link to this section
+  - pymdownx.highlight:
+      anchor_linenums: false
+  - pymdownx.inlinehilite
+  # Diagrams are inlined so that their colours follow the theme.
+  - pymdownx.snippets:
+      base_path: docs/diagrams
+      check_paths: true
+  - pymdownx.superfences
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+nav:
+  - Overview: index.md
+  - Architecture:
+      - Parts and packages: architecture/overview.md
+      - Life of a request: architecture/request-lifecycle.md
+      - Scheduling: architecture/scheduling.md
+      - Failures and recovery: architecture/reliability.md
+      - Stored data: architecture/data.md
+      - Security model: architecture/security.md
+  - Deploy:
+      - deploy/index.md
+      - Router: deploy/router.md
+      - Client: deploy/client.md
+      - Shim: deploy/shim.md
+      - Services: deploy/services.md
+      - Upgrading: deploy/upgrading.md
+  - Guides:
+      - First request: guides/first-request.md
+      - Keys: guides/keys.md
+      - Aliases: guides/aliases.md
+      - Sharing: guides/sharing.md
+      - Access: guides/access.md
+      - Sign-in: guides/sign-in.md
+      - Optimisation: guides/optimization.md
+      - Costs and budgets: guides/costs-and-budgets.md
+      - Performance: guides/performance.md
+      - Webhooks: guides/webhooks.md
+  - Reference:
+      - HTTP API: reference/api.md
+      - Errors: reference/errors.md
+      - Router configuration: reference/router-config.md
+      - Client configuration: reference/client-config.md
+      - Shim configuration: reference/shim-config.md
+      - Client protocol: reference/protocol.md
+      - Metrics and health: reference/metrics.md
+      - Portal API: reference/portal-api.md
+  - Development: development/index.md

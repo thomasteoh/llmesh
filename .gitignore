@@ -11,3 +11,6 @@ vendor/
 coverage.out
 .superpowers/
 .worktrees/
+
+# The documentation site, when built into the repository
+/site/
