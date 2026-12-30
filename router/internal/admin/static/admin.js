@@ -1330,10 +1330,16 @@ function findForm(root, key) {
 
 /* pageState and restorePageState carry what the reader was doing over a swap:
    which <details> were open, which control had focus and where its cursor was. */
-function pageState(main) {
+function pageState(main, sent) {
   var active = document.activeElement;
   var state = { open: [], form: null, index: -1, hadFocus: !!active && main.contains(active) };
-  Array.prototype.forEach.call(main.querySelectorAll('details[id][open]'), function(d) { state.open.push(d.id); });
+  Array.prototype.forEach.call(main.querySelectorAll('details[id][open]'), function(d) {
+    // The server decides about a page's own form when that is what was sent:
+    // open again after an error, closed once it has done its job.
+    var done = sent && d.classList.contains('action-panel') &&
+      Array.prototype.some.call(d.querySelectorAll('form'), function(f) { return formKey(f) === sent.key; });
+    if (!done) state.open.push(d.id);
+  });
   if (state.hadFocus && active.form) {
     state.form = formKey(active.form);
     state.index = Array.prototype.indexOf.call(active.form.elements, active);
@@ -1348,9 +1354,7 @@ function pageState(main) {
 function restorePageState(main, state) {
   state.open.forEach(function(id) {
     var d = document.getElementById(id);
-    // The server decides about a page's own form: open again after an error,
-    // closed once it has done its job.
-    if (d && !d.classList.contains('action-panel')) d.open = true;
+    if (d) d.open = true;
   });
   if (!state.hadFocus) return;
   var form = state.form && findForm(main, state.form);
@@ -1550,7 +1554,7 @@ function swapMain(html, hash, sent) {
   var current = document.querySelector('main');
   if (!next || !current) throw new Error('no main');
   stopPollers();
-  var kept = pageState(current), edits = unsavedEdits(current, sent);
+  var kept = pageState(current, sent), edits = unsavedEdits(current, sent);
   // Another action was answered while this one was on its way. What that answer
   // showed once, a new key or a temporary password, has been on the page for a
   // moment at most, and this answer does not repeat it.
