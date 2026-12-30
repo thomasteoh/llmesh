@@ -288,6 +288,9 @@ func restrictDBFile(path string) error {
 	return nil
 }
 
+// Close closes the state file. Nothing may use the state afterwards.
+func (s *State) Close() error { return s.db.Close() }
+
 // LoadState opens (or creates) the SQLite database at path.
 // If path ends in .json it is converted to .db.
 // On first open, if a legacy state.json exists at the original path, its data is imported.

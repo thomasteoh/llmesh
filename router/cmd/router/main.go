@@ -262,6 +262,9 @@ func main() {
 		requestLog.Close()
 		cancel()
 		<-webhooksDone
+		if err := adminHandler.State().Close(); err != nil {
+			log.Error("closing the state file", "error", err)
+		}
 		log.Info("shutdown complete")
 	}()
 

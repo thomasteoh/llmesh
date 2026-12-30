@@ -1227,10 +1227,20 @@ func (a *Admin) handleClientTokenConfig(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	yaml := fmt.Sprintf("router_url: \"wss://%s/ws/client\"\nrouter_token: \"%s\"\n# max_concurrent: 4        # optional - omit to auto-detect from llama.cpp slot count\nmodels:\n  - endpoint: \"http://localhost:8080\"   # model name auto-detected from this endpoint's /v1/models\n", a.effectiveHost(r), token)
+	yaml := fmt.Sprintf("router_url: \"%s://%s/ws/client\"\nrouter_token: \"%s\"\n# max_concurrent: 4        # optional - omit to auto-detect from llama.cpp slot count\nmodels:\n  - endpoint: \"http://localhost:8080\"   # model name auto-detected from this endpoint's /v1/models\n", a.clientScheme(r), a.effectiveHost(r), token)
 	w.Header().Set("Content-Type", "application/x-yaml")
 	w.Header().Set("Content-Disposition", `attachment; filename="config.yaml"`)
 	fmt.Fprint(w, yaml)
+}
+
+// clientScheme is the WebSocket scheme for a downloaded config: "ws" only when
+// the browser itself says the portal was opened over plain HTTP. A proxy that
+// ends TLS without saying so must not lead to a token sent in the clear.
+func (a *Admin) clientScheme(r *http.Request) string {
+	if !a.isSecure(r) && strings.HasPrefix(r.Header.Get("Origin"), "http://") {
+		return "ws"
+	}
+	return "wss"
 }
 
 // handleShimConfig serves a pre-filled shim config.yaml for the given client token.
@@ -1249,7 +1259,7 @@ func (a *Admin) handleShimConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	yaml := fmt.Sprintf(`router_url: "wss://%s/ws/client"
+	yaml := fmt.Sprintf(`router_url: "%s://%s/ws/client"
 router_token: "%s"
 max_concurrent: 4
 
@@ -1271,7 +1281,8 @@ models:
       type: http
       url: "https://api.anthropic.com"
       format: anthropic
-      auth_type: bearer
+      auth_type: header
+      auth_header: x-api-key
       auth_value: "${ANTHROPIC_API_KEY}"
 
   # Command adapter example (uncomment and edit)
@@ -1279,7 +1290,7 @@ models:
   #   backend:
   #     type: command
   #     command: "/path/to/adapter.sh"
-`, a.effectiveHost(r), token)
+`, a.clientScheme(r), a.effectiveHost(r), token)
 	w.Header().Set("Content-Type", "application/x-yaml")
 	w.Header().Set("Content-Disposition", `attachment; filename="shim-config.yaml"`)
 	fmt.Fprint(w, yaml)

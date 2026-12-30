@@ -93,6 +93,8 @@ func (d *database) batchStat(q string, args [][]any) error {
 	return tx.Commit()
 }
 
+// Close closes the writer last: SQLite then moves what is left in the -wal file
+// into the state file, which can be copied on its own afterwards.
 func (d *database) Close() error { return errors.Join(d.r.Close(), d.reports.Close(), d.w.Close()) }
 
 // writeTx is a transaction whose commit drops cached answers.
