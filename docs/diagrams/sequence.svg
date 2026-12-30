@@ -1,0 +1,59 @@
+<figure class="diagram" tabindex="0" role="group" aria-label="Sequence of a streaming request">
+<svg viewBox="0 0 760 479" role="img" aria-labelledby="sequence-t sequence-d" xmlns="http://www.w3.org/2000/svg">
+<title id="sequence-t">Sequence of a streaming request</title>
+<desc id="sequence-d">The caller posts a request. The API handler checks and converts it and puts it in the queue. The scheduler picks a client and sends the job. The client calls the model server and sends chunks to the API handler, which writes events to the caller. Usage and timings are recorded at the end.</desc>
+<defs><marker id="sequence-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="head"/></marker></defs>
+<path d="M70 40L70 469" class="life"/>
+<rect x="11.0" y="12" width="118" height="28" rx="5" class="box"/>
+<text x="70.0" y="30.5" class="t m">Caller</text>
+<path d="M235 40L235 469" class="life"/>
+<rect x="176.0" y="12" width="118" height="28" rx="5" class="box"/>
+<text x="235.0" y="30.5" class="t m">API handler</text>
+<path d="M385 40L385 469" class="life"/>
+<rect x="326.0" y="12" width="118" height="28" rx="5" class="box"/>
+<text x="385.0" y="30.5" class="t m">Queue, scheduler</text>
+<path d="M540 40L540 469" class="life"/>
+<rect x="481.0" y="12" width="118" height="28" rx="5" class="box"/>
+<text x="540.0" y="30.5" class="t m">Client</text>
+<path d="M685 40L685 469" class="life"/>
+<rect x="626.0" y="12" width="118" height="28" rx="5" class="box"/>
+<text x="685.0" y="30.5" class="t m">Model server</text>
+<rect x="99.35" y="52" width="106.30000000000001" height="14" class="bg"/>
+<text x="152.5" y="63" class="s m">POST /v1/messages</text>
+<path d="M71.0 69L234.0 69" class="line" marker-end="url(#sequence-a)"/>
+<rect x="229" y="87" width="272.2" height="21" rx="4" class="mark"/>
+<text x="238" y="101.5" class="s">check key, limits, access, budget; convert</text>
+<rect x="286.35" y="114" width="47.300000000000004" height="14" class="bg"/>
+<text x="310.0" y="125" class="s m">enqueue</text>
+<path d="M236.0 131L384.0 131" class="line" marker-end="url(#sequence-a)"/>
+<rect x="66.89999999999999" y="145" width="171.20000000000002" height="14" class="bg"/>
+<text x="152.5" y="156" class="s m">: ping (streams, every 15 s)</text>
+<path d="M234.0 162L71.0 162" class="line dash" marker-end="url(#sequence-a)"/>
+<rect x="379" y="180" width="156.29999999999998" height="21" rx="4" class="mark"/>
+<text x="388" y="194.5" class="s">pick client and request</text>
+<rect x="450.65" y="207" width="23.700000000000003" height="14" class="bg"/>
+<text x="462.5" y="218" class="s m">job</text>
+<path d="M386.0 224L539.0 224" class="line" marker-end="url(#sequence-a)"/>
+<rect x="535.75" y="238" width="153.5" height="14" class="bg"/>
+<text x="612.5" y="249" class="s m">POST /v1/chat/completions</text>
+<path d="M541.0 255L684.0 255" class="line" marker-end="url(#sequence-a)"/>
+<rect x="591.8" y="269" width="41.400000000000006" height="14" class="bg"/>
+<text x="612.5" y="280" class="s m">tokens</text>
+<path d="M684.0 286L541.0 286" class="line dash" marker-end="url(#sequence-a)"/>
+<rect x="369.75" y="300" width="35.5" height="14" class="bg"/>
+<text x="387.5" y="311" class="s m">chunk</text>
+<path d="M539.0 317L236.0 317" class="line dash" marker-end="url(#sequence-a)"/>
+<rect x="63.94999999999999" y="331" width="177.10000000000002" height="14" class="bg"/>
+<text x="152.5" y="342" class="s m">event, in the caller&#x27;s format</text>
+<path d="M234.0 348L71.0 348" class="line dash" marker-end="url(#sequence-a)"/>
+<rect x="310.75" y="362" width="153.5" height="14" class="bg"/>
+<text x="387.5" y="373" class="s m">chunk with done and usage</text>
+<path d="M539.0 379L236.0 379" class="line dash" marker-end="url(#sequence-a)"/>
+<rect x="120.0" y="393" width="65.0" height="14" class="bg"/>
+<text x="152.5" y="404" class="s m">last event</text>
+<path d="M234.0 410L71.0 410" class="line dash" marker-end="url(#sequence-a)"/>
+<rect x="229" y="428" width="162.39999999999998" height="21" rx="4" class="mark"/>
+<text x="238" y="442.5" class="s">record usage and timings</text>
+</svg>
+<figcaption>A streaming request to the Anthropic endpoint, served by llmesh-client. Pings go out for as long as nothing else does.</figcaption>
+</figure>
