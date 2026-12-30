@@ -24,7 +24,7 @@ helper to pass named arguments, e.g.:
   <script>(function(){var d=document.documentElement,t;d.classList.add('js');try{t=localStorage.getItem('llmesh-theme');}catch(e){}if(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:light)').matches)t='light';if(t)d.setAttribute('data-theme',t);})();</script>
 {{end}}
 
-{{define "page-name"}}{{if eq . "dashboard"}}Dashboard{{else if eq . "performance"}}Performance{{else if eq . "api-keys"}}API keys{{else if eq . "clients"}}Clients{{else if eq . "teams"}}Teams{{else if eq . "settings"}}Settings{{else if eq . "help"}}Help{{else}}Portal{{end}}{{end}}
+{{define "page-name"}}{{if eq . "dashboard"}}Dashboard{{else if eq . "performance"}}Performance{{else if eq . "api-keys"}}API keys{{else if eq . "clients"}}Clients{{else if eq . "teams"}}Teams{{else if eq . "settings"}}Settings{{else if eq . "account"}}Account{{else if eq . "aliases"}}Aliases{{else if eq . "alias"}}Alias{{else if eq . "help"}}Help{{else}}Portal{{end}}{{end}}
 
 {{- /* action-button: a single-action POST form (CSRF + optional confirm).
        Args: Action, CSRF, Fields (map of hidden name->value),
@@ -39,8 +39,13 @@ helper to pass named arguments, e.g.:
 </form>
 {{end}}
 
+{{- /* page-action: the primary action in a page's header. It opens the
+       details.action-panel with the id For, right under the header; without
+       scripting it is a link to it. Args: For, Label. */ -}}
+{{define "page-action"}}<a class="btn page-action" href="#{{.For}}" data-opens="{{.For}}">{{.Label}}</a>{{end}}
+
 {{- /* status-badge: connection/state badge.
-       Args: Class (CSS modifier), Label. */ -}}
+       Args: Class (ok, warn, bad, or nothing for neutral), Label. */ -}}
 {{define "status-badge"}}<span class="badge {{.Class}}">{{.Label}}</span>{{end}}
 
 {{- /* endpoint-display: a copyable URL box. Page keeps its own prose.
@@ -88,8 +93,8 @@ helper to pass named arguments, e.g.:
 {{end}}
 {{end}}
 
-{{- /* budget-note: what every budget means, said once per page. */ -}}
-{{define "budget-note"}}<p class="table-hint">Budgets count from midnight and from the 1st of the month, in UTC. A cost budget counts only models with a rate under Pricing, charged and estimated together; other models count towards tokens only. Requests already accepted run to their end, so a budget can be overrun by what is in flight. <a href="/portal/help#budgets">More about budgets</a></p>{{end}}
+{{- /* budget-note: when a budget starts again, said once per page. */ -}}
+{{define "budget-note"}}<p class="table-hint">Budgets start again at midnight UTC and on the 1st of the month. <a href="/portal/help#budgets">How budgets are counted</a></p>{{end}}
 
 {{- /* context-window: a model's context limits. Arg: a contextWindow. The
        training limit appears only when it leaves room above what is configured. */ -}}
@@ -106,6 +111,8 @@ helper to pass named arguments, e.g.:
 {{define "icon"}}<svg class="icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
 {{- if eq . "dashboard"}}<path d="M2 13.5h12M3.5 11V7M8 11V2.5M12.5 11V5"/>
 {{- else if eq . "gauge"}}<path d="M2.6 12.5a6 6 0 1 1 10.8 0M8 9.5l2.8-3.6"/><circle cx="8" cy="9.5" r="1"/>
+{{- else if eq . "signpost"}}<path d="M8 1.8v12.4M8 3.5h4.2L14 5.2l-1.8 1.7H8M8 8H3.8L2 9.7l1.8 1.7H8"/>
+{{- else if eq . "person"}}<circle cx="8" cy="5" r="2.8"/><path d="M2.8 14c0-3 2.3-4.6 5.2-4.6s5.2 1.6 5.2 4.6"/>
 {{- else if eq . "key"}}<circle cx="5" cy="11" r="2.8"/><path d="m7 9 6.5-6.5M11 5l2 2"/>
 {{- else if eq . "server"}}<rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/>
 {{- else if eq . "people"}}<circle cx="6" cy="5" r="2.5"/><path d="M1.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M11 2.8a2.5 2.5 0 0 1 0 4.4M12.5 9.9c1.2.6 2 1.8 2 3.6"/>

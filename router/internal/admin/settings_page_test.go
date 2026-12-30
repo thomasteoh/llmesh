@@ -145,6 +145,14 @@ func TestSettingsPanels_OnlyForThoseWhoMayUseThem(t *testing.T) {
 	must(t, a.state.Bind(RoleBinding{Principal: userPrincipal("aud"), Role: authz.RoleAuditor}))
 	heading := regexp.MustCompile(`(?s)<div class="section-header">\s*<h2 class="section-title">[^<]+</h2>.*?<p class="section-note">`)
 	for _, who := range []string{"root", "adm", "op", "aud", "bob"} {
+		if r := asUser(t, a, who); !a.hasSettings(r) {
+			rr := httptest.NewRecorder()
+			a.handleSettings(rr, r)
+			if rr.Code != http.StatusFound || rr.Header().Get("Location") != "/portal/account" {
+				t.Errorf("%s has no panel but got %d %s", who, rr.Code, rr.Header().Get("Location"))
+			}
+			continue
+		}
 		page := settingsAs(t, a, who)
 		ids := map[string]bool{}
 		for _, m := range idAttr.FindAllStringSubmatch(page, -1) {

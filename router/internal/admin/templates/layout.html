@@ -19,24 +19,24 @@
       <span class="brand-host">{{.Host}}</span>
     </div>
     <nav class="sidebar-nav" aria-label="Portal">
-      <a href="/portal/" class="navlink"{{if eq .Page "dashboard"}} aria-current="page"{{else if eq .Page "alias"}} aria-current="page"{{end}}>{{template "icon" "dashboard"}}Dashboard</a>
+      <a href="/portal/" class="navlink"{{if eq .Page "dashboard"}} aria-current="page"{{end}}>{{template "icon" "dashboard"}}Dashboard</a>
       <a href="/portal/performance" class="navlink"{{if eq .Page "performance"}} aria-current="page"{{end}}>{{template "icon" "gauge"}}Performance</a>
+      <a href="/portal/aliases" class="navlink"{{if eq .Page "aliases"}} aria-current="page"{{else if eq .Page "alias"}} aria-current="page"{{end}}>{{template "icon" "signpost"}}Aliases</a>
       <a href="/portal/api-keys" class="navlink"{{if eq .Page "api-keys"}} aria-current="page"{{end}}>{{template "icon" "key"}}API keys</a>
       <a href="/portal/clients" class="navlink"{{if eq .Page "clients"}} aria-current="page"{{end}}>{{template "icon" "server"}}Clients</a>
       <a href="/portal/teams" class="navlink"{{if eq .Page "teams"}} aria-current="page"{{end}}>{{template "icon" "people"}}Teams</a>
-      <a href="/portal/settings" class="navlink"{{if eq .Page "settings"}} aria-current="page"{{end}}>{{template "icon" "sliders"}}Settings</a>
+      {{if .Can.settings_page}}<a href="/portal/settings" class="navlink"{{if eq .Page "settings"}} aria-current="page"{{end}}>{{template "icon" "sliders"}}Settings</a>{{end}}
       <a href="/portal/help" class="navlink"{{if eq .Page "help"}} aria-current="page"{{end}}>{{template "icon" "book"}}Help</a>
     </nav>
     <div class="sidebar-foot">
       <div class="sidebar-user">
-        <span class="user-name" title="{{.Username}}">{{.Username}}</span>
-        {{if .RoleBadge}}<span class="tag">{{.RoleBadge}}</span>{{end}}
+        <a class="user-link" href="/portal/account" title="{{.Username}}: your account" aria-label="{{.Username}}, your account"{{if eq .Page "account"}} aria-current="page"{{end}}>{{template "icon" "person"}}<span class="user-name">{{.Username}}</span></a>
         <span class="sidebar-tools">
           <button class="nav-icon-btn" id="theme-toggle" onclick="toggleTheme()" title="Switch light or dark" aria-label="Switch light or dark">{{template "icon" "contrast"}}</button>
           <button class="nav-icon-btn" type="submit" form="logout-form" title="Sign out" aria-label="Sign out">{{template "icon" "logout"}}</button>
         </span>
       </div>
-      <div class="sidebar-version">llmesh {{.RouterVersion}}</div>
+      <div class="sidebar-version">{{if .RoleBadge}}<span class="tag">{{.RoleBadge}}</span>{{end}}<span>llmesh {{.RouterVersion}}</span></div>
     </div>
   </aside>
   <div class="content-col">

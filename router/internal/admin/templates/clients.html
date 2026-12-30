@@ -4,13 +4,13 @@
      filter box matches. */}}
 <article class="client" data-client data-search="{{.Name}} {{.TokenPrefix}}{{range .Models}} {{.Name}}{{end}}">
   <header class="client-head">
-    <h3 class="client-name">{{.Name}}</h3>
+    <h4 class="client-name">{{.Name}}</h4>
     <span data-token-status="{{.TokenHash}}">{{template "status-badge" dict "Class" .StatusClass "Label" .StatusLabel}}</span>
     <span class="muted" data-token-lastseen="{{.TokenHash}}">{{if .LastSeen}}last seen {{.LastSeen}}{{end}}</span>
     <span class="client-prefix text-mono muted" title="Start of this client's token">{{.TokenPrefix}}</span>
     <div class="client-actions">
       {{template "sharing-control" .}}
-      {{template "action-button" dict "Action" "/portal/clients/revoke" "CSRF" .CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" (printf "Revoke the token for %s? The machine is disconnected and cannot reconnect." .Name) "Class" "btn-danger btn-xs" "Label" "Revoke" "Aria" (printf "Revoke %s" .Name) "Done" (printf "%s revoked." .Name)}}
+      {{if .CanRevoke}}{{template "action-button" dict "Action" "/portal/clients/revoke" "CSRF" .CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" (printf "Revoke the token for %s? The machine is disconnected and cannot reconnect." .Name) "Class" "btn-danger btn-xs" "Label" "Revoke" "Aria" (printf "Revoke %s" .Name) "Done" (printf "%s revoked." .Name)}}{{end}}
     </div>
   </header>
   {{template "conn-subrow" .}}
@@ -35,8 +35,8 @@
     <thead>
       <tr>
         <th>Model</th>
-        <th title="The context window this machine is configured for, in tokens">Context</th>
-        <th title="Slots held back for the owner, so other people's requests cannot fill the machine. Blank means every slot is shared.">Reserved</th>
+        <th>Context, tokens</th>
+        <th>Reserved</th>
         <th>Requests</th>
         <th>Generation</th>
         <th>Prompt eval</th>
@@ -48,7 +48,7 @@
       <tr>
         <td data-label="Model" class="cell-name">
           <span class="text-mono">{{.Name}}</span>
-          {{if not .Live}}<span class="tag" title="No connected machine is serving this model right now. It is listed because it has slots reserved, or was used in the last day.">not served</span>
+          {{if not .Live}}<span class="tag" title="Listed because it has slots reserved, or was used in the last day">not served</span>
           {{else}}
           {{$target := printf "%s@%s/%s" .Name $row.Owner $row.Name}}
           <button type="button" class="btn-copy btn-copy-text" data-copy="{{$target}}" title="Copy {{$target}}, the model name that sends a request to this client only" aria-label="Copy {{$target}}">{{template "icon" "copy"}}@{{$row.Name}}</button>
@@ -90,8 +90,7 @@
     <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
     <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
     <input type="hidden" name="mode" value="{{$m}}">
-    <button type="submit" class="seg-btn{{if eq $row.SharingMode $m}} active{{end}}" aria-pressed="{{eq $row.SharingMode $m}}"
-      title="{{if eq $m "private"}}Only you{{if hasPrefix $row.Owner "team:"}} and your team{{end}}{{else if eq $m "idle"}}Others may use it only while you are not{{else}}Others may use it any time; your work goes first{{end}}">{{if eq $m "private"}}Private{{else if eq $m "idle"}}Share when idle{{else}}Shared{{end}}</button>
+    <button type="submit" class="seg-btn{{if eq $row.SharingMode $m}} active{{end}}" aria-pressed="{{eq $row.SharingMode $m}}">{{if eq $m "private"}}Private{{else if eq $m "idle"}}Share when idle{{else}}Shared{{end}}</button>
   </form>
   {{end}}
 </div>
@@ -109,11 +108,11 @@
   <form method="POST" action="/portal/clients/sharing" class="form-row" data-done="Sharing limits saved.">
     <input type="hidden" name="_csrf" value="{{$row.CSRFToken}}">
     <input type="hidden" name="token_hash" value="{{$row.TokenHash}}">
-    <input type="hidden" name="mode" value="{{$row.SharingMode}}">
+    <input type="hidden" name="mode" value="{{$row.SharingMode}}" data-state>
     <div class="form-group flex-2"><label for="with-{{.TokenHash}}">Share only with</label><input id="with-{{.TokenHash}}" name="with" value="{{.SharingWith}}" autocomplete="off" placeholder="anyone permitted">
       <p class="field-desc">Usernames, <code>team:&lt;id&gt;</code> or <code>role:&lt;id&gt;</code>, separated by commas.</p></div>
     <div class="form-group"><label for="cap-{{.TokenHash}}">Jobs at once, per person</label><input id="cap-{{.TokenHash}}" type="number" min="0" name="per_requester_max" value="{{.PerRequesterMax}}"><p class="field-desc">0 means no cap.</p></div>
-    <div class="form-group"><label for="res-{{.TokenHash}}">Slots kept for the owner</label><input id="res-{{.TokenHash}}" type="number" min="0" name="reserved_default" value="{{.ReservedDefault}}"><p class="field-desc">For models with no number of their own above.</p></div>
+    <div class="form-group"><label for="res-{{.TokenHash}}">Slots kept for the owner</label><input id="res-{{.TokenHash}}" type="number" min="0" name="reserved_default" value="{{.ReservedDefault}}"><p class="field-desc">For models with no number under Reserved.</p></div>
     <button type="submit" class="btn-secondary">Save limits</button>
   </form>
 </details>
@@ -152,7 +151,7 @@
   {{if gt .Attempts 1}}<span class="tag" title="Dispatched {{.Attempts}} times">attempt {{.Attempts}}</span>{{end}}
   <span class="job-row-stats num">{{if .DispatchedAtISO}}<span data-since="{{.DispatchedAtISO}}" title="dispatched {{.EnqueuedAt}}">&ndash;</span>{{end}}<span class="job-stats-live"{{if .FirstChunkAtISO}} data-first-chunk="{{.FirstChunkAtISO}}"{{end}}{{if .WordCount}} data-words="{{.WordCount}}"{{end}}>{{.StatsStr}}</span></span>
   {{if .CanCancel}}
-  {{template "action-button" dict "Action" "/portal/jobs/cancel" "CSRF" .CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Cancel this job? Whoever is waiting for it gets an error." "Class" "btn-quiet danger" "Label" "Cancel" "Title" "Cancel job" "Done" "Job cancelled."}}
+  {{template "action-button" dict "Action" "/portal/jobs/cancel" "CSRF" .CSRFToken "Fields" (dict "request_id" .ID) "Confirm" "Cancel this job? Whoever is waiting for it gets an error." "Class" "btn-danger btn-xs" "Label" "Cancel" "Aria" (printf "Cancel the job on %s" .Model) "Done" "Job cancelled."}}
   {{end}}
 </div>
 {{end}}
@@ -163,8 +162,8 @@
        same markup the page was built from. */ -}}
 {{define "conn-row"}}
 <div class="conn-row" data-conn-row="{{.ID}}">
-  <span class="num" title="Jobs running, of the slots this machine offers"><span data-conn-capacity="{{.ID}}">{{.InFlight}} / {{.MaxConcurrent}}</span> slots in use</span>
-  {{if .Version}}<span class="muted">{{.Version}}</span>{{end}}
+  <span class="num"><span data-conn-capacity="{{.ID}}">{{.InFlight}} / {{.MaxConcurrent}}</span> slots in use</span>
+  {{if .Version}}<span class="muted">version {{.Version}}</span>{{end}}
   {{if .IsRouter}}<span class="tag" title="Another llmesh router, passing on the models behind it">router</span>{{end}}
 </div>
 {{/* Rendered even when empty: it is the container the page's script drops
@@ -190,6 +189,7 @@
 <div class="page-head">
   <h1 class="page-title">Clients</h1>
   <p class="page-sub">Machines that run models for this router, and who may use them</p>
+  {{if .CanCreate}}{{template "page-action" dict "For" "add-client" "Label" "Add client"}}{{end}}
 </div>
 {{if .NewToken}}
 <div class="new-key-banner" role="alert">
@@ -209,23 +209,26 @@
 </div>
 {{end}}
 
-<details class="disclosure panel" id="add-client"{{if .NewToken}} open{{else if .FormError}} open{{else if .Groups}}{{else if .Tokens}}{{else}} open{{end}}>
+{{if .CanCreate}}
+<details class="disclosure panel action-panel" id="add-client"{{if .NewToken}} open{{else if .FormError}} open{{else if .Groups}}{{else}} open{{end}}>
   <summary>Add a client</summary>
   <ol class="steps">
     <li>
-      <h2 class="step-title">Create a token for the machine</h2>
+      <h3 class="step-title">Create a token for the machine</h3>
       <form method="POST" action="/portal/clients">
         <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
         <div class="form-row">
           <div class="form-group flex-2">
             <label for="client-new-name">Name</label>
-            <div class="prefix-wrap"><span class="prefix">{{.Username}}/</span><input id="client-new-name" name="name" placeholder="macbook-pro" autocomplete="off"></div>
+            {{if .Users}}<input id="client-new-name" name="name" placeholder="macbook-pro" autocomplete="off">
+            {{else}}<div class="prefix-wrap"><span class="prefix">{{.Username}}/</span><input id="client-new-name" name="name" placeholder="macbook-pro" autocomplete="off"></div>{{end}}
           </div>
           {{if .Users}}
           <div class="form-group">
             <label for="client-new-owner">Owner</label>
-            <input id="client-new-owner" name="for_user" list="client-user-list" placeholder="{{.Username}}" autocomplete="off" title="A username, or team:<id>. Blank means you.">
+            <input id="client-new-owner" name="for_user" list="client-user-list" placeholder="{{.Username}}" autocomplete="off">
             <datalist id="client-user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
+            <p class="field-desc">A username or <code>team:&lt;id&gt;</code>. Blank means you.</p>
           </div>
           {{end}}
           <button type="submit" class="btn">Create token</button>
@@ -234,7 +237,7 @@
       </form>
     </li>
     <li>
-      <h2 class="step-title">Download the program that connects it</h2>
+      <h3 class="step-title">Download the program that connects it</h3>
       <p class="field-desc mb-2"><strong>llmesh-client</strong> goes beside a llama.cpp server. <strong>llmesh-shim</strong> passes requests to a cloud API or a command, and needs no GPU.</p>
       <div class="table-scroll">
         <table class="data-table table-fit">
@@ -257,7 +260,7 @@
       </div>
     </li>
     <li>
-      <h2 class="step-title">Run it with a config file</h2>
+      <h3 class="step-title">Run it with a config file</h3>
       <p class="field-desc">Creating a token offers a config file with the token and this router&rsquo;s address filled in. The machine connects out to:</p>
       {{template "endpoint-display" dict "URL" (printf "wss://%s/ws/client" .Host) "ValId" "ws-endpoint-val"}}
       <details class="mt-3" id="client-run-section">
@@ -273,7 +276,7 @@ models:
     endpoint: "http://localhost:8080"    # llama-server base URL
   - name: "unsloth/qwen3-30b-a3b"
     endpoint: "http://localhost:8081"
-# Aliases are managed server-side in the portal, on the Dashboard.</div>
+# Aliases are set in the portal, on the Aliases page.</div>
         <p class="field-desc">Manual page: <a href="/downloads/llmesh-client.1" download>llmesh-client.1</a>. Install it with <code>sudo install -m644 llmesh-client.1 /usr/local/share/man/man1/</code></p>
       </details>
       <details class="mt-2" id="shim-run-section">
@@ -314,34 +317,42 @@ models:
     </li>
   </ol>
 </details>
+{{end}}
 
-{{if .Can.fleet_view}}
-{{/* Everyone's clients, grouped by owner, with a filter and pages. */}}
-{{if .Groups}}
-<div class="filter-bar">
-  <input type="search" id="client-filter" placeholder="Filter by owner, client or model" autocomplete="off" spellcheck="false" aria-label="Filter by owner, client or model">
-  <span id="filter-summary" class="muted" aria-live="polite"></span>
-</div>
-{{end}}
-<div id="groups-container">
-  {{range .Groups}}
-  <section class="user-group" data-username="{{.Username}}">
-    <h2 class="user-group-name">{{.Username}}</h2>
-    {{range .Tokens}}{{template "client-block" .}}{{end}}
-  </section>
-  {{else}}
-  <p class="empty-note">No machine is registered yet. Create a token above to connect the first one.</p>
+<section>
+  <div class="section-header">
+    <h2 class="section-title">{{if .Can.fleet_view}}All clients{{else}}Your clients{{end}}</h2>
+    {{if .Can.fleet_view}}{{if .Groups}}
+    <div class="filter-bar">
+      <input type="search" id="client-filter" placeholder="Filter by owner, client or model" autocomplete="off" spellcheck="false" aria-label="Filter by owner, client or model">
+      <span id="filter-summary" class="muted" aria-live="polite"></span>
+    </div>
+    {{end}}{{end}}
+  </div>
+  {{if .Groups}}
+  <dl class="terms">
+    <div><dt>Private</dt><dd>serves only its owner, or the team that owns it.</dd></div>
+    <div><dt>Share when idle</dt><dd>serves others while the owner is not using it.</dd></div>
+    <div><dt>Shared</dt><dd>serves others at any time. The owner&rsquo;s work goes first.</dd></div>
+    <div><dt>Reserved</dt><dd>is how many slots other people&rsquo;s requests can never take, for each model.</dd></div>
+  </dl>
   {{end}}
-</div>
-<div id="pagination-controls" class="pagination" style="display:none;">
-  <button type="button" class="btn-secondary" id="prev-page" onclick="changeClientPage(-1)">Previous</button>
-  <span id="page-info" class="muted"></span>
-  <button type="button" class="btn-secondary" id="next-page" onclick="changeClientPage(1)">Next</button>
-</div>
-{{else}}
-{{range .Tokens}}{{template "client-block" .}}
-{{else}}
-<p class="empty-note">You have not added a machine. You do not need one to use the models other people share: <a href="/portal/api-keys">create an API key</a> for that.</p>
-{{end}}
-{{end}}
+  {{/* Grouped by owner. The filter and the pages are for someone who runs the
+       fleet; without the filter box the script leaves the list alone. */}}
+  <div id="groups-container">
+    {{range .Groups}}
+    <section class="user-group" data-username="{{.Username}}">
+      <h3 class="user-group-name">{{.Username}}</h3>
+      {{range .Tokens}}{{template "client-block" .}}{{end}}
+    </section>
+    {{else}}
+    <p class="empty-note">{{if .Can.fleet_view}}No machine is registered yet. Create a token above to connect the first one.{{else}}You have not added a machine. You do not need one to use the models other people share: <a href="/portal/api-keys">create an API key</a> for that.{{end}}</p>
+    {{end}}
+  </div>
+  <div id="pagination-controls" class="pagination" style="display:none;">
+    <button type="button" class="btn-secondary" id="prev-page" onclick="changeClientPage(-1)">Previous</button>
+    <span id="page-info" class="muted"></span>
+    <button type="button" class="btn-secondary" id="next-page" onclick="changeClientPage(1)">Next</button>
+  </div>
+</section>
 {{end}}

@@ -379,7 +379,7 @@ func (a *Admin) completeOAuthLogin(w http.ResponseWriter, r *http.Request, p oau
 	u, ok := a.state.LookupUserByOAuth(p.key, ident.ID)
 	if !ok {
 		a.log.Info("admin: sign-in refused for unlinked account", "provider", p.key, "label", ident.Label)
-		a.renderLogin(w, r, "", "That "+p.name+" account is not linked to an llmesh account. Sign in with your password, then link it under Settings.")
+		a.renderLogin(w, r, "", "That "+p.name+" account is not linked to an llmesh account. Sign in with your password, then link it on your account page.")
 		return
 	}
 	if u.Disabled {
@@ -410,18 +410,18 @@ func (a *Admin) completeOAuthLink(w http.ResponseWriter, r *http.Request, p oaut
 		return
 	}
 	if err := a.state.UpdateUser(u.Username, func(user *User) { p.set(user, ident) }); err != nil {
-		a.renderSettings(w, r, u, "", err.Error())
+		a.renderAccount(w, r, u, "", err.Error())
 		return
 	}
 	a.state.RecordAudit(u.Username, "auth."+p.key+".link", ident.Label, a.clientIP(r))
-	a.renderSettings(w, r, u, fmt.Sprintf("%s account %s linked.", p.name, ident.Label), "")
+	a.renderAccount(w, r, u, fmt.Sprintf("%s account %s linked.", p.name, ident.Label), "")
 }
 
 // oauthFailure reports a failed flow on whichever page the user started from.
 func (a *Admin) oauthFailure(w http.ResponseWriter, r *http.Request, mode, msg string) {
 	if mode == oauthModeLink {
 		if u, ok := a.sessionUser(r); ok {
-			a.renderSettings(w, r, u, "", msg)
+			a.renderAccount(w, r, u, "", msg)
 			return
 		}
 	}
@@ -440,18 +440,18 @@ func (a *Admin) handleOAuthUnlink(providerKey string) http.HandlerFunc {
 		// A managed account's link is its only way in; removing it would lock
 		// the user out and let their next sign-in create a second account.
 		if u.ManagedBy == providerKey {
-			a.renderSettings(w, r, u, "", "This account is managed by "+p.name+" and cannot be unlinked from it.")
+			a.renderAccount(w, r, u, "", "This account is managed by "+p.name+" and cannot be unlinked from it.")
 			return
 		}
 		previous := p.get(u).Label
 		if err := a.state.UpdateUser(u.Username, func(user *User) {
 			p.set(user, oauthIdentity{})
 		}); err != nil {
-			a.renderSettings(w, r, u, "", err.Error())
+			a.renderAccount(w, r, u, "", err.Error())
 			return
 		}
 		a.state.RecordAudit(u.Username, "auth."+p.key+".unlink", previous, a.clientIP(r))
-		a.renderSettings(w, r, u, p.name+" account unlinked.", "")
+		a.renderAccount(w, r, u, p.name+" account unlinked.", "")
 	}
 }
 

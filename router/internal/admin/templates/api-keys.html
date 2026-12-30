@@ -2,36 +2,38 @@
 <div class="page-head">
   <h1 class="page-title">API keys</h1>
   <p class="page-sub">What your apps and scripts sign in with</p>
+  {{if .CanCreate}}{{template "page-action" dict "For" "create-key" "Label" "Create key"}}{{end}}
 </div>
 {{if .NewKey}}
 <div class="new-key-banner" role="alert">
   <p><strong>Key created.</strong> Copy it now. It cannot be shown again.</p>
   <code id="new-key-val">{{.NewKey}}</code>
+  <p>Send requests to <code>https://{{.Host}}/v1</code>, or to <code>https://{{.Host}}</code> from Anthropic-style tools.</p>
   <div class="new-key-actions">
     <button type="button" class="btn-secondary" data-copy-from="new-key-val">Copy key</button>
+    <button type="button" class="btn-secondary" data-copy="https://{{.Host}}/v1">Copy address</button>
   </div>
 </div>
 {{end}}
-<section class="panel">
-  <h2 class="section-title">Where to send requests</h2>
-  <div class="endpoint-row">
-    {{template "endpoint-display" dict "URL" (printf "https://%s/v1" .Host) "ValId" "api-endpoint-val"}}
-    <p class="field-desc">
-      OpenAI-style tools use this as the base URL, with the key in <code>Authorization: Bearer sk-&hellip;</code>.
-      Anthropic-style tools use <code>https://{{.Host}}</code> with <code>x-api-key: sk-&hellip;</code>.
-      The <a href="/portal/">Dashboard</a> lists the models you can ask for, and <a href="/portal/help#openai">Help</a> has examples to paste.
-    </p>
-  </div>
-</section>
-<section class="panel">
-  <h2 class="section-title">Create a key</h2>
+{{if .CanCreate}}
+<details class="disclosure panel action-panel" id="create-key"{{if .FormError}} open{{else if .NewKey}}{{else if .Keys}}{{else}} open{{end}}>
+  <summary>Create a key</summary>
   <form method="POST" action="/portal/api-keys">
     <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
     <div class="form-row">
       <div class="form-group flex-2">
         <label for="key-label">Name</label>
-        <div class="prefix-wrap"><span class="prefix">{{.Username}}/</span><input id="key-label" name="label" placeholder="prod-agents" autocomplete="off"></div>
+        {{if .Users}}<input id="key-label" name="label" placeholder="prod-agents" autocomplete="off">
+        {{else}}<div class="prefix-wrap"><span class="prefix">{{.Username}}/</span><input id="key-label" name="label" placeholder="prod-agents" autocomplete="off"></div>{{end}}
       </div>
+      {{if .Users}}
+      <div class="form-group">
+        <label for="key-owner">Owner</label>
+        <input id="key-owner" name="for_user" list="user-list" placeholder="{{.Username}}" autocomplete="off">
+        <datalist id="user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
+        <p class="field-desc">A username or <code>team:&lt;id&gt;</code>. Blank means you.</p>
+      </div>
+      {{end}}
       <div class="form-group">
         <label for="key-expires">Expires</label>
         <select id="key-expires" name="expires_days"><option value="0">never</option><option value="7">in 7 days</option><option value="30">in 30 days</option><option value="90">in 90 days</option><option value="365">in 1 year</option></select>
@@ -41,14 +43,6 @@
     <details class="mt-3" id="key-options">
       <summary>More options</summary>
       <div class="form-row">
-        {{if .Users}}
-        <div class="form-group">
-          <label for="key-owner">Owner</label>
-          <input id="key-owner" name="for_user" list="user-list" placeholder="{{.Username}}" autocomplete="off">
-          <datalist id="user-list">{{range .Users}}<option value="{{.}}">{{end}}</datalist>
-          <p class="field-desc">A username or <code>team:&lt;id&gt;</code>. Blank means you.</p>
-        </div>
-        {{end}}
         {{if .CanSetPriority}}
         <div class="form-group">
           <label for="key-priority">Priority</label>
@@ -59,7 +53,7 @@
         <div class="form-group flex-2">
           <label for="key-models">Only these models</label>
           <input id="key-models" name="scope_models" placeholder="any model you may use" autocomplete="off">
-          <p class="field-desc">Comma-separated, and <code>*</code> matches anything: <code>qwen3-*</code>. With an alias's exact name, the key reaches the alias's models through that name only.</p>
+          <p class="field-desc">Comma-separated, and <code>*</code> matches anything: <code>qwen3-*</code>. An alias's exact name lets the key reach its models through that name only.</p>
         </div>
       </div>
       <fieldset class="check-row">
@@ -72,53 +66,78 @@
     </details>
     {{if .FormError}}<p class="form-error" role="alert">{{.FormError}}</p>{{end}}
   </form>
+</details>
+{{end}}
+
+<section>
+  <div class="section-header">
+    <h2 class="section-title">{{if .SeesAllKeys}}All keys{{else}}Your keys{{end}}</h2>
+    <p class="section-note">{{if .SeesAllKeys}}Everyone&rsquo;s keys, including those of teams. {{else if .SeesTeamKeys}}Yours, and those of your teams. {{end}}Only the start of a key is kept on show. If you lose one, create another and revoke the old one.</p>
+  </div>
+  {{if .Keys}}
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead><tr><th>Name</th><th>Key</th><th>Priority</th><th>Budget</th><th>Restricted to</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
+      <tbody>
+        {{range .Keys}}
+        <tr>
+          <td data-label="Name" class="cell-name"><span><span class="muted">{{.Owner}}/</span>{{.Label}}</span></td>
+          <td data-label="Key" class="muted text-mono text-xs">{{.KeyPrefix}}</td>
+          <td data-label="Priority">
+            {{if $.Can.key_limits_any}}
+            <form method="POST" action="/portal/api-keys/priority" class="form-inline save-on-change" data-done="Priority saved.">
+              <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
+              <input type="hidden" name="key_hash" value="{{.KeyHash}}">
+              <select name="priority" class="input-xs" aria-label="Priority of {{.Owner}}/{{.Label}}">
+                <option value="high"{{if eq .Priority "high"}} selected{{end}}>high</option>
+                <option value="normal"{{if eq .Priority "normal"}} selected{{end}}>normal</option>
+                <option value="low"{{if eq .Priority "low"}} selected{{end}}>low</option>
+              </select>
+              <button type="submit" class="btn-secondary btn-xs">Save</button>
+            </form>
+            {{else}}
+            {{.Priority}}
+            {{end}}
+          </td>
+          <td data-label="Budget">{{template "budget" index $.Budgets .KeyHash}}</td>
+          <td data-label="Restricted to" class="cell-wrap">{{if .Scope.Empty}}<span class="muted">no limits</span>{{else}}{{range $i, $m := .Scope.Models}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}}{{if and .Scope.Models .Scope.Endpoints}}; {{end}}{{range $i, $e := .Scope.Endpoints}}{{if $i}}, {{end}}{{$e}}{{end}}{{end}}</td>
+          <td data-label="Created" class="muted">{{.CreatedAt.Format "2006-01-02"}}</td>
+          <td data-label="Expires" class="muted">{{if .ExpiresAt.IsZero}}never{{else}}{{.ExpiresAt.Format "2006-01-02"}}{{end}}</td>
+          <td data-label="Last used" class="muted">{{if .LastUsedAt.IsZero}}never{{else}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{end}}</td>
+          <td class="cell-actions">
+            {{if index $.Revocable .KeyHash}}{{template "action-button" dict "Action" "/portal/api-keys/revoke" "CSRF" $.CSRFToken "Fields" (dict "key_hash" .KeyHash) "Confirm" (printf "Revoke the key %s? Anything using it stops working. This cannot be undone." .Label) "Class" "btn-danger btn-xs" "Label" "Revoke" "Aria" (printf "Revoke %s/%s" .Owner .Label) "Done" (printf "Key %s revoked." .Label)}}{{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{template "budget-note"}}
+  {{else}}
+  <p class="empty-note">{{if .CanCreate}}No keys yet. Create one above to start sending requests.{{else}}No keys, and your role cannot create one. An admin can change that.{{end}}</p>
+  {{end}}
 </section>
+
 {{if .OwnBudget.Meters}}
-<section class="panel">
-  <h2 class="section-title">Your budget</h2>
-  <p class="field-desc mb-2">Set by an admin, for everything your own keys use together.</p>
-  {{template "budget" .OwnBudget}}
+<section>
+  <div class="section-header">
+    <h2 class="section-title">Your budget</h2>
+    <p class="section-note">Set by an admin, for everything your own keys use together.</p>
+  </div>
+  <div class="panel">{{template "budget" .OwnBudget}}</div>
 </section>
 {{end}}
-<div class="table-scroll">
-  <table class="data-table">
-    <thead><tr><th>Name</th><th>Key</th><th>Priority</th><th>Budget</th><th>Restricted to</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
-    <tbody>
-      {{range .Keys}}
-      <tr>
-        <td data-label="Name" class="cell-name"><span><span class="muted">{{.Owner}}/</span>{{.Label}}</span></td>
-        <td data-label="Key" class="muted text-mono text-xs">{{.KeyPrefix}}</td>
-        <td data-label="Priority">
-          {{if $.Can.key_limits_any}}
-          <form method="POST" action="/portal/api-keys/priority" class="form-inline save-on-change" data-done="Priority saved.">
-            <input type="hidden" name="_csrf" value="{{$.CSRFToken}}">
-            <input type="hidden" name="key_hash" value="{{.KeyHash}}">
-            <select name="priority" class="input-xs" aria-label="Priority of {{.Label}}">
-              <option value="high"{{if eq .Priority "high"}} selected{{end}}>high</option>
-              <option value="normal"{{if eq .Priority "normal"}} selected{{end}}>normal</option>
-              <option value="low"{{if eq .Priority "low"}} selected{{end}}>low</option>
-            </select>
-            <button type="submit" class="btn-secondary btn-xs">Save</button>
-          </form>
-          {{else}}
-          {{.Priority}}
-          {{end}}
-        </td>
-        <td data-label="Budget">{{template "budget" index $.Budgets .KeyHash}}</td>
-        <td data-label="Restricted to" class="cell-wrap">{{if .Scope.Empty}}<span class="muted">&ndash;</span>{{else}}{{range $i, $m := .Scope.Models}}{{if $i}}, {{end}}<code>{{$m}}</code>{{end}}{{if and .Scope.Models .Scope.Endpoints}}; {{end}}{{range $i, $e := .Scope.Endpoints}}{{if $i}}, {{end}}{{$e}}{{end}}{{end}}</td>
-        <td data-label="Created" class="muted">{{.CreatedAt.Format "2006-01-02"}}</td>
-        <td data-label="Expires" class="muted">{{if .ExpiresAt.IsZero}}never{{else}}{{.ExpiresAt.Format "2006-01-02"}}{{end}}</td>
-        <td data-label="Last used" class="muted">{{if .LastUsedAt.IsZero}}never{{else}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{end}}</td>
-        <td class="cell-actions">
-          {{template "action-button" dict "Action" "/portal/api-keys/revoke" "CSRF" $.CSRFToken "Fields" (dict "key_hash" .KeyHash) "Confirm" (printf "Revoke the key %s? Anything using it stops working. This cannot be undone." .Label) "Class" "btn-danger btn-xs" "Label" "Revoke" "Aria" (printf "Revoke %s" .Label) "Done" (printf "Key %s revoked." .Label)}}
-        </td>
-      </tr>
-      {{else}}
-      <tr class="empty-row"><td colspan="9">No keys yet. Create one above to start sending requests.</td></tr>
-      {{end}}
-    </tbody>
-  </table>
-</div>
-{{if .Keys}}{{template "budget-note"}}{{end}}
-<p class="table-hint">Only the start of each key is kept on show. If you lose one, create another and revoke the old one.</p>
+
+<section>
+  <div class="section-header">
+    <h2 class="section-title">Where to send requests</h2>
+    <p class="section-note">The <a href="/portal/">Dashboard</a> lists the models you can ask for, and <a href="/portal/help#openai">Help</a> has examples to paste.</p>
+  </div>
+  <dl class="endpoints panel">
+    <div><dt>OpenAI-style tools</dt><dd>{{template "endpoint-display" dict "URL" (printf "https://%s/v1" .Host) "ValId" "api-endpoint-val"}}
+      <p class="field-desc">The key goes in <code>Authorization: Bearer sk-&hellip;</code></p></dd></div>
+    <div><dt>Anthropic-style tools</dt><dd>{{template "endpoint-display" dict "URL" (printf "https://%s" .Host)}}
+      <p class="field-desc">The key goes in <code>x-api-key: sk-&hellip;</code></p></dd></div>
+  </dl>
+</section>
 {{end}}

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"llmesh/router/internal/authz"
 	"net/http"
@@ -66,6 +67,7 @@ func (a *Admin) handleOAuthSettingsUpdate(providerKey string) http.HandlerFunc {
 			var err error
 			oidc, err = a.oidcFromForm(r, cfg.Enabled)
 			if err != nil {
+				atFieldOf(w, err)
 				a.renderSettings(w, r, u, "", err.Error())
 				return
 			}
@@ -150,16 +152,16 @@ func (a *Admin) oidcFromForm(r *http.Request, enabling bool) (OIDCConfig, error)
 		}
 	}
 	if oc.AttrMap, err = parseMapLines(r.FormValue("attr_map")); err != nil {
-		return OIDCConfig{}, fmt.Errorf("attribute mapping: %w", err)
+		return OIDCConfig{}, inField("attr_map", fmt.Errorf("attribute mapping: %w", err))
 	}
 	for _, attr := range oc.AttrMap {
 		if !attrKeyPattern.MatchString(attr) {
-			return OIDCConfig{}, fmt.Errorf("attribute mapping: %q is not a valid attribute name", attr)
+			return OIDCConfig{}, inField("attr_map", fmt.Errorf("attribute mapping: %q is not a valid attribute name", attr))
 		}
 	}
 	if v := strings.TrimSpace(r.FormValue("revalidate_minutes")); v != "" {
 		if oc.RevalidateMinutes, err = strconv.Atoi(v); err != nil {
-			return OIDCConfig{}, fmt.Errorf("revalidation interval must be a number of minutes")
+			return OIDCConfig{}, inField("revalidate_minutes", errors.New("revalidation interval must be a number of minutes"))
 		}
 	}
 	machines := strings.Fields(r.FormValue("machine_subjects"))
@@ -184,16 +186,16 @@ func (a *Admin) oidcFromForm(r *http.Request, enabling bool) (OIDCConfig, error)
 	issuer := normalizeIssuer(r.FormValue("issuer"))
 	if issuer == "" {
 		if enabling {
-			return OIDCConfig{}, fmt.Errorf("an issuer URL is required to enable %s sign-in", oc.DisplayName())
+			return OIDCConfig{}, inField("issuer", fmt.Errorf("an issuer URL is required to enable %s sign-in", oc.DisplayName()))
 		}
 		if len(machines) > 0 {
-			return OIDCConfig{}, fmt.Errorf("an issuer URL is required to allow machine accounts")
+			return OIDCConfig{}, inField("issuer", errors.New("an issuer URL is required to allow machine accounts"))
 		}
 		return oc, nil
 	}
 	d, err := a.discoverOIDC(r.Context(), issuer)
 	if err != nil {
-		return OIDCConfig{}, fmt.Errorf("could not use issuer %s: %v", issuer, err)
+		return OIDCConfig{}, inField("issuer", fmt.Errorf("could not use issuer %s: %v", issuer, err))
 	}
 	oc.Issuer, oc.AuthorizeURL, oc.TokenURL, oc.UserInfoURL = d.Issuer, d.AuthorizeURL, d.TokenURL, d.UserInfoURL
 	oc.MachineSubjects = pinSubjects(oc.Issuer, machines)
@@ -229,6 +231,7 @@ func (a *Admin) handleSMTPUpdate(w http.ResponseWriter, r *http.Request) {
 		Security: r.FormValue("security"),
 	}
 	if err := a.state.SetSMTP(cfg); err != nil {
+		atFieldOf(w, err)
 		a.renderSettings(w, r, u, "", err.Error())
 		return
 	}
@@ -270,6 +273,7 @@ func (a *Admin) handleSMTPTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !ValidEmail(to) {
+		atField(w, "to")
 		a.renderSettings(w, r, u, "", "Enter an address to send the test message to.")
 		return
 	}

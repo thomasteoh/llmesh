@@ -7,8 +7,6 @@
      scanned; on a phone the script turns it into a select. */}}
 <div class="tab-container settings-layout">
   <nav class="settings-nav" id="settings-nav" aria-label="Settings">
-    <h2>You</h2>
-    <a class="tab-btn active" href="#tab-password" data-tab-target="tab-password" data-tab-hash aria-current="page">Account</a>
     {{if or .Can.user_view .Can.policy_view}}
     <h2>Access</h2>
     {{if .Can.user_view}}<a class="tab-btn" href="#tab-users" data-tab-target="tab-users" data-tab-hash>Users</a>
@@ -31,146 +29,9 @@
   </nav>
   <div class="settings-panels">
 
-  {{/* ── Password tab ── */}}
-  <div id="tab-password" class="tab-panel active">
-    <div class="settings-narrow">
-      <div class="panel">
-        <h2 class="section-title">Change password</h2>
-        <form method="POST" action="/portal/settings/password#tab-password">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <div class="form-group mb-3"><label for="f-current">Current password</label><input id="f-current" name="current" type="password"></div>
-          <div class="form-group mb-3"><label for="f-new">New password</label><input id="f-new" name="new" type="password"></div>
-          <div class="form-group mb-4"><label for="f-confirm">Confirm new password</label><input id="f-confirm" name="confirm" type="password"></div>
-          <button type="submit" class="btn">Update password</button>
-        </form>
-      </div>
-
-      {{/* Sign-in methods appear only for the methods an admin has switched on,
-           so a user on a password-only router sees the password card alone. */}}
-      {{if or .Auth.AnyProviderConfigured .Auth.SMTPConfigured}}
-      <div class="panel">
-        <h2 class="section-title">Sign-in methods</h2>
-        <p class="hint mb-3">Link an identity to this account to sign in without typing a password. Your password keeps working either way.</p>
-
-        {{if .Auth.SMTPConfigured}}
-                <form method="POST" action="/portal/settings/email#tab-password">
-          <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-          <div class="form-row mb-2">
-            <div class="form-group">
-              <label for="f-email">Email address</label>
-              <input id="f-email" name="email" type="email" autocomplete="email" value="{{.Auth.Email}}" placeholder="you@example.com">
-            </div>
-            <button type="submit" class="btn">Save</button>
-          </div>
-        </form>
-        {{if .Auth.Email}}
-          {{if .Auth.EmailVerified}}
-          <p class="hint mb-4">{{template "status-badge" dict "Class" "connected" "Label" "✓ verified"}} You can request a sign-in link at the login page. Clear the field and save to remove it.</p>
-          {{else}}
-          <div class="identity-row mb-4">
-            <p class="hint">{{template "status-badge" dict "Class" "offline" "Label" "unverified"}} Follow the link sent to this address to finish. Until then it cannot be used to sign in.</p>
-            {{template "action-button" dict "Action" "/portal/settings/email/resend#tab-password" "CSRF" $.CSRFToken "Class" "btn-secondary btn-xs" "Label" "Resend link"}}
-          </div>
-          {{end}}
-        {{else}}
-        <p class="hint mb-4">No address set. Add one to sign in with an emailed link.</p>
-        {{end}}
-        {{end}}
-
-        {{range .Auth.Providers}}{{if .Configured}}
-        <h3 class="sub-title">{{.Name}}</h3>
-        {{if .Linked}}
-        <div class="identity-row mb-3">
-          <p class="hint">{{template "status-badge" dict "Class" "connected" "Label" "✓ linked"}} Linked to <strong>{{.Label}}</strong> on {{.Name}}.</p>
-          {{template "action-button" dict "Action" (printf "/portal/settings/%s/unlink" .Key) "CSRF" $.CSRFToken "Confirm" (printf "Unlink this %s account? You will no longer be able to sign in with it." .Name) "Class" "btn-danger btn-xs" "Label" "Unlink"}}
-        </div>
-        {{else}}
-        <div class="identity-row mb-3">
-          <p class="hint">Not linked. Linking sends you to {{.Name}} to authorize this router, then returns you here.</p>
-          {{template "action-button" dict "Action" (printf "/portal/settings/%s/link" .Key) "CSRF" $.CSRFToken "Class" "btn-secondary btn-xs" "Label" (printf "Link %s account" .Name)}}
-        </div>
-        {{end}}
-        {{end}}{{end}}
-      </div>
-      {{end}}
-      <div class="panel">
-        <h2 class="section-title">Sessions</h2>
-        <p class="hint mb-3">Where you are signed in. Changing your password signs out everywhere but here.{{if .MyTeams}} You belong to: {{range $i, $t := .MyTeams}}{{if $i}}, {{end}}<a href="/portal/teams">{{$t}}</a>{{end}}.{{end}}</p>
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead><tr><th>Device</th><th>Address</th><th>Signed in</th><th>Last active</th><th></th></tr></thead>
-            <tbody>
-              {{range .MySessions}}
-              <tr>
-                <td data-label="Device" class="cell-name"{{if .UserAgent}} title="{{.UserAgent}}"{{end}}>{{if .UserAgent}}{{.Device}}{{else}}<span class="muted">unknown</span>{{end}}</td>
-                <td data-label="Address" class="text-mono">{{.IP}}</td>
-                <td data-label="Signed in" class="muted num">{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
-                <td data-label="Last active" class="muted num">{{.LastSeenAt.Format "2006-01-02 15:04"}}</td>
-                <td class="cell-actions">{{if eq .IDHash $.CurrentSession}}<span class="muted">this session</span>{{else}}{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "session" .IDHash) "Class" "btn-secondary btn-xs" "Label" "Sign out" "Done" "Session signed out."}}{{end}}</td>
-              </tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-        {{if gt (len .MySessions) 1}}<div class="mt-2">{{template "action-button" dict "Action" "/portal/settings/sessions/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "all_others" "1") "Confirm" "Sign out every other session?" "Class" "btn-secondary" "Label" "Sign out everywhere else" "Done" "Signed out everywhere else."}}</div>{{end}}
-      </div>
-      <div class="panel" id="portal-tokens">
-        <h2 class="section-title">Portal tokens</h2>
-        <p class="hint mb-3">For scripts that manage this router. A token acts as you, but only with the permissions you give it, and never beyond what you can do yourself at the time. To send requests to models, use an <a href="/portal/api-keys">API key</a> instead. <a href="/portal/help#portal-tokens">What tokens can call</a></p>
-        {{if .NewPortalToken}}
-        <div class="new-key-banner" role="alert">
-          <p><strong>Token created.</strong> Copy it now. It cannot be shown again.</p>
-          <code id="new-portal-token-val">{{.NewPortalToken}}</code>
-          <div class="new-key-actions">
-            <button type="button" class="btn-secondary" data-copy-from="new-portal-token-val">Copy token</button>
-          </div>
-        </div>
-        {{end}}
-        {{if .PortalTokens}}
-        <div class="table-scroll mb-3">
-          <table class="data-table">
-            <thead><tr><th>Name</th><th>Token</th><th>Permissions</th><th>Expires</th><th>Last used</th><th></th></tr></thead>
-            <tbody>
-              {{range .PortalTokens}}
-              <tr>
-                <td data-label="Name" class="cell-name">{{.Name}}</td>
-                <td data-label="Token" class="text-mono">{{.TokenPrefix}}</td>
-                <td data-label="Permissions" class="cell-wrap">{{if .Unreadable}}<span class="bad">unreadable, so this token does not work</span>{{else}}{{range $i, $p := .Permissions}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}{{end}}</td>
-                <td data-label="Expires" class="muted num">{{if .ExpiresAt.IsZero}}&ndash;{{else}}{{if .Expired}}expired {{end}}{{.ExpiresAt.Format "2006-01-02"}}{{end}}</td>
-                <td data-label="Last used" class="muted num">{{if .LastUsedAt.IsZero}}never{{else}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{end}}</td>
-                <td class="cell-actions">{{template "action-button" dict "Action" "/portal/settings/tokens/revoke#tab-password" "CSRF" $.CSRFToken "Fields" (dict "token_hash" .TokenHash) "Confirm" (printf "Revoke the token %s? Anything using it stops working." .Name) "Class" "btn-danger btn-xs" "Label" "Revoke"}}</td>
-              </tr>
-              {{end}}
-            </tbody>
-          </table>
-        </div>
-        {{end}}
-        <details id="portal-token-new">
-          <summary>Create a token</summary>
-          <form method="POST" action="/portal/settings/tokens#tab-password" class="mt-3">
-            <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
-            <div class="form-row mb-3">
-              <div class="form-group flex-2"><label for="pt-name">Name</label><input id="pt-name" name="name" placeholder="nightly-report" maxlength="48" autocomplete="off"></div>
-              <div class="form-group">
-                <label for="pt-expires">Expires</label>
-                <select id="pt-expires" name="expires_days"><option value="7">in 7 days</option><option value="30" selected>in 30 days</option><option value="90">in 90 days</option><option value="365">in 1 year</option></select>
-              </div>
-            </div>
-            <p class="field-desc mb-2">Tick only what the script needs. <code>.own</code> covers what you own, <code>.team</code> what your teams own, <code>.any</code> everything.</p>
-            <div class="perm-grid mb-3">
-              {{range .TokenPermissions}}
-              <fieldset class="perm-group">
-                <legend>{{.Resource}}</legend>
-                {{range .Permissions}}<label class="check"><input type="checkbox" name="perm" value="{{.}}"> <code>{{.}}</code></label>{{end}}
-              </fieldset>
-              {{end}}
-            </div>
-            <button type="submit" class="btn">Create token</button>
-          </form>
-        </details>
-      </div>
-    </div>
-  </div>
+  {{/* The Account page was a panel here. With scripting, admin.js follows a
+       link to it (movedPanels); this is for a browser without. */}}
+  <noscript><p class="hint" id="tab-password"><span id="portal-tokens"></span>Your password, sign-in methods, sessions and portal tokens are on your <a href="/portal/account">account page</a>.</p></noscript>
 
   {{/* Every panel below has the same order: a heading with its one main action,
        a note, the action's form, the list, and what supports it. With scripting
@@ -504,8 +365,8 @@
             </tbody></table>
             {{end}}
           {{else}}
-            <p>Now: {{if .Current.Allowed}}<span class="badge active">allowed</span>{{else}}<span class="badge badge-warning">denied</span>{{end}} decided by <code>{{.Current.By}}</code>{{if .Current.Reason}}. {{.Current.Reason}}{{end}}</p>
-            {{with .WithDraft}}<p>With draft: {{if .Allowed}}<span class="badge active">allowed</span>{{else}}<span class="badge badge-warning">denied</span>{{end}} decided by <code>{{.By}}</code>{{if .Reason}}. {{.Reason}}{{end}}</p>{{end}}
+            <p>Now: {{if .Current.Allowed}}<span class="badge ok">allowed</span>{{else}}<span class="badge warn">denied</span>{{end}} decided by <code>{{.Current.By}}</code>{{if .Current.Reason}}. {{.Current.Reason}}{{end}}</p>
+            {{with .WithDraft}}<p>With draft: {{if .Allowed}}<span class="badge ok">allowed</span>{{else}}<span class="badge warn">denied</span>{{end}} decided by <code>{{.By}}</code>{{if .Reason}}. {{.Reason}}{{end}}</p>{{end}}
           {{end}}
         </div>
         {{end}}
@@ -938,7 +799,7 @@
           <tr>
             <td data-label="Model" class="cell-name">
               <span class="text-mono">{{.Model}}</span>
-              {{if .Live}}<span class="badge connected" title="A connected client is serving this model now">&#9679; live</span>{{end}}
+              {{if .Live}}<span class="badge ok" title="A connected client is serving this model now">&#9679; live</span>{{end}}
               {{if .Configured}}{{else}}<span class="tag">no rate</span>{{end}}
             </td>
             <td data-label="Input"><input form="price-{{.Model}}" name="input_rate" value="{{.InputRate}}" placeholder="0" inputmode="decimal" class="input-num" aria-label="Input rate per million tokens for {{.Model}}"></td>
@@ -1010,7 +871,7 @@
     {{range .Webhooks}}
     <details class="disclosure panel" id="webhook-{{.ID}}"{{if eq .ID $.OpenWebhook}} open{{end}}>
       <summary>{{.Name}} <span class="muted webhook-to">{{.Destination}}</span>
-        {{if not .Enabled}}<span class="badge muted-badge">paused</span>{{else if .Failed}}<span class="badge bad">not getting through</span>{{else if .Waiting}}<span class="badge offline">delivering</span>{{else}}<span class="badge active">on</span>{{end}}</summary>
+        {{if not .Enabled}}<span class="badge">paused</span>{{else if .Failed}}<span class="badge bad">not getting through</span>{{else if .Waiting}}<span class="badge warn">delivering</span>{{else}}<span class="badge ok">on</span>{{end}}</summary>
       {{template "webhook-form" dict "Row" . "CSRF" $.CSRFToken}}
       <div class="actions webhook-actions">
         {{template "action-button" dict "Action" "/portal/settings/webhooks/action#tab-webhooks" "CSRF" $.CSRFToken "Fields" (dict "id" .ID "action" "test") "Class" "btn-secondary btn-xs" "Label" "Send a test" "Aria" (printf "Send a test to %s" .Name)}}
@@ -1052,11 +913,11 @@
       <h2 class="section-title">Logs</h2>
       <span class="muted log-updated" id="logs-last-updated"></span>
       <div class="seg" id="log-cat-tabs" role="group" aria-label="Log source">
-        <button type="button" class="seg-btn active" data-log-cat="router">router</button>
-        <button type="button" class="seg-btn" data-log-cat="hub">hub</button>
-        <button type="button" class="seg-btn" data-log-cat="scheduler">scheduler</button>
-        <button type="button" class="seg-btn" data-log-cat="api">api</button>
-        <button type="button" class="seg-btn" data-log-cat="admin">admin</button>
+        <button type="button" class="seg-btn active" aria-pressed="true" data-log-cat="router">router</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="hub">hub</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="scheduler">scheduler</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="api">api</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-log-cat="admin">admin</button>
       </div>
     </div>
     <p class="section-note">The router's latest messages, newest last, from one part of it at a time. They are kept in memory and start again when the router does.</p>
@@ -1096,7 +957,7 @@
 
 {{- /* signin-state: whether a way to sign in is offered. Args: On, Wanted
        (switched on, though it may lack something). */ -}}
-{{define "signin-state"}}{{if .On}}<span class="badge active">on</span>{{else if .Wanted}}<span class="badge badge-warning">not finished</span>{{else}}<span class="badge muted-badge">off</span>{{end}}{{end}}
+{{define "signin-state"}}{{if .On}}<span class="badge ok">on</span>{{else if .Wanted}}<span class="badge warn">not finished</span>{{else}}<span class="badge">off</span>{{end}}{{end}}
 
 {{- /* opt-number: a tuning field with its default beside it.
        Args: ID, Name, Label, Value, Default, Min, Max. */ -}}

@@ -1,0 +1,80 @@
+{{- /* alias-chain-list: one block per alias, with its models in the order they
+       are tried. Named so the poll can re-render it: whether a model is
+       reachable changes as machines come and go, and the controls carry CSRF
+       tokens that belong to the server. Expects AliasChains, CanManageAliases
+       and CSRFToken. */ -}}
+{{define "alias-chain-list"}}
+    {{range .AliasChains}}
+    {{$alias := .Alias}}
+    <article class="alias">
+      <header class="alias-head">
+        <h2 class="alias-name"><span class="text-mono">{{$alias}}</span>{{template "copy-name" $alias}}</h2>
+        {{range .Tags}}<span class="tag">{{.}}</span>{{end}}
+        {{if $.CanManageAliases}}
+        <div class="alias-actions">
+          <a class="btn-secondary btn-xs" href="/portal/aliases?alias={{$alias}}" aria-label="Behaviour of {{$alias}}">Behaviour</a>
+          {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias) "Confirm" (printf "Delete the alias %s? Requests that use it are refused." $alias) "Class" "btn-danger btn-xs" "Label" "Delete alias" "Aria" (printf "Delete alias %s" $alias) "Done" (printf "Alias %s deleted." $alias)}}
+        </div>
+        {{end}}
+      </header>
+      <ol class="alias-targets">
+        {{range .Targets}}
+        <li class="alias-tier">
+          <span class="alias-order"><strong>{{.Order}}</strong>{{if .Shared}}, shared{{end}}{{if $.CanManageAliases}} <span class="muted">tier {{.Tier}}</span>{{end}}</span>
+          <span class="alias-tier-model">{{.Model}}</span>
+          {{if .Live}}
+          {{template "status-badge" dict "Class" "ok" "Label" "● reachable"}}
+          {{else}}
+          {{template "status-badge" dict "Class" "warn" "Label" "○ no machine"}}
+          {{end}}
+          {{if $.CanManageAliases}}
+          <span class="alias-tier-actions">
+            {{if .CanUp}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "up") "Class" "btn-quiet" "Label" "Move up" "Aria" (printf "Move up %s in %s" .Model $alias) "Done" "Order changed."}}{{end}}
+            {{if .CanDown}}{{template "action-button" dict "Action" "/portal/model-aliases/reorder" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model "dir" "down") "Class" "btn-quiet" "Label" "Move down" "Aria" (printf "Move down %s in %s" .Model $alias) "Done" "Order changed."}}{{end}}
+            {{template "action-button" dict "Action" "/portal/model-aliases/delete" "CSRF" $.CSRFToken "Fields" (dict "alias" $alias "model" .Model) "Confirm" (printf "Remove %s from alias %s?" .Model $alias) "Class" "btn-danger btn-xs" "Label" "Remove" "Aria" (printf "Remove %s from %s" .Model $alias) "Done" (printf "%s removed from %s." .Model $alias)}}
+          </span>
+          {{end}}
+        </li>
+        {{end}}
+      </ol>
+    </article>
+    {{end}}
+{{end}}
+
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">Aliases</h1>
+  <p class="page-sub">Names of your own that stand for one model or several, tried in order</p>
+  {{if .CanManageAliases}}{{template "page-action" dict "For" "add-alias" "Label" "Add alias"}}{{end}}
+</div>
+
+{{if .CanManageAliases}}
+<details class="disclosure panel action-panel" id="add-alias"{{if .FormError}} open{{else if .AliasChains}}{{else}} open{{end}}>
+  <summary>Add an alias, or a model to one</summary>
+  <form method="POST" action="/portal/model-aliases" data-done="Alias saved.">
+    <input type="hidden" name="_csrf" value="{{.CSRFToken}}">
+    <div class="form-row">
+      <div class="form-group"><label for="alias-name">Alias</label><input id="alias-name" name="alias" list="alias-name-list" placeholder="fast" autocomplete="off" required>
+        <datalist id="alias-name-list">{{range .AliasChains}}<option value="{{.Alias}}">{{end}}</datalist>
+        <p class="field-desc">Name one that exists to add a model to it.</p></div>
+      <div class="form-group flex-2"><label for="alias-model">Model</label><input id="alias-model" name="model" list="alias-model-list" placeholder="model it stands for" autocomplete="off" required>
+        <datalist id="alias-model-list">{{range .Models}}<option value="{{.Name}}">{{end}}</datalist></div>
+      <div class="form-group"><label for="alias-tier">Order (tier number)</label><input id="alias-tier" name="tier" type="number" min="0" placeholder="0" aria-describedby="alias-tier-note"></div>
+      <button type="submit" class="btn">Save</button>
+    </div>
+    <p class="field-desc" id="alias-tier-note">The lowest tier is tried 1st, the next lowest 2nd, and so on. Models with the same number share the requests. Blank means 0.</p>
+    {{if .FormError}}<p class="form-error" role="alert">{{.FormError}}</p>{{end}}
+  </form>
+</details>
+{{end}}
+
+{{/* Rendered even with no aliases, and hidden instead: it is the container the
+     poll swaps into. */}}
+<div id="alias-chains-card"{{if .AliasChains}}{{else}} hidden{{end}}>
+  <div id="alias-chains">
+    {{- template "alias-chain-list" . -}}
+  </div>
+</div>
+<p class="empty-note" id="alias-chains-empty"{{if .AliasChains}} hidden{{end}}>{{if .CanManageAliases}}No aliases yet. Add one so that apps can ask for a name you choose, and you can change the model behind it.{{else}}There is no alias you can use. The <a href="/portal/">Dashboard</a> lists the models by name.{{end}}</p>
+<p class="table-hint">A request goes to the first model with a free slot, so a later one is used while those before it are busy or offline.{{if .CanManageAliases}} Behaviour adds instructions, settings and an answer format.{{end}} <a href="/portal/help#model-aliases">More about aliases</a></p>
+{{end}}
