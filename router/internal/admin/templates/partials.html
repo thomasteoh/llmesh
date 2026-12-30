@@ -56,14 +56,20 @@ helper to pass named arguments, e.g.:
        client. Arg: the text to copy. */ -}}
 {{define "copy-name"}}<button type="button" class="btn-copy" data-copy="{{.}}" title="Copy {{.}}" aria-label="Copy {{.}}">{{template "icon" "copy"}}</button>{{end}}
 
-{{- /* budget: what has been used of a budget, and its editor. Arg: a BudgetView. */ -}}
-{{define "budget"}}
+{{- /* budget: what has been used of a budget, and its editor. Arg: a BudgetView.
+       A page that shows the two apart uses budget-meters and budget-editor. */ -}}
+{{define "budget"}}{{template "budget-meters" .}}{{template "budget-editor" .}}{{end}}
+
+{{define "budget-meters"}}
 {{range .Meters}}
 <div class="budget-line{{if .Reached}} reached{{end}}">
   <span class="num">{{if .Used}}{{.Used}} of {{end}}{{.Limit}}</span> {{.Kind}} {{.Period}}{{if .Reached}}, <strong>used up</strong>{{end}}
   {{if .Used}}<div class="budget-bar" aria-hidden="true"><div style="width:{{.Percent}}%"></div></div>{{end}}
 </div>
 {{else}}{{if not .CanEdit}}<span class="muted">&ndash;</span>{{end}}{{end}}
+{{end}}
+
+{{define "budget-editor"}}
 {{if .CanEdit}}
 <details class="budget-edit" id="budget-{{.ID}}">
   <summary>{{if .Meters}}Change budget{{else}}Set a budget{{end}}<span class="visually-hidden"> for {{.Name}}</span></summary>

@@ -627,3 +627,76 @@ html:not(.js) .tab-panel, html:not(.js) .docs-section { margin-bottom: 48px; }
 #pf-body > section > .table-hint { margin-bottom: var(--sp-2); }
 .perf-charts > .panel { margin: 0; }
 .webhook-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: var(--sp-3); }
+
+/* ─── Settings ──────────────────────────────────────────────── */
+
+.settings-panels .section-header { align-items: center; margin-bottom: var(--sp-1); }
+.settings-panels .section-header + .section-note { margin-bottom: var(--sp-4); }
+.panel-action { margin-left: auto; }
+/* The heading's button opens the form, so its closed bar is only in the way.
+   Without scripting it is the other way round: the button cannot open it. */
+.js .action-panel:not([open]), html:not(.js) .panel-action { display: none; }
+.settings-form { max-width: 680px; }
+.settings-section { margin-top: var(--sp-6); scroll-margin-top: var(--sp-5); }
+#optimization-form > .settings-section:first-of-type { margin-top: var(--sp-5); }
+.settings-subtitle { font-size: var(--fs-m); margin-bottom: var(--sp-1); }
+.settings-subtitle + .section-note { margin-bottom: var(--sp-3); }
+.settings-subtitle + .panel, .settings-subtitle + .empty-note { margin-top: var(--sp-3); }
+/* Breaks a long name only when it must, so that a column is not squeezed until
+   every name breaks. */
+.settings-panels .cell-wrap { overflow-wrap: break-word; }
+.role-chips .chip-remove { min-width: 24px; min-height: 24px; margin: -3px -4px -3px 0; }
+.js .role-chips .save-on-change:not(.dirty) button { display: none; }
+details.after-list > summary { padding: 3px 0; }
+.after-list { margin-top: var(--sp-3); }
+.rule-advanced { font-size: var(--fs-xs); font-weight: 400; }
+.webhook-to { font-weight: 400; margin-left: var(--sp-1); overflow-wrap: anywhere; }
+
+/* A row's editors, across the full width under it. */
+.data-table .row-detail > td { border-top: 0; padding-top: 0; padding-bottom: var(--sp-2); }
+.row-details { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); }
+.row-details > details[open] { flex: 1 0 100%; }
+.row-detail summary { font-size: var(--fs-xs); padding: 3px 0; }
+.row-detail .budget-fields { grid-template-columns: repeat(auto-fit, minmax(120px, 160px)); }
+
+.role-chips { min-width: 190px; }
+.settings-panels .ref-list + .field-desc { margin-top: var(--sp-3); }
+.settings-panels .budget-line { white-space: normal; }
+
+.settings-panels legend { padding: 0; }
+.form-section > * + * { margin-top: var(--sp-3); }
+.form-section + .form-section { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
+.settings-form + .settings-form { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line); }
+.form-section > legend { float: left; width: 100%; font-size: var(--fs-m); font-weight: 600; margin: 0; }
+.form-section > legend + * { clear: both; }
+.form-section .label { display: block; font-size: var(--fs-s); margin-bottom: var(--sp-1); }
+.form-section .check + .field-desc { margin-left: var(--sp-5); }
+
+.panel.opts { padding-top: 0; padding-bottom: 0; }
+.opt { padding: var(--sp-3) 0; }
+.opt + .opt, .opt-measured + .opt { border-top: 1px solid var(--line); }
+.opt + .opt-sub { border-top: 0; padding-top: 0; }
+.opt-sub { margin-left: var(--sp-5); }
+.opt-measured { padding: var(--sp-3) 0; margin: 0; max-width: 100ch; }
+.opt > label { font-size: var(--fs-m); font-weight: 600; }
+/* An option's numbers and the option under it show only while it is on. */
+.js .opt:has(> .check > input:not(:checked)) > .opt-tuning,
+.js .opt:has(> .check > input:not(:checked)) + .opt-sub { display: none; }
+.opt > .check ~ .field-desc, .opt > .check ~ details { margin-left: var(--sp-5); }
+.opt > textarea { max-width: 680px; display: block; }
+.opt > details { margin-top: var(--sp-1); }
+.opt > details > summary { font-size: var(--fs-xs); padding: 3px 0; }
+.opt > details[open] > summary { margin-bottom: 0; }
+.opt-default { font-size: var(--fs-xs); margin-left: var(--sp-1); }
+.save-bar {
+  position: sticky; bottom: 0; z-index: 10;
+  display: flex; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-3) 0; background: var(--bg); border-top: 1px solid var(--line);
+}
+.settings-panels .logs-container { height: calc(100vh - 220px); }
+
+@media (max-width: 640px) {
+  .data-table tr + .row-detail { border-top: 0; padding-top: 0; }
+  .data-table td.cell-actions:not(:has(button)) { display: none; }
+  .settings-panels .section-header > .seg { margin-left: 0; }
+}

@@ -1451,6 +1451,17 @@ function initPage(hash) {
 
 document.addEventListener('DOMContentLoaded', function() { initPage(); });
 
+/* The stylesheet hides an optimization option's numbers while the option is off,
+   and their values are still sent. The browser refuses to send a form with an
+   invalid field and cannot point at a hidden one, so an invalid number that has
+   just been hidden goes back to the stored one. */
+document.addEventListener('change', function(e) {
+  if (!e.target.closest || !e.target.closest('.opt')) return;
+  Array.prototype.forEach.call(e.target.form.elements, function(f) {
+    if (f.type === 'number' && f.offsetParent === null && !f.checkValidity()) f.value = f.defaultValue;
+  });
+});
+
 /* ─── Fields that depend on a choice ───────────────────────────
    <select data-shows="x-"> shows the element with id x-<value> and hides its
    other choices; [data-shown-with=<select id>] shows for any value but "". */
