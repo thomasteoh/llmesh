@@ -1,214 +1,462 @@
 {{define "content"}}
-<script type="module">
-  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
-  window.__mermaidReady = new Promise(function(resolve) {
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: document.documentElement.getAttribute('data-theme') === 'light' ? 'neutral' : 'dark',
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-      flowchart: { curve: 'basis', padding: 16, nodeSpacing: 50, rankSpacing: 60 },
-      sequence: { diagramPadding: 8, actorMargin: 60, width: 180, height: 65 },
-    });
-    resolve();
-  });
-  // Lazy-render diagrams in visible sections
-  window.__renderDiagrams = function() {
-    window.__mermaidReady.then(function() {
-      const nodes = Array.from(document.querySelectorAll('.docs-section.active .mermaid'))
-        .filter(function(el) { return !el.getAttribute('data-processed'); });
-      if (nodes.length) {
-        mermaid.run({ nodes: nodes }).catch(function(e) { console.warn('Mermaid render failed', e); });
-      }
-    });
-  };
-  // Auto-render on load
-  setTimeout(window.__renderDiagrams, 200);
-</script>
+{{/* Written for the people who use a router, not those who run one. It must
+     work offline and hold for the version it ships with, so nothing is loaded
+     from elsewhere; what operators need is on the documentation site.
+
+     Every id here may be linked to from another page or a bookmark. A section
+     that goes away leaves its id on the heading that took over its subject. */}}
 <div class="page-head">
   <h1 class="page-title">Help</h1>
+  <p class="page-sub">Using this router, llmesh {{.RouterVersion}}. To run or configure one, see the <a href="https://thomasteoh.github.io/llmesh/" rel="noreferrer">documentation site</a></p>
 </div>
 <div class="settings-layout">
   <nav class="settings-nav" id="docs-nav" aria-label="Help topics">
-    <h2>Getting started</h2>
-    <a class="docs-link active" href="#concepts" data-doc="concepts" aria-current="page">Concepts &amp; keys</a>
-    <h2>Endpoints</h2>
-    <a class="docs-link" href="#openai" data-doc="openai">OpenAI compatible</a>
-    <a class="docs-link" href="#anthropic" data-doc="anthropic">Anthropic compatible</a>
-    <a class="docs-link" href="#responses" data-doc="responses">Responses API</a>
-    <h2>Setup</h2>
+    <h2>Send requests</h2>
+    <a class="docs-link active" href="#concepts" data-doc="concepts" aria-current="page">Address and keys</a>
+    <a class="docs-link" href="#openai" data-doc="openai">OpenAI format</a>
+    <a class="docs-link" href="#anthropic" data-doc="anthropic">Anthropic format</a>
+    <a class="docs-link" href="#responses" data-doc="responses">Responses format</a>
+    <a class="docs-link" href="#model-aliases" data-doc="model-aliases">Model names</a>
+    <a class="docs-link" href="#tool-calling" data-doc="tool-calling">Tool calling</a>
+    <h2>Problems and limits</h2>
+    <a class="docs-link" href="#errors" data-doc="errors">Errors</a>
+    <a class="docs-link" href="#performance" data-doc="performance">Slow answers</a>
+    <a class="docs-link" href="#budgets" data-doc="budgets">Budgets and costs</a>
+    <h2>Connect a machine</h2>
     <a class="docs-link" href="#client-setup" data-doc="client-setup">Client config</a>
     <a class="docs-link" href="#shim-setup" data-doc="shim-setup">Shim config</a>
-    <a class="docs-link" href="#priority-tiers" data-doc="priority-tiers">Priority tiers</a>
-    <h2>Features</h2>
-    <a class="docs-link" href="#model-aliases" data-doc="model-aliases">Model aliases</a>
-    <a class="docs-link" href="#cost-tracking" data-doc="cost-tracking">Cost tracking</a>
-    <a class="docs-link" href="#budgets" data-doc="budgets">Budgets</a>
+    <a class="docs-link" href="#sharing" data-doc="sharing">Sharing</a>
+    <h2>Automate</h2>
     <a class="docs-link" href="#portal-tokens" data-doc="portal-tokens">Portal tokens</a>
     <a class="docs-link" href="#webhooks" data-doc="webhooks">Webhooks</a>
-    <a class="docs-link" href="#tool-calling" data-doc="tool-calling">Tool calling</a>
-    <a class="docs-link" href="#chat-templates" data-doc="chat-templates">Chat templates</a>
-    <a class="docs-link" href="#performance" data-doc="performance">Performance metrics</a>
-    <h2>Internals</h2>
-    <a class="docs-link" href="#message-flow" data-doc="message-flow">Message flow</a>
   </nav>
   <div class="docs-content">
 
-    {{/* ── Concepts ───────────────────────────────────────────── */}}
+    {{/* ── Address and keys ───────────────────────────────────── */}}
     <div class="docs-section active" id="concepts">
-      <h2 class="docs-title">Concepts &amp; keys</h2>
-      <p class="docs-subtitle">Start here &mdash; what llmesh is, and the two kinds of keys it uses</p>
+      <h2 class="docs-title">Address and keys</h2>
+      <p class="docs-subtitle">What to put in a tool or script so that it uses this router</p>
 
-      <p class="docs-p">llmesh is a router. It sits in front of the machines that actually run AI models and gives everyone <strong>one address</strong> to send requests to. You point your apps at that address; llmesh forwards each request to whichever connected machine has the right model free, queues it if they are all busy, and streams the answer back.</p>
-
-      <h3 class="docs-label">Your API endpoint</h3>
-      <p class="docs-p">This is the single base URL your apps, agents, and scripts talk to:</p>
-      <div class="docs-code">https://{{.Host}}/v1</div>
-      <p class="docs-p">Anything that already works with OpenAI or Anthropic works here &mdash; just swap in this base URL and one of your API keys. The specific paths underneath it:</p>
       <div class="table-scroll mb-4">
         <table class="data-table">
-          <thead><tr><th>Path</th><th>Use it for</th></tr></thead>
+          <thead><tr><th>Setting</th><th>Value</th></tr></thead>
           <tbody>
-            <tr><td><code>POST https://{{.Host}}/v1/chat/completions</code></td><td>OpenAI chat completions (most tools)</td></tr>
-            <tr><td><code>POST https://{{.Host}}/v1/messages</code></td><td>Anthropic-style messages</td></tr>
-            <tr><td><code>POST https://{{.Host}}/v1/responses</code></td><td>OpenAI Responses API</td></tr>
-            <tr><td><code>GET&nbsp; https://{{.Host}}/v1/models</code></td><td>List the models currently available</td></tr>
+            <tr><td>Base URL, OpenAI tools</td><td class="cell-wrap"><code>https://{{.Host}}/v1</code></td></tr>
+            <tr><td>Base URL, Anthropic tools</td><td class="cell-wrap"><code>https://{{.Host}}</code></td></tr>
+            <tr><td>API key</td><td class="cell-wrap">Starts with <code>sk-</code>. Create one on the <a href="/portal/api-keys">API keys</a> page.</td></tr>
+            <tr><td>Model</td><td class="cell-wrap">A model or alias listed on the <a href="/portal/">Dashboard</a>.</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="docs-p">You can always confirm the address: it is shown at the top of the <a href="/portal/api-keys">API Keys</a> page, the <a href="/portal/">Dashboard</a> lists the models your keys can use with their context windows, and <code>GET /v1/models</code> returns the same list to a program.</p>
 
-      <h3 class="docs-label">Two kinds of keys: don't mix them up</h3>
-      <p class="docs-p">llmesh uses two separate kinds of secret, for two different jobs. The prefix tells them apart at a glance.</p>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th></th><th>API key</th><th>Client token</th></tr></thead>
-          <tbody>
-            <tr><td><strong>Looks like</strong></td><td><code>sk-alice-&hellip;</code></td><td><code>ct-alice-&hellip;</code></td></tr>
-            <tr><td><strong>Who uses it</strong></td><td>People &amp; apps <em>sending</em> requests (agents, scripts, IDE plugins)</td><td>Worker machines <em>doing</em> the inference (a GPU box, a cloud-API bridge)</td></tr>
-            <tr><td><strong>Direction</strong></td><td>App &rarr; router, over HTTPS</td><td>Worker &rarr; router, over WebSocket</td></tr>
-            <tr><td><strong>Where it goes</strong></td><td>The <code>Authorization</code> header of each API call</td><td>The <code>router_token</code> field of a worker's <code>config.yaml</code></td></tr>
-            <tr><td><strong>Created on</strong></td><td><a href="/portal/api-keys">API Keys</a> page</td><td><a href="/portal/clients">Clients</a> page</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="docs-p">A simple way to remember it: an <strong>API key (<code>sk-</code>)</strong> lets someone ask llmesh for an answer. A <strong>client token (<code>ct-</code>)</strong> lets a machine offer to produce answers. Requests come in the front door with an <code>sk-</code> key; the machines that fulfil them are connected at the back with <code>ct-</code> tokens.</p>
+      <h3 class="docs-label">Example</h3>
+      <p class="docs-p">List the models your key can use, then send one of those names in a request. These examples use <code>qwen3</code>.</p>
+      <div class="docs-code">curl https://{{.Host}}/v1/models \
+  -H "Authorization: Bearer sk-yourkey"</div>
+      <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
+  -H "Authorization: Bearer sk-yourkey" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3","messages":[{"role":"user","content":"Hello"}]}'</div>
 
-      <div class="mermaid-label">How the pieces fit together</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-flowchart LR
-    subgraph Callers["Callers (use sk- keys)"]
-        A1[AI agent]
-        A2[script / SDK]
-    end
-    subgraph Workers["Workers (use ct- tokens)"]
-        W1[llmesh-client<br/>llama.cpp box]
-        W2[llmesh-shim<br/>cloud API bridge]
-    end
-    A1 -->|HTTPS + sk- key| R[llmesh router]
-    A2 -->|HTTPS + sk- key| R
-    R <-->|WebSocket + ct- token| W1
-    R <-->|WebSocket + ct- token| W2
-</pre>
-      </div>
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>The addresses on this page start with <code>https</code>. If you opened this portal with <code>http</code>, use that instead, and <code>ws</code> in place of <code>wss</code>.</li>
+        <li>Send the key as <code>Authorization: Bearer</code> or as <code>x-api-key</code>. Every endpoint accepts both.</li>
+        <li>A key is shown once, when you create it. If you lose it, create another and revoke the old one.</li>
+        <li>A key stops working when it expires, when it is revoked, or when its owner&rsquo;s account is disabled.</li>
+        <li>When you create a key you can limit it to some models or endpoints, under <strong>More options</strong>.</li>
+      </ul>
 
-      <h3 class="docs-label">First steps</h3>
-      <p class="docs-p">1. On the <a href="/portal/clients">Clients</a> page, generate a client token and download the pre-filled <code>config.yaml</code>. Run an <strong>llmesh-client</strong> next to a llama.cpp server (see <a href="#client-setup" data-doc="client-setup">Client config</a>), or an <strong>llmesh-shim</strong> to bridge a cloud API (see <a href="#shim-setup" data-doc="shim-setup">Shim config</a>).</p>
-      <p class="docs-p">2. On the <a href="/portal/api-keys">API Keys</a> page, generate an API key for whoever or whatever will be sending requests.</p>
-      <p class="docs-p">3. Point your tool at <code>https://{{.Host}}/v1</code> with that key. Done.</p>
+      <h3 class="docs-label">API keys and client tokens</h3>
+      <p class="docs-p">An <strong>API key</strong> (<code>sk-</code>) is for sending requests. A <strong>client token</strong> (<code>ct-</code>) is for a machine that runs models: it goes in that machine&rsquo;s config file and comes from the <a href="/portal/clients">Clients</a> page. Neither works in place of the other.</p>
+
+      <h3 class="docs-label" id="message-flow">What happens to a request</h3>
+      <p class="docs-p">The router checks the key and the model name, and puts the request in a queue. It sends the request to a connected machine that serves the model and has a free slot, then passes the answer back to you. The router does not store prompts or answers on disk. The machine that runs a request receives its prompt, but not who sent it. The <a href="https://thomasteoh.github.io/llmesh/architecture/request-lifecycle/" rel="noreferrer">request lifecycle</a> page has every step.</p>
     </div>
 
     {{/* ── OpenAI ─────────────────────────────────────────────── */}}
     <div class="docs-section" id="openai">
-      <h2 class="docs-title">OpenAI-compatible endpoint</h2>
-      <p class="docs-subtitle">Drop-in replacement for <code>api.openai.com</code></p>
-      <div class="docs-code">POST /v1/chat/completions</div>
-      <h3 class="docs-label">Authentication</h3>
-      <div class="docs-code">Authorization: Bearer sk-yourkey</div>
-      <h3 class="docs-label">Example (streaming)</h3>
-      <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
+      <h2 class="docs-title">OpenAI format</h2>
+      <p class="docs-subtitle">Chat completions, the format most tools use</p>
+      <div class="docs-code">POST https://{{.Host}}/v1/chat/completions</div>
+
+      <h3 class="docs-label">Python</h3>
+      <div class="docs-code">from openai import OpenAI
+
+client = OpenAI(base_url="https://{{.Host}}/v1", api_key="sk-yourkey")
+answer = client.chat.completions.create(
+    model="qwen3",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(answer.choices[0].message.content)</div>
+
+      <h3 class="docs-label">JavaScript</h3>
+      <div class="docs-code">import OpenAI from "openai";
+
+const client = new OpenAI({ baseURL: "https://{{.Host}}/v1", apiKey: "sk-yourkey" });
+const answer = await client.chat.completions.create({
+  model: "qwen3",
+  messages: [{ role: "user", content: "Hello" }],
+});
+console.log(answer.choices[0].message.content);</div>
+
+      <h3 class="docs-label">curl, streamed</h3>
+      <div class="docs-code">curl -N https://{{.Host}}/v1/chat/completions \
   -H "Authorization: Bearer sk-yourkey" \
   -H "Content-Type: application/json" \
-  -d '{"model":"llama3.2:3b","messages":[{"role":"user","content":"hi"}],"stream":true}'</div>
-      <h3 class="docs-label">Python SDK</h3>
-      <div class="docs-code">from openai import OpenAI
-client = OpenAI(base_url="https://{{.Host}}/v1", api_key="sk-yourkey")</div>
-      <h3 class="docs-label">When nothing can serve the model</h3>
-      <p class="docs-p">If no connected machine you can use serves the model or alias, the router answers HTTP 503 and names the model it was asked for. It does not list alternatives; the <a href="/portal/">Dashboard</a> and <code>GET /v1/models</code> do.</p>
+  -d '{"model":"qwen3","stream":true,"messages":[{"role":"user","content":"Hello"}]}'</div>
+
+      <h3 class="docs-label">Tools set up by environment variable</h3>
+      <div class="docs-code">export OPENAI_BASE_URL=https://{{.Host}}/v1
+export OPENAI_API_KEY=sk-yourkey</div>
+
+      <h3 class="docs-label">Details</h3>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Fields</th><th>What the router does</th></tr></thead>
+          <tbody>
+            <tr><td class="cell-wrap"><code>messages</code>, <code>max_tokens</code>, <code>max_completion_tokens</code>, <code>temperature</code>, <code>top_p</code>, <code>stop</code>, <code>stream</code>, <code>tools</code>, <code>tool_choice</code></td><td class="cell-wrap">Passes them on. The <code>developer</code> role becomes <code>system</code>.</td></tr>
+            <tr><td class="cell-wrap"><code>response_format</code>, <code>seed</code>, <code>frequency_penalty</code>, <code>presence_penalty</code>, <code>logit_bias</code>, <code>reasoning_effort</code>, <code>parallel_tool_calls</code>, <code>chat_template_kwargs</code>, <code>top_k</code>, <code>min_p</code>, <code>typical_p</code>, <code>repeat_penalty</code>, <code>json_schema</code>, <code>grammar</code></td><td class="cell-wrap">Passes them on. The effect depends on the model&rsquo;s server.</td></tr>
+            <tr><td class="cell-wrap"><code>n</code>, <code>logprobs</code> and any other field</td><td class="cell-wrap">Ignores them. There is always one answer.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="docs-p">
+        <li>Images go in <code>image_url</code> parts and audio in <code>input_audio</code> parts, for models that take them. The Dashboard&rsquo;s Input column shows which do.</li>
+        <li>A request that names a field twice, or two fields that differ only by case, is refused with a 400 that says where. This applies to every format.</li>
+        <li>A streamed answer carries its token counts in the last chunk before <code>[DONE]</code>.</li>
+      </ul>
     </div>
 
     {{/* ── Anthropic ──────────────────────────────────────────── */}}
     <div class="docs-section" id="anthropic">
-      <h2 class="docs-title">Anthropic-compatible endpoint</h2>
-      <p class="docs-subtitle">Drop-in replacement for <code>api.anthropic.com</code></p>
-      <div class="docs-code">POST /v1/messages</div>
-      <h3 class="docs-label">Authentication</h3>
-      <div class="docs-code">x-api-key: sk-yourkey</div>
-      <h3 class="docs-label">Python SDK</h3>
+      <h2 class="docs-title">Anthropic format</h2>
+      <p class="docs-subtitle">Messages, for tools and SDKs written for Anthropic&rsquo;s API</p>
+      <div class="docs-code">POST https://{{.Host}}/v1/messages</div>
+
+      <h3 class="docs-label">Python</h3>
       <div class="docs-code">import anthropic
-client = anthropic.Anthropic(base_url="https://{{.Host}}", api_key="sk-yourkey")</div>
-      <p class="docs-p">Requests are converted to the OpenAI chat format the workers run, and answers converted back. Text, images, tools, <code>tool_use</code> and <code>tool_result</code> blocks all carry over. Earlier turns' <code>thinking</code> blocks are passed to the model's chat template as <code>reasoning_content</code>; <code>cache_control</code> markers are not forwarded. <code>output_config.format</code> (a JSON schema) is applied to requests without tools, and a <code>tool_result</code> with <code>is_error</code> is marked as an error in its text. <code>thinking</code> switches the model's reasoning on or off through <code>chat_template_kwargs.enable_thinking</code>, which Qwen3-style chat templates read; <code>budget_tokens</code> is ignored. Server tools (web search, code execution) and document blocks are rejected with a 400 that names them, unless the model is served by a shim with <code>native: true</code>.</p>
-      <p class="docs-p">A model served by a shim with <code>native: true</code> receives your messages, tools and settings as you sent them, and you receive Anthropic's response exactly as it sent it: everything in this section about conversion then does not apply. Top-level fields that the router does not know are left out, and so are <code>fallbacks</code>, <code>mcp_servers</code>, <code>thread</code>, <code>billing_policy</code> and <code>fallback_credit_token</code> unless the shim is set to send them. A request with server tools or document blocks is not checked against the model's context limit, because the router cannot count what it cannot convert. The upstream applies its own limit.</p>
-      <p class="docs-p">On every endpoint, a request that names a field twice, or has two fields whose names differ only by case, is refused with a 400 that says where. Tool inputs and JSON schemas may contain such names.</p>
-      <p class="docs-p"><code>POST /v1/messages/count_tokens</code> answers with the router's own estimate (about 4/3 tokens a word), good for sizing a conversation but not an exact tokenizer count.</p>
+
+client = anthropic.Anthropic(base_url="https://{{.Host}}", api_key="sk-yourkey")
+answer = client.messages.create(
+    model="qwen3",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(answer.content[0].text)</div>
+
+      <h3 class="docs-label">curl</h3>
+      <div class="docs-code">curl https://{{.Host}}/v1/messages \
+  -H "x-api-key: sk-yourkey" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3","max_tokens":1024,"messages":[{"role":"user","content":"Hello"}]}'</div>
+
+      <h3 class="docs-label">Tools set up by environment variable</h3>
+      <div class="docs-code">export ANTHROPIC_BASE_URL=https://{{.Host}}
+export ANTHROPIC_API_KEY=sk-yourkey</div>
+
+      <h3 class="docs-label">What is converted</h3>
+      <p class="docs-p">Most models here run behind an OpenAI-style server, so the router converts the request on the way in and the answer on the way out.</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>In your request</th><th>What the router does</th></tr></thead>
+          <tbody>
+            <tr><td class="cell-wrap">Text, images, tools, <code>tool_use</code>, <code>tool_result</code></td><td class="cell-wrap">Converts them. A result with <code>is_error</code> is marked as an error in its text.</td></tr>
+            <tr><td class="cell-wrap"><code>thinking</code></td><td class="cell-wrap">Turns reasoning on or off, for models whose chat template reads <code>enable_thinking</code>. <code>budget_tokens</code> is ignored.</td></tr>
+            <tr><td class="cell-wrap"><code>thinking</code> blocks from earlier turns</td><td class="cell-wrap">Passes them on as the model&rsquo;s earlier reasoning.</td></tr>
+            <tr><td class="cell-wrap"><code>output_config.format</code></td><td class="cell-wrap">Applies the JSON schema, unless the request has tools.</td></tr>
+            <tr><td class="cell-wrap"><code>cache_control</code></td><td class="cell-wrap">Ignores it. The model&rsquo;s server decides what to cache.</td></tr>
+            <tr><td class="cell-wrap">Document blocks, and server tools such as web search</td><td class="cell-wrap">Refuses the request with a 400 that names them.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="docs-p">Some models are reached through a shim set to pass Anthropic requests on as sent. Nothing in the table applies to those: you get the upstream&rsquo;s own answer, with documents and server tools. A few top-level fields are left out, <code>mcp_servers</code> and <code>fallbacks</code> among them, unless the shim allows them.</p>
+
+      <h3 class="docs-label">Counting tokens</h3>
+      <p class="docs-p"><code>POST /v1/messages/count_tokens</code> returns the router&rsquo;s estimate, about 4 tokens for every 3 words. It does not use the model&rsquo;s tokenizer.</p>
     </div>
 
-    {{/* ── Responses API ──────────────────────────────────────── */}}
+    {{/* ── Responses ──────────────────────────────────────────── */}}
     <div class="docs-section" id="responses">
-      <h2 class="docs-title">Responses API endpoint</h2>
-      <p class="docs-subtitle">OpenAI Responses API format</p>
-      <div class="docs-code">POST /v1/responses</div>
-      <h3 class="docs-label">Authentication</h3>
-      <div class="docs-code">Authorization: Bearer sk-yourkey</div>
-      <p class="docs-p">Supports <code>instructions</code>, message, <code>function_call</code> and <code>function_call_output</code> input items, function tools, <code>text.format</code> (JSON schema), and <code>reasoning.effort</code>. The router stores no responses, so send the whole conversation each turn (as <code>store: false</code> clients do); <code>previous_response_id</code> is rejected. Built-in tools such as web or file search are not available.</p>
+      <h2 class="docs-title">Responses format</h2>
+      <p class="docs-subtitle">For tools that use OpenAI&rsquo;s Responses API</p>
+      <div class="docs-code">POST https://{{.Host}}/v1/responses</div>
+
+      <h3 class="docs-label">Python</h3>
+      <div class="docs-code">from openai import OpenAI
+
+client = OpenAI(base_url="https://{{.Host}}/v1", api_key="sk-yourkey")
+answer = client.responses.create(model="qwen3", input="Hello")
+print(answer.output_text)</div>
+
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>The router stores no responses. Send the whole conversation in <code>input</code> each turn. A request with <code>previous_response_id</code> or <code>conversation</code> is refused with a 400.</li>
+        <li>It reads <code>instructions</code>, <code>input</code>, <code>max_output_tokens</code>, <code>temperature</code>, <code>top_p</code>, <code>stream</code>, <code>tools</code>, <code>tool_choice</code>, <code>parallel_tool_calls</code>, <code>text.format</code> and <code>reasoning.effort</code>, and ignores other fields.</li>
+        <li>Function tools work. Built-in tools, such as web search and file search, are refused.</li>
+      </ul>
+    </div>
+
+    {{/* ── Model names ────────────────────────────────────────── */}}
+    <div class="docs-section" id="model-aliases">
+      <h2 class="docs-title">Model names</h2>
+      <p class="docs-subtitle">What you can put in the <code>model</code> field</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Name</th><th>Example</th><th>Where it goes</th></tr></thead>
+          <tbody>
+            <tr><td>Model</td><td><code>qwen3</code></td><td class="cell-wrap">Any machine you may use that serves that model.</td></tr>
+            <tr><td>Alias</td><td><code>fast</code></td><td class="cell-wrap">One of the models that the alias stands for.</td></tr>
+            <tr><td nowrap><code>any</code></td><td data-label="Default"><code>any</code></td><td class="cell-wrap">Any model you may use.</td></tr>
+            <tr><td>Name and client</td><td><code>qwen3@alice/gpu-box</code></td><td class="cell-wrap">That one machine, or nowhere.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="docs-p">The <a href="/portal/">Dashboard</a> and <code>GET /v1/models</code> list the models and aliases you can use now. A model drops off the list while no machine you can use is serving it.</p>
+
+      <h3 class="docs-label">Aliases</h3>
+      <p class="docs-p">Aliases are listed on the <a href="/portal/aliases">Aliases</a> page, with their models in numbered tiers. A request goes to the lowest tier with a free slot, and to the next one while that tier is busy or offline. Models on the same tier share the load. If the first attempt fails, the next may go to another of the alias&rsquo;s models.</p>
+
+      <h3 class="docs-label" id="alias-behaviour">Aliases that change the request</h3>
+      <p class="docs-p">Whoever manages an alias can give it a <strong>Behaviour</strong>. As a caller you may then see that:</p>
+      <ul class="docs-p">
+        <li>Instructions are sent before your own system prompt.</li>
+        <li>Settings such as <code>temperature</code> are filled in when you send none. Fixed settings replace yours, and a fixed <code>max_tokens</code> is the most you can ask for.</li>
+        <li>Answers follow a format: one label from a list, as <code>{"label": "billing"}</code>, or JSON that follows a schema. Requests with tools are then refused.</li>
+        <li>Answers are checked against the format. A streamed answer then arrives all at once at the end, and you get a 502 that says what was wrong if no attempt passes.</li>
+      </ul>
+      <p class="docs-p">The <a href="https://thomasteoh.github.io/llmesh/guides/aliases/" rel="noreferrer">aliases guide</a> covers setting them up.</p>
+
+      <h3 class="docs-label" id="target-client">Choosing one machine</h3>
+      <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
+  -H "Authorization: Bearer sk-yourkey" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"qwen3@alice/gpu-box","messages":[{"role":"user","content":"Hello"}]}'</div>
+      <ul class="docs-p">
+        <li>The part after <code>@</code> is the client&rsquo;s owner and name. On the <a href="/portal/clients">Clients</a> page, the button beside each model copies the full name. For a client you do not see there, ask its owner.</li>
+        <li>You can leave out the owner, as in <code>qwen3@gpu-box</code>, if the client is yours or no other client you can use has that name.</li>
+        <li>An alias or <code>any</code> also works before the <code>@</code>.</li>
+        <li>The request waits if the machine is busy, and gets a 503 if it is offline.</li>
+      </ul>
+    </div>
+
+    {{/* ── Tool calling ───────────────────────────────────────── */}}
+    <div class="docs-section" id="tool-calling">
+      <h2 class="docs-title">Tool calling</h2>
+      <p class="docs-subtitle">Letting a model ask your program to run a function</p>
+
+      <h3 class="docs-label">Example</h3>
+      <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
+  -H "Authorization: Bearer sk-yourkey" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen3",
+    "messages": [{"role": "user", "content": "What is the weather in Paris?"}],
+    "tools": [{"type": "function", "function": {
+      "name": "get_weather",
+      "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+    }}]
+  }'</div>
+      <p class="docs-p">If the model wants the function, the answer has <code>tool_calls</code>. Run it, then send the conversation again with the model&rsquo;s message and a <code>tool</code> message added:</p>
+      <div class="docs-code">{"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function",
+  "function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}}]},
+{"role": "tool", "tool_call_id": "call_1", "content": "18 degrees, cloudy"}</div>
+
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>Your program runs the tools. The router and the model do not.</li>
+        <li>Send the whole conversation each time, because the router keeps none of it.</li>
+        <li>Tools work in all three formats, each in its own form: Anthropic&rsquo;s <code>tool_use</code> and <code>tool_result</code>, and <code>function_call</code> and <code>function_call_output</code> in the Responses format.</li>
+        <li>The model, and the server running it, must support tool calls. If tool calls come back as plain text, the machine&rsquo;s owner should check the model&rsquo;s <a href="#chat-templates">chat template</a>.</li>
+      </ul>
+    </div>
+
+    {{/* ── Errors ─────────────────────────────────────────────── */}}
+    <div class="docs-section" id="errors">
+      <h2 class="docs-title">Errors</h2>
+      <p class="docs-subtitle">Why a request was refused, and what to do about it</p>
+
+      <h3 class="docs-label">Example</h3>
+      <p class="docs-p">The message says what went wrong:</p>
+      <div class="docs-code">{"error": {"type": "rate_limit_error", "message": "concurrency limit reached for your API key &hellip;"}}</div>
+
+      <h3 class="docs-label">By status</h3>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Status</th><th>Cause</th><th>What to do</th></tr></thead>
+          <tbody>
+            <tr><td nowrap>400</td><td class="cell-wrap">The request is malformed, or uses something that is not supported.</td><td class="cell-wrap">Read the message. It names the field.</td></tr>
+            <tr><td nowrap>400 <code>context_length_exceeded</code></td><td class="cell-wrap">The prompt is estimated to be longer than any machine serving the model can take.</td><td class="cell-wrap">Shorten the conversation, or choose a model with a larger Context on the Dashboard.</td></tr>
+            <tr><td nowrap>400 <code>unsupported_modality</code></td><td class="cell-wrap">The request has an image or audio, and the model does not take it.</td><td class="cell-wrap">Choose a model whose Input column lists it.</td></tr>
+            <tr><td nowrap>401</td><td class="cell-wrap">The key is missing, mistyped, expired or revoked, or its owner is disabled.</td><td class="cell-wrap">Check that it starts with <code>sk-</code>, and its Expires date on the <a href="/portal/api-keys">API keys</a> page.</td></tr>
+            <tr><td nowrap>403</td><td class="cell-wrap">You, or this key, may not use the model or the endpoint. The message gives the reason.</td><td class="cell-wrap">Check the key&rsquo;s Restricted to column. Otherwise ask an admin.</td></tr>
+            <tr><td nowrap>413</td><td class="cell-wrap">The request is too large. The limit is 8 MiB unless the operator changed it.</td><td class="cell-wrap">Send smaller images.</td></tr>
+            <tr><td nowrap>429 <code>insufficient_quota</code></td><td class="cell-wrap">A <a href="#budgets" data-doc="budgets">budget</a> is used up. The message says which, and when it resets.</td><td class="cell-wrap">Wait for the reset, or ask for a higher limit.</td></tr>
+            <tr><td nowrap>429, concurrency limit</td><td class="cell-wrap">The key already has as many requests open as it is allowed.</td><td class="cell-wrap">Wait for one to finish. Queued requests count.</td></tr>
+            <tr><td nowrap>429, queue is full</td><td class="cell-wrap">Too many requests are waiting on the router.</td><td class="cell-wrap">Try again shortly.</td></tr>
+            <tr><td nowrap>429 or 529, backend</td><td class="cell-wrap">The API behind the model is limiting requests, and no other machine could take yours.</td><td class="cell-wrap">Wait as long as <code>Retry-After</code> says, if it is there.</td></tr>
+            <tr><td nowrap>502</td><td class="cell-wrap">The machine could not complete the request, in up to three attempts. Or the answer did not follow the <a href="#alias-behaviour">alias&rsquo;s format</a>.</td><td class="cell-wrap">Try again. If it repeats, tell the machine&rsquo;s owner.</td></tr>
+            <tr><td nowrap>503, no worker available</td><td class="cell-wrap">No connected machine that you may use serves that name.</td><td class="cell-wrap">Check the spelling against the Dashboard. The machine may be offline or private.</td></tr>
+            <tr><td nowrap>503, timed out</td><td class="cell-wrap">No machine started on the request in time, or the answer took too long.</td><td class="cell-wrap">See <a href="#performance" data-doc="performance">Slow answers</a>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>The Anthropic endpoint uses Anthropic&rsquo;s error shape, <code>{"type": "error", "error": {&hellip;}}</code>, and its error types. It has no separate code, so read the message.</li>
+        <li>Once a streamed answer has begun, its status is already 200. A later failure arrives as an error event in the stream.</li>
+        <li>The router retries a failure by itself only while no output has reached you. It does not retry a request that the model&rsquo;s server rejects as invalid (400, 413 or 422): you get that status and its reason.</li>
+      </ul>
+    </div>
+
+    {{/* ── Slow answers ───────────────────────────────────────── */}}
+    <div class="docs-section" id="performance">
+      <h2 class="docs-title">Slow answers</h2>
+      <p class="docs-subtitle">Finding where the time goes</p>
+      <p class="docs-p">Open <a href="/portal/performance">Performance</a> and find your request in the list, or compare the charts for the same time. You see your own requests. Admins see everyone&rsquo;s.</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Measure</th><th>What it covers</th><th>If it is slow</th></tr></thead>
+          <tbody>
+            <tr><td>Queue wait</td><td class="cell-wrap">Waiting for a free slot.</td><td class="cell-wrap">The machines are busy. Try another model, or ask for more slots.</td></tr>
+            <tr><td>First token</td><td class="cell-wrap">From reaching the machine to the first output, reasoning included. Streamed requests only.</td><td class="cell-wrap">The prompt is long, or was not cached. See below.</td></tr>
+            <tr><td>Prompt speed</td><td class="cell-wrap">Prompt tokens read a second, without cached ones.</td><td class="cell-wrap">The machine is slow for this model, or shared by several jobs.</td></tr>
+            <tr><td>Generation speed</td><td class="cell-wrap">Tokens written a second.</td><td class="cell-wrap">As above. Compare the table by jobs running at once.</td></tr>
+            <tr><td>Response time</td><td class="cell-wrap">From reaching the machine to the end of the answer.</td><td class="cell-wrap">Long answers take longer. Ask for less, or set <code>max_tokens</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label" id="priority-tiers">Who goes first</h3>
+      <p class="docs-p">When a slot comes free on a machine, its owner&rsquo;s requests go first. The rest are ordered by the key&rsquo;s priority (<code>high</code>, <code>normal</code>, <code>low</code>), then by age. A request that continues a conversation the machine has just seen can move ahead of others of the same priority. The Priority column on the <a href="/portal/api-keys">API keys</a> page shows yours. Admins and operators can change it.</p>
+
+      <h3 class="docs-label">Keeping the prompt cached</h3>
+      <p class="docs-p">Model servers can reuse the start of a prompt they have already read, and the router prefers a machine that has seen it. To make use of that, keep the start of the conversation the same between requests. A time or an ID near the top of the system prompt prevents it.</p>
+
+      <h3 class="docs-label">Time limits</h3>
+      <p class="docs-p">Whoever runs the router can change these defaults.</p>
+      <ul class="docs-p">
+        <li>A request fails if no machine reports starting on it within 15 minutes.</li>
+        <li>After that it fails, or is tried again if it is not streamed, when the machine is silent for 5 minutes.</li>
+        <li>An answer that is not streamed may take 60 minutes. Streamed answers have no such limit.</li>
+        <li>Your tool may have a shorter limit of its own. While a streamed request waits, the router sends a comment line every 15 seconds to keep the connection open.</li>
+      </ul>
+
+      <h3 class="docs-label">Reading the figures</h3>
+      <ul class="docs-p">
+        <li>A retried request has one row for each attempt.</li>
+        <li>&ldquo;Slowest 5%&rdquo; is the value that the worst twentieth of requests reach or pass.</li>
+        <li>Speeds come from the model&rsquo;s server when it reports them. Otherwise the router times streamed answers itself, and the page says the figures are approximate.</li>
+      </ul>
+      <p class="docs-p">The <a href="https://thomasteoh.github.io/llmesh/guides/performance/" rel="noreferrer">performance guide</a> covers tuning machines, and <a href="https://thomasteoh.github.io/llmesh/reference/metrics/" rel="noreferrer">Metrics</a> what the router reports to Prometheus.</p>
+    </div>
+
+    {{/* ── Budgets and costs ──────────────────────────────────── */}}
+    <div class="docs-section" id="budgets">
+      <h2 class="docs-title">Budgets and costs</h2>
+      <p class="docs-subtitle">Limits on tokens and money, and where the cost figures come from</p>
+
+      <h3 class="docs-label">At the limit</h3>
+      <p class="docs-p">New requests get a 429 like this one. <code>Retry-After</code> gives the wait in seconds.</p>
+      <div class="docs-code">{"error": {"type": "insufficient_quota", "code": "insufficient_quota", "message": "request refused: &hellip;"}}</div>
+
+      <h3 class="docs-label">Which budgets apply</h3>
+      <p class="docs-p">A request must be within the budget of its key and that of the key&rsquo;s owner. Each can limit tokens and cost, by day and by month. A blank field is no limit, and <code>0</code> allows nothing.</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Budget of</th><th>Covers</th><th>Set by</th></tr></thead>
+          <tbody>
+            <tr><td>A key</td><td class="cell-wrap">Requests made with that key</td><td class="cell-wrap">Anyone who can manage the key, on <a href="/portal/api-keys">API keys</a></td></tr>
+            <tr><td>A user</td><td class="cell-wrap">All the keys they own, but not their teams&rsquo; keys</td><td class="cell-wrap">Admins and owners, under Settings, Users</td></tr>
+            <tr><td>A team</td><td class="cell-wrap">All the keys the team owns</td><td class="cell-wrap">Admins and owners, on <a href="/portal/teams">Teams</a></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>Days start at 00:00 UTC, and months on the 1st at 00:00 UTC.</li>
+        <li>Budgets are checked when a request arrives. Requests already accepted run to their end, so a budget can be overrun by what is in flight.</li>
+        <li>A model without a rate costs nothing. It counts towards token limits only, and you can still use it when a cost limit is reached. An alias then goes to those of its models that are free.</li>
+        <li>If a model&rsquo;s server reports no token counts, or you disconnect early, the router estimates them from the length of the text.</li>
+        <li>Revoking a key and creating another with the same name does not reset what was used.</li>
+      </ul>
+
+      <h3 class="docs-label" id="cost-tracking">Cost figures</h3>
+      <p class="docs-p">Select <strong>Cost</strong> in the chart on the <a href="/portal/">Dashboard</a>. Costs are worked out from rates per million tokens that operators and admins set for each model.</p>
+      <ul class="docs-p">
+        <li>A rate applies to all recorded usage, so changing one changes past figures.</li>
+        <li><strong>Charged</strong> means that a provider bills for the model. <strong>Estimated</strong> is a figure someone here worked out. The Dashboard shows the two side by side and does not add them. Budgets count both.</li>
+        <li>Requests to models without a rate are counted as unpriced.</li>
+      </ul>
+      <p class="docs-p">The <a href="https://thomasteoh.github.io/llmesh/guides/costs-and-budgets/" rel="noreferrer">costs and budgets guide</a> covers setting rates.</p>
     </div>
 
     {{/* ── Client config ──────────────────────────────────────── */}}
     <div class="docs-section" id="client-setup">
-      <h2 class="docs-title">Client config reference</h2>
-      <p class="docs-subtitle">All fields for <code>config.yaml</code></p>
-      <h3 class="docs-label">Full example</h3>
+      <h2 class="docs-title">Client config</h2>
+      <p class="docs-subtitle">Connecting a machine that runs models, with llmesh-client</p>
+      <p class="docs-p">llmesh-client runs beside llama.cpp, or another server with an OpenAI-style API, and connects out to this router. The machine needs no open port.</p>
+
+      <h3 class="docs-label">Example</h3>
+      <p class="docs-p">Create a token under <a href="/portal/clients#add-client">Add a client</a>, and download the program and a filled-in <code>config.yaml</code> there. Then:</p>
+      <div class="docs-code">chmod +x llmesh-client
+./llmesh-client -config ./config.yaml</div>
       <div class="docs-code">router_url: "wss://{{.Host}}/ws/client"
 router_token: "ct-yourname-yourtoken"
-# max_concurrent: 4                    # optional - omit to auto-detect from llama.cpp slots
-# local_api_addr: "127.0.0.1:8089"    # optional - local OpenAI-compatible endpoint (see below)
 models:
-  - endpoint: "http://localhost:8080"     # name auto-detected from this endpoint
-  - name: "unsloth/qwen3-30b-a3b"          # or set it explicitly
-    endpoint: "http://localhost:8081"
-    # context_size: 32768                  # optional - for backends that report none</div>
+  - endpoint: "http://localhost:8080"   # name read from the server
+  - name: "qwen3"                       # or set here
+    endpoint: "http://localhost:8081"</div>
+      <p class="docs-p">The machine then shows as connected on the <a href="/portal/clients">Clients</a> page, with its models. If it does not, read what the client printed. A 401 means that the token is wrong or revoked.</p>
+
       <h3 class="docs-label">Fields</h3>
       <div class="table-scroll mb-4">
         <table class="data-table">
-          <thead><tr><th>Field</th><th>Required</th><th>Default</th><th>Description</th></tr></thead>
+          <thead><tr><th>Field</th><th>Default</th><th>Meaning</th></tr></thead>
           <tbody>
-            <tr><td><code>router_url</code></td><td>yes</td><td>&mdash;</td><td>WebSocket URL of the router. Use <code>wss://</code> for TLS.</td></tr>
-            <tr><td><code>router_token</code></td><td>yes</td><td>&mdash;</td><td>Client token from the <a href="/portal/clients">Clients</a> page. Begins with <code>ct-</code>.</td></tr>
-            <tr><td><code>max_concurrent</code></td><td>no</td><td>auto</td><td>Max parallel jobs. When omitted, auto-detected from llama.cpp&rsquo;s reported slot count (<code>total_slots</code>), falling back to 1. Set explicitly to override.</td></tr>
-            <tr><td><code>local_api_addr</code></td><td>no</td><td>disabled</td><td>Bind address for a local OpenAI-compatible HTTP endpoint (e.g. <code>127.0.0.1:8089</code>). Exposes <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>, routing directly to llama.cpp without going through the router. Local requests share the same concurrency pool as router-dispatched jobs and take priority over them.</td></tr>
-            <tr><td><code>models[].name</code></td><td>no</td><td>auto</td><td>Model name as callers will request it. When omitted, auto-detected from the endpoint&rsquo;s <code>/v1/models</code> at connect time. Aliases are managed server-side &mdash; see <a href="#model-aliases" data-doc="model-aliases">Model aliases</a>.</td></tr>
-            <tr><td><code>models[].endpoint</code></td><td>yes</td><td>&mdash;</td><td>llama.cpp base URL. Client appends <code>/v1/chat/completions</code>.</td></tr>
-            <tr><td><code>models[].context_size</code></td><td>no</td><td>auto</td><td>Context window in tokens. Auto-detected from llama.cpp and vLLM. Set it for backends that report none, such as MLX&rsquo;s server.</td></tr>
-            <tr><td><code>models[].max_concurrent</code></td><td>no</td><td>auto</td><td>Limit on this model&rsquo;s jobs, below the total <code>max_concurrent</code>. When neither is set, each model is limited to the slots its own endpoint reports.</td></tr>
-            <tr><td><code>models[].chat_template</code></td><td>no</td><td>&mdash;</td><td>Jinja2 chat template sent with each request, for backends that accept one. llama.cpp ignores it. See <a href="#chat-templates" data-doc="chat-templates">Chat templates</a>.</td></tr>
+            <tr><td nowrap><code>router_url</code></td><td data-label="Default">required</td><td class="cell-wrap">This router&rsquo;s address. Without a path, <code>/ws/client</code> is added.</td></tr>
+            <tr><td nowrap><code>router_token</code></td><td data-label="Default">required</td><td class="cell-wrap">The client token, which starts with <code>ct-</code>.</td></tr>
+            <tr><td nowrap><code>max_concurrent</code></td><td data-label="Default">detected</td><td class="cell-wrap">Jobs at once on this machine. Read from llama.cpp&rsquo;s slots, or 1 if the server reports none.</td></tr>
+            <tr><td nowrap><code>shutdown_drain</code></td><td data-label="Default"><code>60s</code></td><td class="cell-wrap">On stopping, how long running jobs may finish before they go back to the router.</td></tr>
+            <tr><td nowrap><code>local_api_addr</code></td><td data-label="Default">off</td><td class="cell-wrap">An address, such as <code>127.0.0.1:8089</code>, where programs on this machine can use the models without the router. Their requests share the same slots and go first.</td></tr>
+            <tr><td nowrap><code>local_api_token</code></td><td data-label="Default">none</td><td class="cell-wrap">A bearer token that the local address then requires. Set it if other machines can reach that address.</td></tr>
+            <tr><td nowrap><code>metrics_addr</code></td><td data-label="Default">off</td><td class="cell-wrap">Serves the client&rsquo;s counters at <code>/debug/vars</code> on this address.</td></tr>
+            <tr><td nowrap><code>router_activity_timeout</code></td><td data-label="Default">none</td><td class="cell-wrap">Needed only if the router&rsquo;s activity timeout is below 2 minutes. Set it to the same length, such as <code>60s</code>.</td></tr>
+            <tr><td nowrap><code>models[].endpoint</code></td><td data-label="Default">required</td><td class="cell-wrap">The model server&rsquo;s base URL.</td></tr>
+            <tr><td nowrap><code>models[].name</code></td><td data-label="Default">detected</td><td class="cell-wrap">The name callers use. Read from the server&rsquo;s <code>/v1/models</code>.</td></tr>
+            <tr><td nowrap><code>models[].context_size</code></td><td data-label="Default">detected</td><td class="cell-wrap">The context window in tokens. Set it for servers that report none, such as MLX&rsquo;s.</td></tr>
+            <tr><td nowrap><code>models[].max_concurrent</code></td><td data-label="Default">detected</td><td class="cell-wrap">Jobs at once for this model, below the machine&rsquo;s total.</td></tr>
+            <tr><td nowrap><code>models[].api_key</code></td><td data-label="Default">none</td><td class="cell-wrap">Sent to the model server as <code>Authorization: Bearer</code>.</td></tr>
+            <tr><td nowrap><code>models[].headers</code></td><td data-label="Default">none</td><td class="cell-wrap">Other HTTP headers to send to the model server.</td></tr>
+            <tr><td nowrap><code>models[].modalities</code></td><td data-label="Default">detected</td><td class="cell-wrap">Input besides text, such as <code>["vision", "audio"]</code>. Set it for servers that do not report it.</td></tr>
+            <tr><td nowrap><code>models[].chat_template</code></td><td data-label="Default">none</td><td class="cell-wrap">See <a href="#chat-templates">Chat templates</a>.</td></tr>
           </tbody>
         </table>
       </div>
-      <h3 class="docs-label">Notes</h3>
-      <p class="docs-p">The client reconnects automatically on disconnect using exponential back-off (1 s &rarr; 2 s &rarr; 4 s &rarr; &hellip; &rarr; 60 s max).</p>
-      <p class="docs-p">Inside Docker, use <code>http://host.docker.internal:8080</code> as the endpoint to reach llama.cpp running on the host. The provided <code>docker-compose.client.yml</code> sets the <code>host.docker.internal</code> alias automatically.</p>
+
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>If the connection drops, the client tries again after 1 second, doubling up to 60 seconds.</li>
+        <li>A model whose server stops answering is withdrawn from the router, and offered again when it answers.</li>
+        <li>In Docker, reach a model server on the host at <code>http://host.docker.internal:8080</code>. The compose file in the source repository sets that name up.</li>
+      </ul>
+
+      <h3 class="docs-label" id="chat-templates">Chat templates</h3>
+      <p class="docs-p">A chat template turns a list of messages into the text the model reads. llama.cpp uses the one in the model file. If that is wrong or missing, start <code>llama-server</code> with <code>--chat-template</code> or <code>--chat-template-file</code>. It ignores <code>chat_template</code> in <code>config.yaml</code>, which is for servers that take a template with each request, such as vLLM started with <code>--trust-request-chat-template</code>.</p>
+      <p class="docs-p">The <a href="https://thomasteoh.github.io/llmesh/deploy/client/" rel="noreferrer">client deployment page</a> covers containers and starting with the system.</p>
     </div>
 
     {{/* ── Shim config ────────────────────────────────────────── */}}
     <div class="docs-section" id="shim-setup">
-      <h2 class="docs-title">Shim config reference</h2>
-      <p class="docs-subtitle">All fields for <code>shim-config.yaml</code></p>
-      <p class="docs-p"><strong>llmesh-shim</strong> connects to the router using the same WebSocket protocol as llmesh-client, but dispatches jobs to external HTTP APIs or shell command adapters instead of a local llama.cpp server. No GPU required.</p>
-      <h3 class="docs-label">Full example</h3>
+      <h2 class="docs-title">Shim config</h2>
+      <p class="docs-subtitle">Offering a hosted API or a command as a model, with llmesh-shim</p>
+      <p class="docs-p">llmesh-shim connects to the router the way llmesh-client does, with the same kind of token, but passes requests to an HTTP API or a program. Prompts sent to its models go to that API.</p>
+
+      <h3 class="docs-label">Example</h3>
       <div class="docs-code">router_url: "wss://{{.Host}}/ws/client"
 router_token: "ct-yourname-yourtoken"
-max_concurrent: 4
-
 models:
   - name: "gpt-4o"
     context_size: 128000
@@ -227,294 +475,141 @@ models:
       format: anthropic
       auth_type: header
       auth_header: x-api-key
-      auth_value: "${ANTHROPIC_API_KEY}"
+      auth_value: "${ANTHROPIC_API_KEY}"</div>
+      <div class="docs-code">export OPENAI_API_KEY=sk-... ANTHROPIC_API_KEY=sk-ant-...
+./llmesh-shim -config ./shim-config.yaml</div>
 
-  # Shell command adapter
-  - name: "my-model"
-    backend:
+      <h3 class="docs-label">Fields</h3>
+      <p class="docs-p"><code>router_url</code>, <code>router_token</code>, <code>shutdown_drain</code> and <code>metrics_addr</code> are the same as in the <a href="#client-setup" data-doc="client-setup">client config</a>. The others are:</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Field</th><th>Default</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td nowrap><code>max_concurrent</code></td><td data-label="Default">4</td><td class="cell-wrap">Requests at once. Keep it within the API&rsquo;s limits.</td></tr>
+            <tr><td nowrap><code>models[].name</code></td><td data-label="Default">required</td><td class="cell-wrap">The name callers use, which is also sent to the API.</td></tr>
+            <tr><td nowrap><code>models[].context_size</code></td><td data-label="Default">unknown</td><td class="cell-wrap">The context window in tokens. With it, the router refuses prompts that are too long.</td></tr>
+            <tr><td nowrap><code>models[].max_concurrent</code></td><td data-label="Default">none</td><td class="cell-wrap">Requests at once for this model, below the total.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">Fields of <code>backend</code></h3>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Field</th><th>Default</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td nowrap><code>type</code></td><td data-label="Default">required</td><td class="cell-wrap"><code>http</code> or <code>command</code>.</td></tr>
+            <tr><td nowrap><code>timeout</code></td><td data-label="Default"><code>30m</code></td><td class="cell-wrap">Limit on a whole request.</td></tr>
+            <tr><td nowrap><code>idle_timeout</code></td><td data-label="Default"><code>5m</code></td><td class="cell-wrap">Limit on silence during a streamed answer.</td></tr>
+            <tr><td nowrap><code>url</code></td><td data-label="Default">required</td><td class="cell-wrap">The API&rsquo;s base URL. For <code>http</code>, as are the fields below.</td></tr>
+            <tr><td nowrap><code>format</code></td><td data-label="Default">required</td><td class="cell-wrap"><code>openai</code> or <code>anthropic</code>.</td></tr>
+            <tr><td nowrap><code>auth_type</code></td><td data-label="Default"><code>none</code></td><td class="cell-wrap"><code>bearer</code>, <code>header</code> or <code>none</code>.</td></tr>
+            <tr><td nowrap><code>auth_header</code></td><td data-label="Default">none</td><td class="cell-wrap">The header&rsquo;s name. Required with <code>header</code>.</td></tr>
+            <tr><td nowrap><code>auth_value</code></td><td data-label="Default">none</td><td class="cell-wrap">The key. <code>${NAME}</code> is replaced from the environment when the shim starts.</td></tr>
+            <tr><td nowrap><code>max_tokens_field</code></td><td data-label="Default">by <code>url</code></td><td class="cell-wrap">For <code>openai</code>: <code>max_completion_tokens</code> for OpenAI&rsquo;s own API, <code>max_tokens</code> for others.</td></tr>
+            <tr><td nowrap><code>extra_params</code></td><td data-label="Default">by <code>url</code></td><td class="cell-wrap">For <code>openai</code>: whether to send settings that OpenAI&rsquo;s API lacks, such as <code>top_k</code>. False for OpenAI&rsquo;s own API, true for others.</td></tr>
+            <tr><td nowrap><code>default_max_tokens</code></td><td data-label="Default">4096</td><td class="cell-wrap">For <code>anthropic</code>: the <code>max_tokens</code> to send when the caller sent none.</td></tr>
+            <tr><td nowrap><code>native</code></td><td data-label="Default">false</td><td class="cell-wrap">For <code>anthropic</code>: passes requests in Anthropic&rsquo;s format on as sent, and the answers back unchanged. Callers can then use server tools, which are billed to your key.</td></tr>
+            <tr><td nowrap><code>native_fields</code></td><td data-label="Default">none</td><td class="cell-wrap">With <code>native</code>, a list of top-level fields to send besides the usual ones: <code>fallbacks</code>, <code>mcp_servers</code>, <code>thread</code>, <code>billing_policy</code>, <code>fallback_credit_token</code>. <code>fallbacks</code> lets callers name models the router has not checked.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 class="docs-label">Commands</h3>
+      <p class="docs-p">With <code>type: command</code>, the shim runs a program for each request. The request arrives on its standard input as JSON, and the answer goes to its standard output.</p>
+      <div class="docs-code">    backend:
       type: command
       command: "python3 /path/to/adapter.py"</div>
-      <h3 class="docs-label">Top-level fields</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Field</th><th>Required</th><th>Default</th><th>Description</th></tr></thead>
-          <tbody>
-            <tr><td><code>router_url</code></td><td>yes</td><td>&mdash;</td><td>WebSocket URL of the router. Use <code>wss://</code> for TLS.</td></tr>
-            <tr><td><code>router_token</code></td><td>yes</td><td>&mdash;</td><td>Client token from the Clients page. Begins with <code>ct-</code>.</td></tr>
-            <tr><td><code>max_concurrent</code></td><td>no</td><td>4</td><td>Max parallel jobs. Set to match upstream API rate limits or concurrency budget.</td></tr>
-            <tr><td><code>shutdown_drain</code></td><td>no</td><td>60s</td><td>How long SIGTERM lets jobs in flight finish before the rest are handed back to the router. A second signal stops at once.</td></tr>
-            <tr><td><code>models[].name</code></td><td>yes</td><td>&mdash;</td><td>Model name as used by callers (e.g. <code>gpt-4o</code>). Must match what clients request.</td></tr>
-            <tr><td><code>models[].context_size</code></td><td>no</td><td>0</td><td>Context window in tokens, reported to the router scheduler. Set for better scheduling decisions.</td></tr>
-            <tr><td><code>models[].max_concurrent</code></td><td>no</td><td>none</td><td>Limit on this model&rsquo;s jobs, below the total <code>max_concurrent</code>.</td></tr>
-            <tr><td><code>models[].backend</code></td><td>yes</td><td>&mdash;</td><td>Backend config block. See below.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <h3 class="docs-label">HTTP backend fields (<code>type: http</code>)</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Field</th><th>Required</th><th>Description</th></tr></thead>
-          <tbody>
-            <tr><td><code>url</code></td><td>yes</td><td>Base URL of the upstream API. Must use <code>http</code> or <code>https</code>.</td></tr>
-            <tr><td><code>format</code></td><td>yes</td><td><code>openai</code> or <code>anthropic</code>. Determines the request/response wire format and endpoint path.</td></tr>
-            <tr><td><code>native</code></td><td>no</td><td><code>anthropic</code> only. Sends requests from Anthropic-format callers through as sent, apart from top-level fields that are not on the shim's list, and returns the upstream's response unchanged, keeping prompt caching, thinking signatures, documents and server tools. Server tools such as web search are billed to this shim's key.</td></tr>
-            <tr><td><code>native_fields</code></td><td>no</td><td>With <code>native: true</code>, a list of extra top-level request fields to send. Left out by default: <code>fallbacks</code>, <code>mcp_servers</code>, <code>thread</code>, <code>billing_policy</code> and <code>fallback_credit_token</code>, and any field the shim does not know. <code>fallbacks</code> lets callers name models that the router has not checked they may use.</td></tr>
-            <tr><td><code>auth_type</code></td><td>yes</td><td><code>bearer</code> (Authorization: Bearer), <code>header</code> (custom header), or <code>none</code>.</td></tr>
-            <tr><td><code>auth_header</code></td><td>if bearer/header</td><td>Header name when <code>auth_type: header</code> (e.g. <code>X-API-Key</code>).</td></tr>
-            <tr><td><code>auth_value</code></td><td>if bearer/header</td><td>Token or key value. Supports <code>${VAR}</code> expansion from environment.</td></tr>
-            <tr><td><code>timeout</code></td><td>no</td><td>Limit on a whole request. Default <code>30m</code>. Also for command backends.</td></tr>
-            <tr><td><code>idle_timeout</code></td><td>no</td><td>Limit on silence from the backend while streaming. Default <code>5m</code>. Also for command backends.</td></tr>
-            <tr><td><code>max_tokens_field</code></td><td>no</td><td><code>openai</code> only. <code>max_tokens</code> or <code>max_completion_tokens</code>. Defaults to the second for OpenAI's own API and the first for any other server.</td></tr>
-            <tr><td><code>extra_params</code></td><td>no</td><td><code>openai</code> only. Whether to send settings OpenAI's API lacks, such as <code>top_k</code>, <code>grammar</code> and <code>chat_template_kwargs</code>. Defaults to false for OpenAI's own API and true for any other server.</td></tr>
-            <tr><td><code>default_max_tokens</code></td><td>no</td><td><code>anthropic</code> only. The <code>max_tokens</code> to send when the caller set none. Default 4096.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <h3 class="docs-label">Command adapter fields (<code>type: command</code>)</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Field</th><th>Required</th><th>Description</th></tr></thead>
-          <tbody>
-            <tr><td><code>command</code></td><td>yes</td><td>Shell command (passed to <code>sh -c</code>). Receives JSON-encoded <code>InferenceRequest</code> on stdin. The shell expands <code>${VAR}</code>. A cancelled job kills the command and everything it started.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <h3 class="docs-label">Command adapter protocol</h3>
-      <p class="docs-p">The adapter reads a JSON <code>InferenceRequest</code> from stdin and writes to stdout.</p>
-      <p class="docs-p"><strong>Batch</strong> (<code>stream: false</code>) &mdash; one JSON line:</p>
-      <div class="docs-code">{"content":"response text","finish_reason":"stop"}</div>
-      <p class="docs-p"><strong>Streaming</strong> (<code>stream: true</code>) &mdash; NDJSON, one line per chunk:</p>
-      <div class="docs-code">{"delta":"Hello","done":false}
-{"delta":" world","done":false}
-{"delta":"","done":true,"finish_reason":"stop","usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}</div>
-      <h3 class="docs-label">Notes</h3>
-      <p class="docs-p"><code>${VAR}</code> references are expanded from the environment, in <code>auth_value</code> by the shim at startup and in <code>command</code> by the shell that runs it. Pass API keys via environment variables rather than hardcoding them in the config file.</p>
-      <p class="docs-p">The shim sends an empty keep-alive chunk every 60 seconds during long upstream calls to prevent the router&rsquo;s activity timeout from expiring. If the upstream itself goes quiet, <code>idle_timeout</code> ends the request.</p>
+      <p class="docs-p">If the request has <code>"stream": false</code>, print one line:</p>
+      <div class="docs-code">{"content": "Hello world", "finish_reason": "stop"}</div>
+      <p class="docs-p">If it has <code>"stream": true</code>, print a line for each piece. The <code>usage</code> field is optional in both forms:</p>
+      <div class="docs-code">{"delta": "Hello", "done": false}
+{"delta": " world", "done": false}
+{"delta": "", "done": true, "finish_reason": "stop", "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}}</div>
+      <p class="docs-p">The command is run by <code>sh</code>, which expands <code>${NAME}</code> itself. If a request is cancelled, the command and everything it started are killed. The <a href="https://thomasteoh.github.io/llmesh/reference/shim-config/" rel="noreferrer">shim config reference</a> describes the request&rsquo;s JSON.</p>
     </div>
 
-    {{/* ── Priority tiers ─────────────────────────────────────── */}}
-    <div class="docs-section" id="priority-tiers">
-      <h2 class="docs-title">Priority tiers</h2>
-      <p class="docs-subtitle">Requests ordered by API key priority, then FIFO within each tier</p>
-      <div class="mermaid-label">Priority ordering</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-sequenceDiagram
-    participant Caller
-    participant Router
-    participant Queue
-    participant Client
-
-    Caller-&gt;&gt;Router: POST /v1/... (priority: high/normal/low)
-    Router->>Router: read priority from API key
-    Router->>Queue: enqueue (tier bucket)
-
-    alt Client available
-        Router->>Client: dispatch (respect tier order)
-        Client-->>Router: token delta (SSE)
-        Router-->>Caller: stream
-    else Queue empty
-        Router-->>Caller: 503 no worker available
-    end
-</pre>
+    {{/* ── Sharing ────────────────────────────────────────────── */}}
+    <div class="docs-section" id="sharing">
+      <h2 class="docs-title">Sharing</h2>
+      <p class="docs-subtitle">Who else may use a machine you connect</p>
+      <p class="docs-p">Each client on the <a href="/portal/clients">Clients</a> page has one of three settings. A new client is <strong>Shared</strong>. For a client that a team owns, &ldquo;you&rdquo; means the team.</p>
+      <div class="table-scroll mb-4">
+        <table class="data-table">
+          <thead><tr><th>Setting</th><th>Who can use it</th></tr></thead>
+          <tbody>
+            <tr><td>Private</td><td class="cell-wrap">Only you.</td></tr>
+            <tr><td>Share when idle</td><td class="cell-wrap">Others too, but none of their requests starts while one of yours is running there.</td></tr>
+            <tr><td>Shared</td><td class="cell-wrap">Others at any time. Your waiting requests go first.</td></tr>
+          </tbody>
+        </table>
       </div>
-      <div class="mermaid-label">Affinity scheduling</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-flowchart TD
-    A[Client free] --> B{Owner has<br/>queued requests?}
-    B -- yes --> C[Pick owner's<br/>best request]
-    B -- no --> D[Pick best<br/>available request<br/>by tier]
-    C --> E[Dispatch to client]
-    D --> E
-</pre>
-      </div>
-      <div class="docs-code">high   &#8594; processed first  (0)
-normal &#8594; default          (1)
-low    &#8594; processed last   (2)</div>
-      <p class="docs-p">Set priority per API key on the API Keys page. Admins can update priority at any time.</p>
-      <p class="docs-p">Affinity scheduling: when a client is free it prefers to pick up its owner&rsquo;s requests first. Affinity overrides priority tier &mdash; an owner&rsquo;s normal-priority request beats another user&rsquo;s high-priority request for that client. If the owner has no queued requests, any eligible request is used as fallback.</p>
-    </div>
 
-    {{/* ── Model aliases ──────────────────────────────────────── */}}
-    <div class="docs-section" id="model-aliases">
-      <h2 class="docs-title">Model aliases</h2>
-      <p class="docs-subtitle">Server-managed short names that route to any available matching model</p>
-      <p class="docs-p">Aliases are managed on the <a href="/portal/#aliases">Dashboard</a>, under Aliases, not in client config files. Clients register their full model names only. The router resolves aliases at dispatch time.</p>
-      <h3 class="docs-label">Example call</h3>
-      <div class="docs-code"># These all route to the same model:
-curl ... -d '{"model":"unsloth/Qwen3.6-35B-A3B",...}'
-curl ... -d '{"model":"qwen",...}'
-curl ... -d '{"model":"large-moe",...}'</div>
-      <div class="mermaid-label">Alias resolution</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-flowchart LR
-    subgraph Callers
-        A1[caller: "qwen"]
-        A2[caller: "large-moe"]
-    end
-
-    A1 --> B
-    A2 --> B
-    B{router<br/>scheduler}
-    B -->|alias lookup| C[state DB<br/>alias map]
-    C -->|qwen →<br/>unsloth/qwen-35b| D[dispatch<br/>to matching client]
-    D -->|large-moe →<br/>unsloth/qwen-35b| D
-
-    D --> E1[client A:<br/>unsloth/qwen-35b]
-    D --> E2[client B:<br/>unsloth/qwen-35b]
-</pre>
-      </div>
-      <h3 class="docs-label">Shared aliases</h3>
-      <p class="docs-p">Multiple clients can serve models with the same alias. A caller requesting <code>"qwen"</code> will be routed to whichever matching client has spare capacity first &mdash; load-balancing and affinity rules apply as normal. The alias is resolved to the canonical model name at dispatch time.</p>
-
-      <h3 class="docs-label">Fallback order</h3>
-      <p class="docs-p">An alias pointing at several <em>different</em> models becomes a fallback chain. Each target carries a preference tier, ordered on the <strong>Dashboard</strong> under Aliases. Lower tiers are preferred; a request goes to the most-preferred tier that has a free slot at that moment and spills to the next while the one above is busy or has no worker online. This is how you keep traffic on your own hardware and let it overflow to a paid API only under load.</p>
-      <div class="docs-code"># chat →  tier 0  unsloth/Qwen3.6-35B-A3B   (your GPU box)
-#         tier 1  gpt-4o                    (shim to OpenAI)
-#
-# Both idle       → the GPU box, every time.
-# GPU box full    → spills to gpt-4o rather than queueing.
-# GPU box offline → gpt-4o.</div>
-      <p class="docs-p">Targets sharing a tier are load-spread across rather than ordered, which is the behaviour every alias had before tiers existed &mdash; adding a target puts it in tier 0 by default, so nothing is silently demoted. Set a tier when adding a target, or move it up or down afterwards.</p>
-      <p class="docs-p">Preference outranks prefix affinity: a conversation that spilled to a fallback tier returns to the preferred model as soon as it has capacity, at the cost of a cold prompt cache. It does <em>not</em> outrank priority or queue order &mdash; a fallback-tier request never jumps ahead of a higher-priority or older one.</p>
-      <p class="docs-p">Retries re-resolve the alias. If a worker dies or reports an error before any output is streamed, the request goes back on the queue under the name the caller used, so the next of its three attempts can land on another worker in the same tier, or drop to the next tier &mdash; rather than being pinned to the model that just failed.</p>
-      <p class="docs-p">Some errors are not retried. When the model's server rejects the request itself (400, 413 or 422), you get that status and its reason. When it is limiting requests (429, or Anthropic's 529), the request moves to another client that can serve it, and the limited one is avoided until its <code>Retry-After</code> has passed (10 seconds if it gave none). With no other client, you get the status and the <code>Retry-After</code>, so your client can wait. A <code>429</code> with the code <code>insufficient_quota</code> comes from this router instead: a <a href="#budgets">budget</a> is used up. Other failures come back as a 502 with no details, including an API key the server refused: that key is the worker's, not yours.</p>
-
-      <h3 class="docs-label" id="alias-behaviour">Give an alias its own behaviour</h3>
-      <p class="docs-p">An alias can do more than choose a model. Open <strong>Behaviour</strong> next to it on the <a href="/portal/#aliases">Dashboard</a> to set:</p>
+      <h3 class="docs-label">Finer limits</h3>
       <ul class="docs-p">
-        <li><strong>Instructions</strong>, sent before the caller's own system prompt.</li>
-        <li><strong>Settings</strong> such as temperature, used when the caller sends none. A fixed setting also replaces what the caller sends, except that a fixed <code>max_tokens</code> is a ceiling.</li>
-        <li><strong>An answer format</strong>: one label from a list, or JSON that follows a schema.</li>
-        <li><strong>Checking</strong>: each answer is held back until it has been checked against the format, and can be asked for again up to three times, from another of the alias's models if one is online. If none passes, the caller gets a 502 that says what was wrong.</li>
+        <li><strong>Reserved</strong>, beside each model, keeps that many slots for you.</li>
+        <li><strong>Sharing limits</strong> below the models can name who may use the client, cap the jobs any one person runs on it, and keep slots back on every model.</li>
+        <li>The router&rsquo;s access rules apply as well, and only admins can change those.</li>
       </ul>
-      <div class="docs-code"># Alias "triage", with the labels billing, technical and other:
-curl https://{{.Host}}/v1/chat/completions \
-  -H "Authorization: Bearer sk-yourkey" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"triage","messages":[{"role":"user","content":"I was charged twice"}]}'
-# → the answer is {"label": "billing"}</div>
-      <p class="docs-p">Instructions are not a security control, because a user can talk a model out of them. Fixed settings hold whatever the user writes, and a format holds when it is checked. A check covers the shape of an answer, not whether it is right.</p>
-      <p class="docs-p">To stop a key going around the alias to its models, create the key with the alias's exact name under <em>Only these models</em>. The key's owner still needs access to the models behind the alias. Patterns such as <code>chat-*</code> match models, not aliases.</p>
-      <p class="docs-p">With a format set, requests that bring tools are refused, and streamed answers that are being checked arrive all at once at the end. Requests in the Anthropic format go through the router's conversion, so ones that need Anthropic's own server tools are refused by an alias with behaviour.</p>
 
-      <h3 class="docs-label" id="target-client">Target one client</h3>
-      <p class="docs-p">To send a request to one machine, add <code>@owner/client</code> to the model name, where <code>client</code> is the name of its client token:</p>
-      <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
-  -H "Authorization: Bearer sk-yourkey" \
-  -H "Content-Type: application/json" \
-  -d '{"model":"qwen3@alice/gpu-box","messages":[{"role":"user","content":"hi"}]}'</div>
-      <p class="docs-p">Leave the owner out, as in <code>qwen3@gpu-box</code>, when the client is your own or no other client you can use has that name. Aliases and <code>any</code> work in place of the model. Each served model on the <a href="/portal/clients">Clients</a> page has a button that copies its full name.</p>
-      <p class="docs-p">The request runs on that client or not at all. It waits if the client is busy, and gets a 503 if the client is offline. Sharing and access rules apply as usual. These names are left out of <code>GET /v1/models</code>.</p>
-    </div>
-
-    {{/* ── Cost tracking ──────────────────────────────────────── */}}
-    <div class="docs-section" id="cost-tracking">
-      <h2 class="docs-title">Cost tracking</h2>
-      <p class="docs-subtitle">Put a number on token usage &mdash; and keep real charges apart from estimates</p>
-
-      <p class="docs-p">llmesh already records prompt and completion tokens per hour against each user, API key, and model. Give a model a token rate under <a href="/portal/settings#tab-pricing">Settings &rarr; Pricing</a> and the Dashboard usage chart gains a <strong>Cost</strong> view, with the same by-model, by-user and by-key breakdowns as tokens and requests.</p>
-
-      <h3 class="docs-label">Rates apply to history, not just new traffic</h3>
-      <p class="docs-p">Rates are entered per million tokens, input and output separately, and are applied when a figure is <em>read</em> rather than when a request completes. Setting a rate prices that model's entire recorded history &mdash; which is how you attach a number to traffic that ran before anyone was thinking about cost. The flip side: editing a rate moves past totals too. There is no frozen ledger, so if you need one, export before you change a rate.</p>
-      <p class="docs-p">Some backends report how many prompt tokens came from a prompt cache, and most providers charge less for those. Set <strong>cached input</strong> to price them separately; leave it blank to charge them the input rate. Cached tokens are recorded from this version on, so older usage is priced as uncached.</p>
-      <div class="docs-code"># qwen3-30b ran for three weeks with no rate.
-# Set input 0.05 / output 0.15 today:
-#   → all three weeks are priced, not just from today.</div>
-
-      <h3 class="docs-label">Charged vs estimated</h3>
-      <p class="docs-p">Every rate carries a <strong>basis</strong>, and the two are never totalled together:</p>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Basis</th><th>Use it when</th></tr></thead>
-          <tbody>
-            <tr><td><code>charged</code></td><td>A provider actually invoices you for these tokens &mdash; an OpenAI or Anthropic model reached through a shim. Real money.</td></tr>
-            <tr><td><code>estimated</code></td><td>You modelled the number yourself. The normal case for local models, where the true cost is electricity and amortised hardware rather than a bill.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="docs-p">Totals always show the two side by side, never summed. A modelled figure added to a real invoice gives a number that is neither, and that is the mistake this split exists to prevent. New rates default to <code>estimated</code> so llmesh never asserts a charge it cannot substantiate &mdash; promote a rate to <code>charged</code> deliberately.</p>
-
-      <h3 class="docs-label">Unpriced traffic is called out</h3>
-      <p class="docs-p">Requests on a model with no rate contribute nothing to cost. Rather than quietly shrinking the total, they are counted and shown beside it as <em>N requests unpriced</em>, so a partial figure looks partial. The pricing table lists every model that is configured, currently being served, <strong>or</strong> merely present in usage history &mdash; so a model you have since retired can still be given its share of a past bill.</p>
-
-      <h3 class="docs-label">Currency</h3>
-      <p class="docs-p">The currency is a display label only, defaulting to <code>USD</code>. llmesh performs no conversion, so use a single currency across all rates; mixing them would add unlike amounts into one total without warning.</p>
-    </div>
-
-    {{/* ── Budgets ────────────────────────────────────────────── */}}
-    <div class="docs-section" id="budgets">
-      <h2 class="docs-title">Budgets</h2>
-      <p class="docs-subtitle">Stop a key, a person or a team at a number of tokens or an amount of money</p>
-
-      <p class="docs-p">A budget has up to four limits: tokens a day, tokens a month, cost a day and cost a month. Leave a field blank for no limit, which is how every budget starts. A limit of <code>0</code> allows nothing.</p>
-
-      <h3 class="docs-label">Who sets what</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Budget of</th><th>Covers</th><th>Set on</th><th>By</th></tr></thead>
-          <tbody>
-            <tr><td>An API key</td><td>Requests made with that key</td><td><a href="/portal/api-keys">API keys</a></td><td>Anyone who can manage the key</td></tr>
-            <tr><td>A user</td><td>All the keys they own, but not the keys of their teams</td><td><a href="/portal/settings#tab-users">Settings &rarr; Users</a></td><td>Admins and owners (<code>budget.manage</code>)</td></tr>
-            <tr><td>A team</td><td>All the keys the team owns</td><td><a href="/portal/teams">Teams</a></td><td>Admins and owners (<code>budget.manage</code>)</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="docs-p">A request must be within both its key&rsquo;s budget and the owner&rsquo;s. A key&rsquo;s budget guards against a runaway program: its owner can raise it or create another key. To hold a person to a limit, set one on the user, and on any team whose keys they use.</p>
-
-      <h3 class="docs-label">Days and months are in UTC</h3>
-      <p class="docs-p">A day starts at 00:00 UTC and a month on the 1st at 00:00 UTC, whatever your own time zone, because usage is stored in UTC hours.</p>
-
-      <h3 class="docs-label">What happens at the limit</h3>
-      <p class="docs-p">New requests get a <code>429</code> with the code <code>insufficient_quota</code>. The message says which limit was reached and when it resets, and <code>Retry-After</code> gives the same in seconds. Budgets are checked only when a request arrives: <strong>requests already accepted run to their end, so a budget can be overrun by what is in flight.</strong> A concurrency limit on the key keeps that small.</p>
-
-      <h3 class="docs-label">Models without a rate</h3>
-      <p class="docs-p">Cost uses the rates under <a href="/portal/settings#tab-pricing">Settings &rarr; Pricing</a>, charged and estimated added together. A model without a rate costs nothing, so it counts towards token limits only, and can still be used when a cost limit is reached. An alias then goes to those of its models that are free. Changing a rate changes what has been spent this month, as it does every other cost figure.</p>
-
-      <h3 class="docs-label">What is counted</h3>
-      <p class="docs-p">Prompt and completion tokens as the model&rsquo;s backend reports them. When it reports none, or the caller hangs up before the end, the router estimates them from the length of the text so far. A request that joined an identical one already running adds nothing. Revoking a key and creating another with the same name keeps what was used under that name.</p>
+      <h3 class="docs-label">What others can see</h3>
+      <p class="docs-p">You receive the prompts of the requests your machine runs, without the sender&rsquo;s name. Members who use your client see its models listed, but not its name. Operators and admins see both. If it goes offline during a request that has produced no output, the request goes to another machine. Otherwise it fails.</p>
+      <p class="docs-p">The <a href="https://thomasteoh.github.io/llmesh/guides/sharing/" rel="noreferrer">sharing guide</a> has examples.</p>
     </div>
 
     {{/* ── Portal tokens ──────────────────────────────────────── */}}
     <div class="docs-section" id="portal-tokens">
       <h2 class="docs-title">Portal tokens</h2>
-      <p class="docs-subtitle">Let a script manage the router without signing in</p>
+      <p class="docs-subtitle">Letting a script do what you do in this portal</p>
+      <p class="docs-p">Create a token on your <a href="/portal/account">Account</a> page and tick the permissions it needs. To send requests to models, use an API key instead.</p>
 
-      <p class="docs-p">Create a token under <a href="/portal/settings#tab-password">Settings &rarr; Account</a>, tick the permissions it needs, and send it as a bearer token. It is shown once, expires after at most 365 days, and can be revoked at any time.</p>
+      <h3 class="docs-label">Example</h3>
+      <p class="docs-p">This creates an API key that expires in 30 days:</p>
       <div class="docs-code">curl https://{{.Host}}/portal/api-keys \
   -H "Authorization: Bearer $LLMESH_PORTAL_TOKEN" \
   -d label=ci -d expires_days=30</div>
 
-      <h3 class="docs-label">What a token may do</h3>
-      <p class="docs-p">A token acts as the user who made it. Each request needs a permission that the token has <strong>and</strong> that its owner still has, so taking a role away from someone takes it from their tokens too, and disabling the account stops them. A policy that denies the owner&rsquo;s sessions denies their tokens; to write one for tokens alone, use <code>context.credential_kind</code> with the value <code>token</code>.</p>
-      <p class="docs-p">No token can create or change portal tokens, passwords, sign-in methods, roles, policies, users, teams or router settings, whatever its owner can do. A token with <code>budget.manage</code> can set the budgets of teams and of users who hold only the member role.</p>
-      <p class="docs-p">API keys and clients that a token creates keep working after the token is gone. Give a token <code>key.create</code> or <code>client.create</code> only if that is its job.</p>
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>A token acts as you. Each request needs a permission that both the token and you have at the time.</li>
+        <li>It is shown once, lasts at most 365 days, and stops when you revoke it or your account is disabled.</li>
+        <li>API keys and clients that it creates keep working after it is gone.</li>
+        <li>No token can change portal tokens, passwords, sign-in methods, roles, policies, users, teams or router settings.</li>
+        <li>With <code>budget.manage</code>, a token can set the budgets of teams, and of users who hold only the member role.</li>
+        <li>Do not send cookies. A request with a portal session cookie is treated as a browser&rsquo;s, and its token is ignored.</li>
+      </ul>
+
+      <h3 class="docs-label">Answers</h3>
+      <p class="docs-p">Answers are JSON. An action returns <code>{"ok": true}</code>, with the new secret if it created one. An error returns <code>{"error": "&hellip;"}</code> with one of these statuses: 400 for a wrong field, 401 for a token that is not valid, 403 for something the token or you may not do, and 429 for too many requests.</p>
 
       <h3 class="docs-label">Endpoints</h3>
-      <p class="docs-p">These, and no others, accept a token. Send the fields of a <code>GET</code> in the query and those of a <code>POST</code> as a form.</p>
+      <p class="docs-p">Only these accept a token. Send the fields of a <code>GET</code> in the query, and those of a <code>POST</code> as a form.</p>
       <div class="table-scroll mb-4">
         <table class="data-table">
           <thead><tr><th>Endpoint</th><th>Does</th><th>Permission</th><th>Fields</th></tr></thead>
           <tbody>
-            {{range .TokenRoutes}}<tr><td class="cell-wrap"><code>{{.Method}} {{.Path}}</code></td><td class="cell-wrap">{{.Does}}</td><td class="cell-wrap">{{range $i, $a := .Actions}}{{if $i}} or {{end}}<code>{{$a}}</code>{{end}}</td><td class="cell-wrap">{{.Fields}}</td></tr>
+            {{range .TokenRoutes}}<tr><td nowrap><code>{{.Method}} {{.Path}}</code></td><td class="cell-wrap">{{.Does}}</td><td class="cell-wrap">{{range $i, $a := .Actions}}{{if $i}} or {{end}}<code>{{$a}}</code>{{end}}</td><td class="cell-wrap">{{.Fields}}</td></tr>
             {{end}}
           </tbody>
         </table>
       </div>
-
-      <h3 class="docs-label">Answers</h3>
-      <p class="docs-p">Answers are JSON. An action answers <code>{"ok": true}</code>, with the new secret when it created one. An error has a 4xx or 5xx status and <code>{"error": "&hellip;"}</code>: 401 when the token is not valid, 403 when it or its owner may not do this, 400 when a field is wrong, 429 when requests come too fast.</p>
-      <p class="docs-p">Do not send cookies. A request with a portal session cookie is treated as coming from a browser: its token is ignored and it needs a CSRF token.</p>
-      <p class="docs-p">The audit log names both the user and the token, as in <code>alice (token ci)</code>.</p>
     </div>
 
     {{/* ── Webhooks ───────────────────────────────────────────── */}}
     <div class="docs-section" id="webhooks">
       <h2 class="docs-title">Webhooks</h2>
-      <p class="docs-subtitle">Have the router tell another program when something happens</p>
-      <p class="docs-p">Whoever manages the router&rsquo;s settings adds them under <strong>Settings &rarr; Webhooks</strong>. Each has an address, a format and the events it wants. The chat formats send one sentence; the JSON format sends the details and is signed.</p>
+      <p class="docs-subtitle">Receiving events from this router in a chat channel or a program</p>
+      <p class="docs-p">Admins and owners add webhooks under Settings, Webhooks. The chat formats send one sentence. The JSON format sends the details and is signed.</p>
+
+      <h3 class="docs-label">Example</h3>
+      <div class="docs-code">POST /hooks/llmesh
+webhook-id: evt_5b0c&hellip;
+webhook-timestamp: 1798174800
+webhook-signature: v1,K5oZ&hellip;
+
+{"id": "evt_5b0c&hellip;", "type": "model.unavailable", "timestamp": "2026-12-25T05:00:00.000Z",
+ "router": "llmesh", "text": "Model qwen3 is unavailable: no client is serving it.",
+ "data": {"model": "qwen3"}}</div>
 
       <h3 class="docs-label">Events</h3>
       <div class="table-scroll mb-4">
@@ -527,284 +622,21 @@ curl https://{{.Host}}/v1/chat/completions \
         </table>
       </div>
 
-      <h3 class="docs-label">What arrives</h3>
-      <div class="docs-code">POST /hooks/llmesh
-webhook-id: evt_5b0c&hellip;
-webhook-timestamp: 1798174800
-webhook-signature: v1,K5oZ&hellip;
-
-{"id": "evt_5b0c&hellip;", "type": "model.unavailable", "timestamp": "2026-12-25T05:00:00.000Z",
- "router": "llmesh", "text": "Model qwen3 is unavailable: no client is serving it.",
- "data": {"model": "qwen3"}}</div>
-      <p class="docs-p">Answer with any 2xx status within 10 seconds. Anything else, redirects included, counts as a failure. The router tries again after 10 seconds, 1 minute, 5 minutes, 30 minutes and 2 hours, and then gives up. Events can arrive out of order, and now and then twice; a repeat has the same <code>id</code>.</p>
+      <h3 class="docs-label">Details</h3>
+      <ul class="docs-p">
+        <li>Answer with any 2xx status within 10 seconds. Anything else counts as a failure, redirects included.</li>
+        <li>The router tries again after 10 seconds, 1 minute, 5 minutes, 30 minutes and 2 hours, then gives up.</li>
+        <li>Events can arrive out of order, and occasionally twice. A repeat has the same <code>id</code>.</li>
+      </ul>
 
       <h3 class="docs-label">Checking the signature</h3>
-      <p class="docs-p">Signing follows <a href="https://www.standardwebhooks.com" rel="noreferrer">Standard Webhooks</a>, which has libraries for most languages: give yours the <code>whsec_</code> secret shown when the webhook was added. To do it by hand, take the HMAC-SHA256 of <code>id.timestamp.body</code> with the base64-decoded part of the secret after <code>whsec_</code>, and compare it in base64 with what follows <code>v1,</code>. Refuse old timestamps, so that nobody can replay an event.</p>
-    </div>
-
-    {{/* ── Tool calling ───────────────────────────────────────── */}}
-    <div class="docs-section" id="tool-calling">
-      <h2 class="docs-title">Tool calling</h2>
-      <p class="docs-subtitle">Function/tool calls in any of the three API formats</p>
-      <p class="docs-p">Workers run requests in OpenAI chat format. Anthropic <code>tools</code>, <code>tool_use</code> and <code>tool_result</code>, and Responses <code>function_call</code> items, are converted to OpenAI <code>tools</code>, <code>tool_calls</code> and <code>tool</code> messages on the way in, and the model's tool calls are converted back to the caller's format on the way out.</p>
-      <h3 class="docs-label">OpenAI format</h3>
-      <div class="docs-code">curl https://{{.Host}}/v1/chat/completions \
-  -H "Authorization: Bearer sk-yourkey" \
-  -d '{
-    "model": "llama3.2:3b",
-    "tools": [{"type":"function","function":{"name":"get_weather","parameters":{...}}}],
-    "messages": [{"role":"user","content":"What is the weather in Paris?"}]
-  }'</div>
-      <h3 class="docs-label">Anthropic format</h3>
-      <div class="docs-code">curl https://{{.Host}}/v1/messages \
-  -H "x-api-key: sk-yourkey" \
-  -d '{
-    "model": "llama3.2:3b",
-    "tools": [{"name":"get_weather","description":"...","input_schema":{...}}],
-    "messages": [{"role":"user","content":"What is the weather in Paris?"}]
-  }'</div>
-      <div class="mermaid-label">Multi-turn tool use (OpenAI format)</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-sequenceDiagram
-    participant Caller
-    participant Router
-    participant Client
-    participant Llama as llama.cpp
-
-    Caller-&gt;&gt;Router: 1. user: "What's weather in Paris?" + tools
-    activate Router
-    Router-&gt;&gt;Client: dispatch
-    Client-&gt;&gt;Llama: POST with tools in messages
-    Llama-->>Client: tool_use response
-    Client-->>Router: tool_call delta
-    Router-->>Caller: SSE chunk: tool_use
-    deactivate Router
-
-    Caller-&gt;&gt;Router: 2. same request + tool_result appended
-    activate Router
-    Router-&gt;&gt;Client: dispatch (full history)
-    Client-&gt;&gt;Llama: POST with tool_result in messages
-    Llama-->>Client: final text response
-    Client-->>Router: token deltas
-    Router-->>Caller: SSE chunks (text)
-    deactivate Router
-</pre>
-      </div>
-
-      <div class="mermaid-label">Router passthrough behavior</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-flowchart LR
-    subgraph Incoming
-        A1[OpenAI<br/>tool_calls / tool role]
-        A2[Anthropic<br/>tool_use / tool_result]
-    end
-
-    A1 --> B{llmesh router}
-    A2 --> B
-
-    B -->|converts to OpenAI shape| C[InferenceRequest<br/>OpenAI chat]
-    C --> D[queue + dispatch]
-    D --> E[Client → llama.cpp]
-
-    E -->|llama.cpp uses OpenAI format| F[tool_calls / tool role]
-
-    F --> G[Client → Hub<br/>ChunkMsg]
-    G --> H{translate.go<br/>format adapter}
-    H -->|Anthropic endpoint| I[tool_use / tool_result]
-    H -->|OpenAI endpoint| J[tool_calls / tool role]
-    I --> K[Caller]
-    J --> K
-
-</pre>
-      </div>
-
-      <h3 class="docs-label">Multi-turn tool use</h3>
-      <p class="docs-p">Conversations with <code>tool_use</code> / <code>tool_result</code> content blocks (Anthropic) or <code>tool_calls</code> / <code>tool</code> role messages (OpenAI) are forwarded intact. The full message history including tool call results must be included in each request &mdash; the router is stateless.</p>
-      <h3 class="docs-label">Note on format translation</h3>
-      <p class="docs-p">llama.cpp speaks OpenAI format. When using the Anthropic endpoint with tools via <strong>llmesh-client</strong>, the model must support OpenAI-style tool calling. Anthropic&harr;OpenAI tool format translation is not performed by the router.</p>
-      <p class="docs-p">When using <strong>llmesh-shim</strong>, tools are forwarded in the native format of the configured backend (OpenAI or Anthropic), so Anthropic-format tool blocks reach Anthropic APIs unmodified.</p>
-    </div>
-
-    {{/* ── Chat templates ─────────────────────────────────────── */}}
-    <div class="docs-section" id="chat-templates">
-      <h2 class="docs-title">Chat templates</h2>
-      <p class="docs-subtitle">Override the model&rsquo;s built-in Jinja2 prompt format</p>
-      <p class="docs-p">llama.cpp applies a Jinja2 chat template to format the message list into a prompt before feeding it to the model. By default it uses the template embedded in the GGUF file. If the embedded template is wrong or missing, start <code>llama-server</code> with <code>--chat-template</code> (a built-in template name) or <code>--chat-template-file</code>.</p>
-      <p class="docs-p">Backends that take a template with each request, such as vLLM started with <code>--trust-request-chat-template</code>, can be given one per model in the client&rsquo;s <code>config.yaml</code>.</p>
-      <h3 class="docs-label">Example</h3>
-      <div class="docs-code">models:
-  - name: "unsloth/qwen3-30b-a3b"
-    endpoint: "http://localhost:8000"
-    chat_template: "..."  # Jinja2 template text</div>
-      <p class="docs-p">The value is sent as the <code>chat_template</code> field of the request body. llama.cpp does not read that field.</p>
-      <p class="docs-p">This is a client-side setting &mdash; different clients can use different templates for the same model name. Callers do not need to know or specify the template.</p>
-    </div>
-
-    {{/* ── Performance metrics ────────────────────────────────── */}}
-    <div class="docs-section" id="performance">
-      <h2 class="docs-title">Performance metrics</h2>
-      <p class="docs-subtitle">How fast the mesh is, and which machine is pulling its weight</p>
-      <p class="docs-p">Every completed request is timed. <a href="/portal/performance">Performance</a> charts it down to the minute; the <strong>Dashboard</strong> shows a summary for up to 90 days; the <strong>Clients</strong> page breaks the last 24 hours down per machine and per model on that machine. You see your own requests; admins see everyone&rsquo;s.</p>
-
-      <h3 class="docs-label">What is measured</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Measure</th><th>Meaning</th></tr></thead>
-          <tbody>
-            <tr><td><strong>Generation speed</strong></td><td>Tokens generated per second &mdash; what a user feels as how fast it is typing.</td></tr>
-            <tr><td><strong>Prompt eval speed</strong></td><td>Prompt tokens evaluated per second. Tokens served from cache are excluded, because they were never evaluated &mdash; counting them would report an impossible number on a warm cache hit.</td></tr>
-            <tr><td><strong>TTFT</strong></td><td>Time to first token, measured from dispatch to a worker. Reasoning and tool calls count as output. Queue wait is excluded and reported separately, so the two add up to the delay the caller saw. Streaming requests only.</td></tr>
-            <tr><td><strong>Queue wait</strong></td><td>How long the request sat waiting for a free worker slot. A rising figure here means you need more capacity, not a faster model.</td></tr>
-            <tr><td><strong>Total</strong></td><td>End-to-end duration: queue wait, prompt evaluation, and generation combined.</td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <h3 class="docs-label">Finding the cause of a slow spell</h3>
-      <p class="docs-p">On <strong>Performance</strong>, compare the charts for the same time. A longer queue wait means there were too few slots. Slower generation with more jobs at once means a machine is sharing itself too thinly. A slow first token with long prompts means the prompts were not in the cache. Click the chart there to list the requests of that period.</p>
-      <p class="docs-p">&ldquo;Slowest 5%&rdquo; is the value the worst twentieth of requests reach or pass. A request that was retried counts once for each attempt. Prompts and answers are not kept, and the router&rsquo;s <code>request_log.keep_days</code> sets how long the timings are.</p>
-
-      <h3 class="docs-label">Where the numbers come from</h3>
-      <p class="docs-p">When the backend reports its own timings, those are used: they exclude queueing and network transit, so they measure the model rather than the mesh. llama.cpp does this, and it is the only source that works for non-streaming requests &mdash; a batch response arrives as one chunk at the end, so there is no first-token moment to observe from outside.</p>
-      <p class="docs-p">Otherwise the router falls back to what it saw: dispatch to first token as prompt evaluation, first token to done as generation. That works for any backend that does not report its own timings &mdash; every shim, and any llama.cpp too old to report them &mdash; but only while streaming. A server that sends its answer all at once, or withholds its reasoning, gets no speed, because its output does not show when generation began. Where some samples came from this path, the portal says the speeds are approximate.</p>
-
-      <h3 class="docs-label">Reading the numbers</h3>
-      <p class="docs-p">Speeds are totalled as all tokens divided by all time, not averaged across requests, so a three-token reply cannot count as heavily as a 4,000-token one. Averages are shown next to the worst case in the window, because a good average hides a slow tail.</p>
-      <p class="docs-p">A machine whose generation speed has dropped against its own history has usually thermally throttled, loaded a different quantisation, or picked up competing local load. Comparing the per-model rows on the <strong>Clients</strong> page separates a slow machine from a heavy model.</p>
-
-      <h3 class="docs-label">Prometheus</h3>
-      <p class="docs-p"><code>/metrics</code> reports p50/p95/p99 per model over a rolling 10-minute window. The Dashboard&rsquo;s 90-day history keeps hourly sums and maxima, which is why it shows averages; Performance reads single requests and shows percentiles.</p>
-      <p class="docs-p">Figures stay after a user or team is deleted. If the name is used again, the new account sees only what it has done since, and its budgets start unspent. People who may see everyone&rsquo;s usage still see all of it.</p>
-      <div class="docs-code">llmrouter_generated_tokens_per_second{quantile="0.5",model="..."}
-llmrouter_prompt_tokens_per_second{quantile="0.5",model="..."}
-llmrouter_ttft_seconds{quantile="0.5",model="..."}
-llmrouter_queue_wait_seconds{quantile="0.5",model="..."}
-llmrouter_job_duration_seconds{quantile="0.5",model="..."}</div>
-    </div>
-
-    {{/* ── Message flow ───────────────────────────────────────── */}}
-    <div class="docs-section" id="message-flow">
-      <h2 class="docs-title">Message flow</h2>
-      <p class="docs-subtitle">End-to-end path of a request through the system</p>
-
-      <div class="mermaid-label">End-to-end pipeline</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-sequenceDiagram
-    participant Caller as Caller<br/>(OpenAI/Anthropic)
-    participant Router as Router<br/>(api/handler.go)
-    participant Queue as Inbound<br/>Queue
-    participant Scheduler as Scheduler<br/>(scheduler.go)
-    participant Client as Client<br/>(ws/conn.go)
-    participant Llama as llama.cpp
-    participant Hub as Hub<br/>(hub.go)
-    participant Corr as Correlation<br/>store
-
-    Caller-&gt;&gt;Router: POST /v1/...
-    activate Router
-    Router-&gt;&gt;Router: 1. auth + body read (1 MB cap)
-    Router-&gt;&gt;Router: 2. translate → InferenceRequest
-    Router-&gt;&gt;Router: 3. validate model/alias
-    Router-&gt;&gt;Queue: 4. enqueue + create channel
-    Router-&gt;&gt;Corr: 5. register correlation
-    Router-->>Caller: block (waiting for response)
-
-    Scheduler-&gt;&gt;Scheduler: 6. affinity dispatch
-    Scheduler-&gt;&gt;Scheduler: 7. PeekBestForClient
-    Scheduler-&gt;&gt;Scheduler: 8. resolve alias → canonical
-    Scheduler-&gt;&gt;Client: 9. SendToClient (JobMsg)
-    deactivate Router
-
-    Client-&gt;&gt;Client: 10. acquire semaphore slot
-    Client-&gt;&gt;Llama: 11. POST /v1/chat/completions
-    activate Llama
-    Llama-->>Client: stream token/tool deltas
-    deactivate Llama
-    Client-&gt;&gt;Hub: 12. forward ChunkMsg
-
-    Hub-&gt;&gt;Corr: 13. correlation.Send (non-blocking)
-    activate Corr
-    Corr-->>Router: drain channel → SSE
-    Router-->>Caller: stream chunks
-    deactivate Corr
-</pre>
-      </div>
-
-      <div class="mermaid-label">Scheduler dispatch logic</div>
-      <div class="mermaid-diagram">
-<pre class="mermaid">
-flowchart TD
-    A[Queue has<br/>pending requests] --> B[Scheduler tick]
-    B --> C[For each available client]
-    C --> D[PeekBestForClient]
-    D --> E{Model matches<br/>client names<br/>or alias map?}
-    E -- no --> F[Skip this client]
-    E -- yes --> G{Owner's<br/>queued requests?}
-    G -- yes --> H[Pick owner's<br/>best request]
-    G -- no --> I[Pick best<br/>request by tier]
-    H --> J[PopByID<br/>atomic commit]
-    I --> J
-    F --> C
-    J --> K[Resolve alias<br/>→ canonical model]
-    K --> L[SendToClient<br/>JobMsg over WS]
-    L --> C
-</pre>
-      </div>
-
-      <h3 class="docs-label">1: Auth and body</h3>
-      <p class="flow-prose">The HTTP goroutine extracts the bearer key and validates it against the API key store (an embedded SQLite database). The request body is read fully into memory with a hard cap of 1 MB.</p>
-
-      <h3 class="docs-label">2: Inbound translation</h3>
-      <p class="flow-prose">The raw JSON is normalised into a format-agnostic <code>InferenceRequest</code>. Message content is stored as raw JSON (<code>json.RawMessage</code>), preserving tool_use/tool_result blocks, tool_calls arrays, and multi-part content without modification. Tools and tool_choice are forwarded as-is. The original wire format (<code>openai</code> / <code>anthropic</code> / <code>openai-responses</code>) is stored as <code>SourceFmt</code> for the outbound formatter.</p>
-
-      <h3 class="docs-label">Fields not forwarded</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Field</th><th>Reason</th></tr></thead>
-          <tbody>
-            <tr><td>Image content</td><td>Multi-part content arrays are forwarded raw; binary image data in <code>image_url</code> parts depends on llama.cpp support</td></tr>
-            <tr><td><code>n</code>, logprobs, seed</td><td>Not modelled; llama.cpp always returns one choice</td></tr>
-            <tr><td>Stop sequences, penalties</td><td>Not forwarded to llama.cpp</td></tr>
-            <tr><td>Anthropic <code>temperature</code> / <code>top_p</code></td><td>Not parsed by <code>AnthropicInbound</code></td></tr>
-            <tr><td>Responses API <code>system</code></td><td>Not parsed by <code>ResponsesInbound</code></td></tr>
-          </tbody>
-        </table>
-      </div>
-
-      <h3 class="docs-label">3: Model / alias validation</h3>
-      <p class="flow-prose">The requested model is checked against connected clients (model names) and the server-side alias map (from the state database). If the name is an alias, the target model must be served by a connected client. On failure the request is refused immediately with HTTP 503, naming the model. The original model string (possibly an alias) is kept in the request for the scheduler.</p>
-
-      <h3 class="docs-label">4&ndash;5: Queue and correlation</h3>
-      <p class="flow-prose">A UUID is assigned, priority is read from the API key, owner is set from the API key, and a buffered channel (cap 32) is created in the correlation store. The scheduler is woken via a coalescing signal channel (cap 1).</p>
-
-      <h3 class="docs-label">6&ndash;9: Scheduler dispatch</h3>
-      <p class="flow-prose">Client-centric affinity scheduling: for each available client, <code>PeekBestForClient</code> finds the best queued request whose model matches the client&rsquo;s model names or the server-side alias map, preferring the client owner&rsquo;s requests. The globally best (client, request) pair wins. <code>PopByID</code> atomically commits the choice. If <code>req.Model</code> is an alias, it is rewritten to the canonical model name using the server-side alias map before the job is sent.</p>
-
-      <h3 class="docs-label">10&ndash;12: Worker processing</h3>
-      <p class="flow-prose">The worker dispatches each <code>JobMsg</code> to a goroutine after acquiring a semaphore slot. <strong>llmesh-client</strong>: re-POSTs the full conversation history to llama.cpp &mdash; no cross-request KV cache management at the llmesh layer. <strong>llmesh-shim</strong>: dispatches to an external HTTP API (OpenAI or Anthropic format) or runs a shell command adapter. In both cases token deltas and tool-call deltas are forwarded back as <code>ChunkMsg</code>.</p>
-
-      <h3 class="docs-label">13: Correlation and response</h3>
-      <p class="flow-prose"><code>correlation.Send</code> is non-blocking: if the 32-slot channel is full the chunk is silently dropped. The HTTP goroutine drains the channel and writes SSE events, flushing after each token or tool-call delta.</p>
-
-      <h3 class="docs-label">Data lifetime</h3>
-      <div class="table-scroll mb-4">
-        <table class="data-table">
-          <thead><tr><th>Data</th><th>Lives in</th><th>Persisted?</th></tr></thead>
-          <tbody>
-            <tr><td>Request body bytes</td><td>HTTP goroutine stack</td><td>No &mdash; freed on return</td></tr>
-            <tr><td><code>InferenceRequest</code> (full messages)</td><td>Queue slice, then JobMsg</td><td>No &mdash; lost on restart</td></tr>
-            <tr><td>Correlation channel (&le; 32 chunks)</td><td>In-memory map</td><td>No</td></tr>
-            <tr><td>Client send buffer (&le; 64 messages)</td><td>Per-client channel</td><td>No</td></tr>
-            <tr><td>Request counter</td><td>Atomic int64 in process</td><td>No &mdash; resets on restart</td></tr>
-            <tr><td>Token usage stats</td><td>In-memory maps</td><td>No &mdash; resets on restart</td></tr>
-            <tr><td>Client last-seen timestamps</td><td>Hub map</td><td>No</td></tr>
-            <tr><td>API keys, users, tokens, aliases, audit log</td><td>state DB (SQLite)</td><td><strong>Yes</strong></td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="flow-prose">No message content, prompt text, or response text is ever written to disk.</p>
+      <p class="docs-p">Signatures follow <a href="https://www.standardwebhooks.com" rel="noreferrer">Standard Webhooks</a>, which has libraries for most languages. Give the library the <code>whsec_</code> secret shown when the webhook was added. To check one yourself:</p>
+      <ol class="docs-p">
+        <li>Decode the part of the secret after <code>whsec_</code> from base64. That is the key.</li>
+        <li>Take the HMAC-SHA256 of the ID, the timestamp and the body, joined by full stops.</li>
+        <li>Encode it in base64 and compare it with what follows <code>v1,</code> in the signature.</li>
+        <li>Refuse timestamps that are more than a few minutes old, so that nobody can replay an event.</li>
+      </ol>
     </div>
 
   </div>
