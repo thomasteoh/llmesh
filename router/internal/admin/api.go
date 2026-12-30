@@ -404,6 +404,8 @@ type usageSeriesJSON struct {
 type usageResponseJSON struct {
 	Range   string            `json:"range"`
 	Group   string            `json:"group"`
+	Step    string            `json:"step,omitempty"`
+	StepMS  int64             `json:"step_ms,omitempty"`
 	Buckets []string          `json:"buckets"`
 	Series  []usageSeriesJSON `json:"series"`
 	// Currency is a display label; llmesh does no conversion.
@@ -454,6 +456,67 @@ func usageWindow(rng string, now time.Time) (since, until time.Time, buckets []s
 	return time.Time{}, time.Time{}, nil, false, false
 }
 
+// usageSteps are the steps offered for each range, the default first.
+var usageSteps = map[string][]string{
+	"24h": {"1h", "3h", "6h"},
+	"7d":  {"6h", "1h", "1d"},
+	"30d": {"1d", "7d"},
+	"90d": {"7d", "1d"},
+}
+
+// chartWindow is a period and the parts it is divided into.
+type chartWindow struct {
+	since, until time.Time
+	buckets      []string // when each part begins
+	step         string   // empty if the caller did not ask for one
+	stepMS       int64
+	daily        bool
+	index        func(bucket string) (int, bool)
+}
+
+// readUsageWindow reads step and tz. Without a step the parts are what they
+// were before there was a choice, hours or UTC days by the range.
+func readUsageWindow(r *http.Request, rng string, now time.Time) (w chartWindow, ok bool) {
+	w.since, w.until, w.buckets, w.daily, ok = usageWindow(rng, now)
+	if !ok {
+		return w, false
+	}
+	step, okStep := readStep(r, usageSteps[rng])
+	offset, okTZ := readOffset(r)
+	if !okStep || !okTZ {
+		return w, false
+	}
+	if r.URL.Query().Get("step") == "" {
+		at := make(map[string]int, len(w.buckets))
+		for i, b := range w.buckets {
+			at[b] = i
+		}
+		w.index = func(b string) (int, bool) { i, ok := at[b]; return i, ok }
+		return w, true
+	}
+	if step.Name == "" {
+		step = binSteps[usageSteps[rng][0]]
+	}
+	// Up to now by the hour, which is how usage is stored.
+	length := w.until.Sub(w.since)
+	w.until = now.UTC().Truncate(time.Hour).Add(time.Hour)
+	grid := newBins(w.until.Add(-length), w.until, step.Length, offset)
+	// Whole parts, so that a first one does not look low.
+	w.since, w.daily, w.step, w.stepMS = grid.start, false, step.Name, step.Length.Milliseconds()
+	w.buckets = make([]string, grid.n)
+	for i := range w.buckets {
+		w.buckets[i] = grid.at(i).Format(time.RFC3339)
+	}
+	w.index = func(b string) (int, bool) {
+		at, err := time.Parse(time.RFC3339, b)
+		if err != nil {
+			return 0, false
+		}
+		return grid.index(at)
+	}
+	return w, true
+}
+
 // maxUsageSeries caps how many named series are returned; the remainder is
 // folded into an "other" series so charts stay readable.
 const maxUsageSeries = 8
@@ -478,11 +541,12 @@ func (a *Admin) handleUsageJSON(w http.ResponseWriter, r *http.Request) {
 	if group == "user" {
 		groupBy = "owner"
 	}
-	since, until, buckets, daily, ok := usageWindow(rng, time.Now())
+	win, ok := readUsageWindow(r, rng, time.Now())
 	if !ok {
-		http.Error(w, "invalid range", http.StatusBadRequest)
+		http.Error(w, "invalid range, step or tz", http.StatusBadRequest)
 		return
 	}
+	since, until, buckets, daily := win.since, win.until, win.buckets, win.daily
 	rows, err := a.state.QueryUsage(since, until, groupBy, daily, a.ownerScope(r, "usage.view"))
 	if err != nil {
 		a.log.Error("admin: usage query", "error", err)
@@ -490,15 +554,11 @@ func (a *Admin) handleUsageJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucketIdx := make(map[string]int, len(buckets))
-	for i, b := range buckets {
-		bucketIdx[b] = i
-	}
 	seriesMap := make(map[string]*usageSeriesJSON)
 	var order []string
-	resp := usageResponseJSON{Range: rng, Group: group, Buckets: buckets, Currency: a.state.CostCurrency()}
+	resp := usageResponseJSON{Range: rng, Group: group, Step: win.step, StepMS: win.stepMS, Buckets: buckets, Currency: a.state.CostCurrency()}
 	for _, row := range rows {
-		i, ok := bucketIdx[row.Bucket]
+		i, ok := win.index(row.Bucket)
 		if !ok {
 			continue
 		}
@@ -645,6 +705,8 @@ type perfResponseJSON struct {
 	Group   string           `json:"group"`
 	Metric  string           `json:"metric"`
 	Unit    string           `json:"unit"`
+	Step    string           `json:"step,omitempty"`
+	StepMS  int64            `json:"step_ms,omitempty"`
 	Buckets []string         `json:"buckets"`
 	Series  []perfSeriesJSON `json:"series"`
 	Totals  perfTotalsJSON   `json:"totals"`
@@ -696,11 +758,12 @@ func (a *Admin) handlePerfJSON(w http.ResponseWriter, r *http.Request) {
 	if group == "user" {
 		groupBy = "owner"
 	}
-	since, until, buckets, daily, ok := usageWindow(rng, time.Now())
+	win, ok := readUsageWindow(r, rng, time.Now())
 	if !ok {
-		http.Error(w, "invalid range", http.StatusBadRequest)
+		http.Error(w, "invalid range, step or tz", http.StatusBadRequest)
 		return
 	}
+	since, until, buckets, daily := win.since, win.until, win.buckets, win.daily
 	ownerFilter := a.ownerScope(r, "usage.view")
 	rows, err := a.state.QueryPerf(since, until, groupBy, daily, ownerFilter)
 	if err != nil {
@@ -715,10 +778,6 @@ func (a *Admin) handlePerfJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucketIdx := make(map[string]int, len(buckets))
-	for i, b := range buckets {
-		bucketIdx[b] = i
-	}
 	// Accumulate raw counters per (series, bucket) first. Rates have to be derived
 	// from summed tokens and summed time, so they cannot be averaged after the
 	// fact — a bucket's value is only correct once all its rows are folded in.
@@ -726,7 +785,7 @@ func (a *Admin) handlePerfJSON(w http.ResponseWriter, r *http.Request) {
 	agg := make(map[string]*PerfStats)
 	var order []string
 	for _, row := range rows {
-		i, ok := bucketIdx[row.Bucket]
+		i, ok := win.index(row.Bucket)
 		if !ok {
 			continue
 		}
@@ -776,6 +835,8 @@ func (a *Admin) handlePerfJSON(w http.ResponseWriter, r *http.Request) {
 		Group:   group,
 		Metric:  metricName,
 		Unit:    metric.Unit,
+		Step:    win.step,
+		StepMS:  win.stepMS,
 		Buckets: buckets,
 		Series:  all,
 		Totals: perfTotalsJSON{
