@@ -52,7 +52,7 @@ With a roles claim set, a person with none of the mapped roles cannot sign in th
 
 ### Notice people who leave
 
-Without this, a person removed at the provider keeps working keys. **Re-check accounts every** makes the router ask the provider about each managed account, at most every 5 minutes. 0 turns it off.
+Without this, a person removed at the provider keeps working keys. **Check these accounts every** makes the router ask the provider about each managed account, at most every 5 minutes. 0 turns it off.
 
 It disables an account when the provider no longer accepts it or it has lost every mapped role. That stops its keys and clients. The next successful sign-in enables it again.
 

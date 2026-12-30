@@ -8,11 +8,11 @@ Two are on by default, because they affect only where and when a request runs. T
 |---|---|---|
 | [Prefer the client that has seen the prompt](#prefer-the-client-that-has-seen-the-prompt) | On | No |
 | [Wait briefly for a busy client](#wait-briefly-for-a-busy-client) | On | No |
-| [Coalesce identical requests](#coalesce-identical-requests) | Off | No |
+| [Share one run between identical requests](#share-one-run-between-identical-requests) | Off | No |
 | [Repeat stored answers](#repeat-stored-answers) | Off | No |
 | [Shorten tool results](#shorten-tool-results) | Off | Yes |
 | [Drop system prompt lines](#drop-system-prompt-lines) | Off | Yes |
-| [Clean requests](#clean-requests) and clamp parameters | Off | Yes |
+| [Trim messages and clamp parameters](#clean-requests) | Off | Yes |
 
 Clearing a number and saving puts its default back.
 
@@ -23,7 +23,7 @@ Backends such as llama.cpp keep the prompt they evaluated last. If the next one 
 | Setting | Default | Range | Raise it to |
 |---|---|---|---|
 | **Queue head start** | 30 seconds | 0 to 600 | Reuse more, at the expense of requests that arrived earlier |
-| **A running job outweighs** | 2,000 tokens | 0 to 1,000,000 | Spread work over more clients |
+| **Weight of a running job** | 2,000 tokens | 0 to 1,000,000 | Spread work over more clients |
 
 It matters most for long conversations and agents, which send a growing prompt each turn. It has no effect with a single client that has a single slot, apart from the order of the queue.
 
@@ -37,13 +37,13 @@ If the client that has seen the prompt is busy and another is free, the router c
 
 It applies only to clients whose backend has reported reusing prompts. Turn it off if a predictable wait matters more than total time.
 
-## Coalesce identical requests
+## Share one run between identical requests
 
 If an owner sends a request while an identical one of theirs is running, one run answers both. The second adds nothing to usage.
 
 Leave it off if anyone sends the same prompt several times to compare answers, because they would all be the same.
 
-**Normalize for coalescing** also matches requests that differ only in the order of JSON keys or in whitespace. It affects the comparison and not the request.
+**Ignore JSON formatting** also matches requests that differ only in the order of JSON keys or in whitespace. It affects the comparison and not the request.
 
 ## Repeat stored answers
 
@@ -71,7 +71,7 @@ These options remove text from the results of tools in long conversations. They 
 
 **Replace repeats with a reference** handles a result that is the same as an earlier one. The later copy becomes a note that names the earlier call. It applies to results of at least 2,000 characters (200 to 1,000,000). Of the three, it loses the least, because the first copy stays.
 
-**Remove whitespace from JSON** applies to results that are JSON as a whole. Leave it off if agents edit JSON files, because the text they see would no longer match the file.
+**Remove JSON whitespace** applies to results that are JSON as a whole. Leave it off if agents edit JSON files, because the text they see would no longer match the file.
 
 ## Drop system prompt lines
 
@@ -81,7 +81,7 @@ Choose beginnings that match only the changing line. A short one may remove inst
 
 ## Clean requests
 
-**Clean requests** trims the whitespace around plain-text messages and drops empty ones. **Aggressive cleaning** also shortens runs of spaces within lines, which breaks indented code and tables in prompts. It needs the first option.
+**Trim messages** trims the whitespace around plain-text messages and drops empty ones. **Collapse spaces** also shortens runs of spaces within lines, which breaks indented code and tables in prompts. It needs the first option.
 
 **Clamp parameters** brings `temperature` into 0 to 2 and `top_p` into 0 to 1, for clients that send values a backend refuses. Without it, the backend decides.
 

@@ -4,7 +4,7 @@ This page covers giving models a price, reading what use has cost, and stopping 
 
 ## Set prices
 
-The **Settings** page has a **Model pricing** section. Prices are per million tokens, up to 1,000,000.
+The **Settings** page has a **Pricing** section. Prices are per million tokens, up to 1,000,000.
 
 | Field | Meaning |
 |---|---|

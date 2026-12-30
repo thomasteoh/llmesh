@@ -104,7 +104,7 @@ The **Simulator** answers whether somebody may do something, and which policy de
 
 1. Put the new policy under **Draft policy**.
 2. Fill in who, the action (`model.use` for models) and the resource, and select **Check**. The answer shows the result now and with the draft. Times are in the router's time zone.
-3. Select **Replay last 24h with draft**. It lists which of the last day's use would have been denied or allowed instead.
+3. Select **Replay the last 24 hours with the draft**. It lists which of the last day's use would have been denied or allowed instead.
 4. Save the policy.
 
 The replay knows only who used which model. It has no address, endpoint or machine kind, so denies that test those count as if they applied.
